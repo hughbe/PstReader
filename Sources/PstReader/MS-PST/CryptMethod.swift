@@ -5,18 +5,17 @@
 //  Created by Hugh Bellamy on 16/09/2020.
 //
 
-/// [MS-PST] bCryptMethod (1 byte): Indicates how the data within the PST file is encoded. MUST be set to one
-/// of the pre-defined values described in the following table.
+/// [MS-PST] 2.2.2.6 HEADER, bCryptMethod: Encoding method for external data blocks.
 internal enum CryptMethod: UInt8 {
-    /// Data blocks are not encoded.
+    /// NDB_CRYPT_NONE: Unencoded blocks.
     case none = 0x00
     
-    /// Encoded with the Permutation algorithm (section 5.1).
+    /// NDB_CRYPT_PERMUTE: Permutation encoding (section 5.1).
     case permute = 0x01
     
-    /// Encoded with the Cyclic algorithm (section 5.2).
+    /// NDB_CRYPT_CYCLIC: Cyclic encoding (section 5.2).
     case cyclic = 0x02
     
-    /// Encrypted with Windows Information Protection.
-    case edpcrypted = 0x10
+    /// NDB_CRYPT_EDPCRYPTED: Windows Information Protection encryption.
+    case windowsInformationProtection = 0x10
 }

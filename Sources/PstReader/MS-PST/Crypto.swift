@@ -65,7 +65,7 @@ internal struct Crypto {
         0x61, 0xE0, 0xC6, 0xC1, 0x59, 0xAB, 0xBB, 0x58, 0xDE, 0x5F, 0xDF, 0x60, 0x79, 0x7E, 0xB2, 0x8A
     ]
     
-    public static func decrypt(buffer: inout [UInt8], method: CryptMethod, key: UInt32, offset: Int, count: Int) {
+    public static func decrypt(buffer: inout [UInt8], method: CryptMethod, key: UInt32, offset: Int, count: Int) throws {
         switch method {
         case .none:
             return
@@ -91,8 +91,8 @@ internal struct Crypto {
                 
                 salt &+= 1
             }
-        case .edpcrypted:
-            fatalError("NYI")
+        case .windowsInformationProtection:
+            throw PstReadError.unsupportedWindowsInformationProtection
         }
     }
 }

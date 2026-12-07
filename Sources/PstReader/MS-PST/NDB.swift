@@ -41,6 +41,9 @@ internal class NDB {
     init(dataStream: inout DataStream) throws {
         self.dataStream = dataStream
         let header = try HEADER(dataStream: &dataStream)
+        guard header.bCryptMethod != .windowsInformationProtection else {
+            throw PstReadError.unsupportedWindowsInformationProtection
+        }
         self.header = header
 
         try readBTPage(dataStream: &dataStream, offset: header.root.BREFNBT.ib, parent: nodeTree.root)
@@ -165,10 +168,6 @@ internal class NDB {
         return try blockTree.lookup(key: bid.rawValue & 0xFFFFFFFE, readDeferred: readDeferred);
     }
     
-    private func decrypt(buffer: inout [UInt8], key: UInt32, offset: Int = 0, count: Int = 0) {
-        return Crypto.decrypt(buffer: &buffer, method: header.bCryptMethod, key: key, offset: offset, count: count > 0 ? count: buffer.count - offset)
-    }
-    
     public func readBlocks(dataBid: BID) throws -> [[UInt8]] {
         var blocks: [[UInt8]] = []
         try readBlocks(dataBid: dataBid, blocks: &blocks, totalLength: 0)
@@ -212,7 +211,7 @@ internal class NDB {
         } else {
             var buffer = try blockDataStream.readBytes(count: Int(block.inflatedLength))
             // Key for cyclic algorithm is the low 32 bits of the BID, so supply it in case it's needed
-            decrypt(buffer: &buffer, key: UInt32(dataBid.rawValue & 0xFFFF))
+            try Crypto.decrypt(buffer: &buffer, method: header.bCryptMethod, key: UInt32(dataBid.rawValue & 0xFFFF), offset: 0, count: buffer.count)
             blocks.append(buffer)
         }
     }

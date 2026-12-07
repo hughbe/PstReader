@@ -8,14 +8,15 @@
 import DataStream
 
 /// [MS-PST] 2.2.2.7.7.1 BTPAGE
-/// A BTPAGE structure implements a generic BTree using 512-byte pages.
+/// A page in the Node BTree or Block BTree. MS-PST describes 512-byte pages.
+/// The Unicode 4 KiB OST variant uses a larger entry area and wider entry counts.
 internal struct BTPAGE: CustomDebugStringConvertible {
     public var type: PstFileType
     public var rgentries: [UInt8]
     public var cEnt: UInt16
     public var cEntMax: UInt16
     public var cbEnt: UInt8
-    public var cLevel: Int8
+    public var cLevel: UInt8
     public var dwPadding: UInt32?
     public var dwPadding2: UInt32?
     public var dwPadding3: UInt16?
@@ -37,7 +38,7 @@ internal struct BTPAGE: CustomDebugStringConvertible {
             self.rgentries = try dataStream.readBytes(count: 4056)
         }
         
-        /// cEnt (1 byte): The number of BTree entries stored in the page data.
+        /// cEnt (1 byte for MS-PST, 2 bytes for the 4 KiB layout): Number of entries in this page.
         switch type {
         case .ansi, .unicode:
             self.cEnt = UInt16(try dataStream.read() as UInt8)
@@ -45,7 +46,7 @@ internal struct BTPAGE: CustomDebugStringConvertible {
             self.cEnt = try dataStream.read(endianess: .littleEndian)
         }
         
-        /// cEntMax (1 byte): The maximum number of entries that can fit inside the page data.
+        /// cEntMax (1 byte for MS-PST, 2 bytes for the 4 KiB layout): Entry capacity of the page.
         switch type {
         case .ansi, .unicode:
             self.cEntMax = UInt16(try dataStream.read() as UInt8)
@@ -57,11 +58,6 @@ internal struct BTPAGE: CustomDebugStringConvertible {
         /// greater than the corresponding size of the corresponding rgentries structure because of
         /// alignment or other considerations. Implementations MUST use the size specified in cbEnt to
         /// advance to the next entry.
-        /// BTree Type | cLevel             | rgentries structure | cbEnt (bytes)
-        /// NBT            | 0                     | NBTENTRY            | ANSI: 16, Unicode: 32
-        ///         | Greater than 0 | BTENTRY               | ANSI: 12, Unicode: 24
-        /// BBT            | 0                     | BBTENTRY            | ANSI: 12, Unicode: 24
-        ///         | Less than 0      | BTENTRY               | ANSI: 12, Unicode: 24
         self.cbEnt = try dataStream.read()
         
         /// cLevel (1 byte): The depth level of this page. Leaf pages have a level of zero, whereas intermediate
@@ -113,8 +109,8 @@ internal struct BTPAGE: CustomDebugStringConvertible {
         }
         s += "- cbEnt: \(cbEnt.hexString)\n"
         s += "- cLevel: \(cLevel)\n"
-        if type.isUnicode {
-            s += "- dwPadding: \(dwPadding!.hexString)\n"
+        if let dwPadding = dwPadding {
+            s += "- dwPadding: \(dwPadding.hexString)\n"
         }
         if type == .unicode4K {
             s += "- dwPadding2: \(dwPadding2!.hexString)\n"
