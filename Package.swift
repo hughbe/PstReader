@@ -14,12 +14,13 @@ let package = Package(
         .package(url: "https://github.com/hughbe/DataStream", from: "2.0.0"),
         .package(url: "https://github.com/hughbe/WindowsDataTypes", from: "1.0.0"),
         .package(name: "MAPI", url: "https://github.com/hughbe/SwiftMAPI", from: "1.3.1"),
+        .package(url: "https://github.com/hughbe/CompressedRtf", from: "1.0.3"),
         //.package(name: "MAPI", path: "../SwiftMAPI"),
     ],
     targets: [
         .target(
             name: "PstReader",
-            dependencies: ["DataStream", "MAPI", "WindowsDataTypes"]),
+            dependencies: ["CompressedRtf", "DataStream", "MAPI", "WindowsDataTypes"]),
         .testTarget(
             name: "PstReaderTests",
             dependencies: ["PstReader", "DataStream"],
