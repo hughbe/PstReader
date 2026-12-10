@@ -15,7 +15,7 @@ internal extension LTP {
     /// A Table Context represents a table with rows of columns. From an implementation perspective, a TC is
     /// a complex, composite structure that is built on top of an HN. The presence of a TC is indicated at both
     /// the NDB and LTP Layers. At the NDB Layer, a TC is indicated through one of the special NID_TYPEs,
-    /// and at the LTP Layer, a value of bTypeTC for bClientSig in the HNHEADER structure is reserved for
+    /// and at the LTP Layer, a value of bTypeTC for bClientSig in the HNHDR structure is reserved for
     /// TCs. The underlying TC data is separated into 3 entries: a header with Column descriptors, a
     /// RowIndex (a nested BTH), and the actual table data (known as the Row Matrix).
     /// The Row Matrix contains the actual row data for the TC. New rows are appended to the end of the Row
@@ -34,19 +34,8 @@ internal extension LTP {
     /// whether a particular column in a particular row actually "exists". A CEB is present at the end of each
     /// row of data in the Row Matrix that indicates which columns in that row exists and which columns don't
     /// exist.
-    /// The following diagram depicts the various elements of a TC, and how they relate to each other.
-    /// The preceding example illustrates a typical TC arrangement, where the metadata is stored in the main
-    /// data block (a data tree can be used if the TC is large), and the RowMatrix is stored in the
-    /// corresponding subnode. Note that the numerical values used in the example are for reference
-    /// purposes only.
-    /// The hidUserRoot of the HNHDR points to the TC header, which is allocated from the heap with
-    /// HID=0x20. The TC header contains a TCINFO structure, followed by an array of column descriptors.
-    /// The TCINFO structure contains pointers that point to the RowIndex (hidRowIndex) and The Row
-    /// Matrix (hnidRowData). The RowIndex is allocated off the heap, whereas the Row Matrix is stored in
-    /// the subnode (in rare cases where the TC is very small, the Row Matrix can be stored in a heap
-    /// allocation instead. Note that the subnode structure in the diagram is significantly simplified for
-    /// illustrative purposes.
-    /// The next sections describe actual data structures associated with Table Contexts:
+    /// HNHDR.hidUserRoot points to the TCINFO header and its column descriptors. TCINFO.hidRowIndex
+    /// locates the RowIndex on the heap, and TCINFO.hnidRows locates the Row Matrix on the heap or in a subnode.
     struct TableContext: LTPContext {
         public let ndb: NDB
         public let tcInfo: TCINFO
@@ -67,13 +56,6 @@ internal extension LTP {
                 throw PstReadError.invalidContext(expected: ClientSignature.tc.rawValue, actual: firstBlock.bClientSig!.rawValue)
             }
             
-            /// The hidUserRoot of the HNHDR points to the TC header, which is allocated from the heap with
-            /// HID=0x20. The TC header contains a TCINFO structure, followed by an array of column descriptors.
-            /// The TCINFO structure contains pointers that point to the RowIndex (hidRowIndex) and The Row
-            /// Matrix (hnidRowData). The RowIndex is allocated off the heap, whereas the Row Matrix is stored in
-            /// the subnode (in rare cases where the TC is very small, the Row Matrix can be stored in a heap
-            /// allocation instead. Note that the subnode structure in the diagram is significantly simplified for
-            /// illustrative purposes.
             var dataStream = heapOnNode.getDataStream(hid: firstBlock.hidUserRoot!)
             self.tcInfo = try TCINFO(dataStream: &dataStream, type: ndb.type)
             
@@ -487,7 +469,7 @@ internal extension LTP {
                 propertyFactories.reserveCapacity(tcInfo.rgTCOLDESC.count)
 
                 for column in tcInfo.rgTCOLDESC {
-                    // Check if the column exists
+                    // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
                     if rgCEB[Int(column.iBit) / 8] & (0x01 << (7 - (Int(column.iBit) % 8))) == 0 {
                         continue
                     }

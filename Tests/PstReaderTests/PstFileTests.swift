@@ -11,6 +11,30 @@ import XCTest
 @testable import PstReader
 
 final class OutlookPstFileTests: XCTestCase {
+    func testVersion37WithSupportedEncoding() throws {
+        var data = [UInt8](try getData(name: "backup"))
+        // HEADER.wVer is a little-endian UInt16 at offset 0x000A.
+        data[0x000A] = 37
+        data[0x000B] = 0
+
+        let pst = try PstFile(data: Data(data))
+        XCTAssertNotNil(pst.rootFolder)
+    }
+
+    func testWindowsInformationProtectionReportsUnsupportedEncryption() throws {
+        var data = [UInt8](try getData(name: "backup"))
+        data[0x000A] = 37
+        data[0x000B] = 0
+        // bCryptMethod is at offset 0x0201 in the Unicode HEADER.
+        data[0x0201] = 0x10
+
+        XCTAssertThrowsError(try PstFile(data: Data(data))) { error in
+            guard case PstReadError.unsupportedWindowsInformationProtection = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+    }
+
     func testExample() throws {
         do {
             let data = try getData(name: "backup")

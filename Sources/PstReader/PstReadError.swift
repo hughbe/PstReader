@@ -16,6 +16,7 @@ public enum PstReadError: Error {
     case invalidFAMapValid(fAMapValid: UInt8)
     case invalidBSentinel(bSentinel: UInt8)
     case invalidBCryptMethod(bCryptMethod: UInt8)
+    case unsupportedWindowsInformationProtection
     case invalidRgbReserved(rgbReserved: UInt16)
     case invalidPtype(ptype: UInt8)
     case invalidPtypeRepeat(ptype: UInt8, ptypeRepeat: UInt8)
