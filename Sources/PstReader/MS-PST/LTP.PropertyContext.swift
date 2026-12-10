@@ -20,6 +20,8 @@ internal extension LTP {
     struct PropertyContext: LTPContext {
         public let properties: PropertiesReader
         public let subNodeTree: BTree<Node>?
+        /// [MS-PST] 2.3.3.5: for each PtypObject property, the subnode NID its value refers to.
+        public let objectNids: [UInt16: () throws -> NID?]
         
         init(ndb: NDB, subNodeTree: BTree<Node>?, dataBid: BID) throws {
             let heapOnNode = try HN(ndb: ndb, dataBid: dataBid)
@@ -225,10 +227,24 @@ internal extension LTP {
             
             var propertyFactories: [UInt16: () throws -> Any?] = [:]
             propertyFactories.reserveCapacity(btreeOnHeap.bthList.count)
+            var objectNids: [UInt16: () throws -> NID?] = [:]
             for property in btreeOnHeap.bthList {
                 propertyFactories[property.wPropId] = { try readValue(property: property) }
+                if property.wPropType == .objectOrEmbeddedTable {
+                    // The value is a HNID to {Nid, ulSize}.
+                    objectNids[property.wPropId] = {
+                        if property.dwValueHnid.rawValue == 0 {
+                            return nil
+                        }
+
+                        return try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: property.dwValueHnid) { (dataStream, _) in
+                            try NID(dataStream: &dataStream)
+                        }
+                    }
+                }
             }
             
+            self.objectNids = objectNids
             self.subNodeTree = subNodeTree
             self.properties = PropertiesReader(propertyFactories: propertyFactories)
         }
