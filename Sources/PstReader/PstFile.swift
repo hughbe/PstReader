@@ -186,8 +186,19 @@ public class PstFile {
     }
     
     public struct Message: MessageStorageInternal, CustomStringConvertible {
+        /// Where a message's node is.
+        internal enum Location {
+            /// A top-level node in the NBT.
+            case node
+            /// [MS-PST] 2.4.6.2.2: a subnode of an attachment, in the attachment's subnode tree.
+            case embedded(parentSubNodeTree: BTree<Node>)
+        }
+
+        /// The folder the message is in. For an embedded message, which has no folder of its own,
+        /// this is the folder of the top-level message it is attached to.
         public let folder: Folder
         internal let nid: NID
+        internal let location: Location
         internal let properties: PropertiesReader
         internal var file: PstFile {
             return folder.file
@@ -198,10 +209,20 @@ public class PstFile {
         public private(set) var recipients: [Recipient] = []
         public private(set) var attachments: [Attachment] = []
         
-        internal init(folder: Folder, nid: NID, properties: PropertiesReader) {
+        internal init(folder: Folder, nid: NID, location: Location = .node, properties: PropertiesReader) {
             self.folder = folder
             self.nid = nid
+            self.location = location
             self.properties = properties
+        }
+
+        /// Whether this message is attached to another message rather than stored in a folder.
+        public var isEmbedded: Bool {
+            if case .embedded = location {
+                return true
+            }
+
+            return false
         }
         
         public func getMessageDetails() throws -> Message {
@@ -209,10 +230,17 @@ public class PstFile {
                 return self
             }
             
-            let propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid)
+            let propertyContext: LTP.PropertyContext
+            switch location {
+            case .node:
+                propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid)
+            case .embedded(let parentSubNodeTree):
+                propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid, subNodeTree: parentSubNodeTree)
+            }
+
             // SPGET_MSGSTATUS: PidTagMessageStatus comes from the contents table row, not the PC.
             let messageStatus = properties.factory(id: CalculatedProperties.messageStatus)
-            var message = Message(folder: folder, nid: nid, properties: CalculatedProperties.message(propertyContext.properties, messageStatus: messageStatus))
+            var message = Message(folder: folder, nid: nid, location: location, properties: CalculatedProperties.message(propertyContext.properties, messageStatus: messageStatus))
             message.hasDetails = true
 
             guard let subNodeTree = propertyContext.subNodeTree else {
@@ -333,6 +361,9 @@ public class PstFile {
         }
         
         public private(set) var hasDetails: Bool = false
+        /// The attachment's own subnode tree and PtypObject references, once its PC has been read.
+        private var attachmentSubNodeTree: BTree<Node>? = nil
+        private var objectNids: [UInt16: () throws -> NID?] = [:]
         
         internal init(message: Message, nid: NID, subNodeTree: BTree<Node>, properties: PropertiesReader) {
             self.message = message
@@ -356,7 +387,32 @@ public class PstFile {
             let propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid, subNodeTree: subNodeTree)
             var attachment = Attachment(message: message, nid: nid, subNodeTree: subNodeTree, properties: propertyContext.properties)
             attachment.hasDetails = true
+            attachment.attachmentSubNodeTree = propertyContext.subNodeTree
+            attachment.objectNids = propertyContext.objectNids
             return attachment
+        }
+
+        /// The attached message, with its details, recipients and attachments read, or nil if
+        /// this attachment isn't a message.
+        ///
+        /// [MS-PST] 2.4.6.2.2: PidTagAttachDataObject refers to a subnode of the attachment that is
+        /// a fully formed message.
+        public func getEmbeddedMessage() throws -> Message? {
+            let details = try getAttachmentDetails()
+            // PidTagAttachDataObject also holds OLE objects, which aren't messages. It shares ID
+            // 0x3701 with PidTagAttachDataBinary; only its type (PtypObject) differs.
+            guard details.attachMethod == .embeddedMessage,
+                  let objectNid = details.objectNids[PropertyId.tagAttachDataBinary.rawValue],
+                  let nid = try objectNid() else {
+                return nil
+            }
+
+            guard let attachmentSubNodeTree = details.attachmentSubNodeTree else {
+                throw PstReadError.noSuchNode(nid: nid.rawValue)
+            }
+
+            let message = Message(folder: self.message.folder, nid: nid, location: .embedded(parentSubNodeTree: attachmentSubNodeTree), properties: PropertiesReader(propertyFactories: [:]))
+            return try message.getMessageDetails()
         }
         
         public var description: String {
