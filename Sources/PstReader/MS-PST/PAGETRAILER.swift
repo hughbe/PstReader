@@ -33,7 +33,7 @@ internal struct PAGETRAILER: CustomDebugStringConvertible {
         
         // ptypeRepeat (1 byte): MUST be set to the same value as ptype.
         let rawPtypeRepeat: UInt8 = try dataStream.read()
-        guard let ptypeRepeat = PageType(rawValue: rawPtypeRepeat) else {
+        guard rawPtypeRepeat == rawPtype, let ptypeRepeat = PageType(rawValue: rawPtypeRepeat) else {
             throw PstReadError.invalidPtypeRepeat(ptype: ptype.rawValue, ptypeRepeat: rawPtypeRepeat)
         }
         
@@ -47,13 +47,18 @@ internal struct PAGETRAILER: CustomDebugStringConvertible {
         /// dwCRC (4 bytes): 32-bit CRC of the page data, excluding the page trailer. See section 5.3 for the
         /// CRC algorithm. Note the locations of the dwCRC and bid are differs between the Unicode and ANSI
         /// version of this structure.
-        self.dwCRC = try dataStream.read(endianess: .littleEndian)
-        
         /// bid (Unicode: 8 bytes; ANSI 4 bytes): The BID of the page's block. AMap, PMap, FMap, and FPMap
         /// pages have a special convention where their BID is assigned the same value as their IB (that is,
         /// the absolute file offset of the page). The bidIndex for other page types are allocated from the
         /// special bidNextP counter in the HEADER structure.
-        self.bid = try BID(dataStream: &dataStream, type: type)
+        /// Unicode stores dwCRC then bid; ANSI stores bid then dwCRC.
+        if type.isUnicode {
+            self.dwCRC = try dataStream.read(endianess: .littleEndian)
+            self.bid = try BID(dataStream: &dataStream, type: type)
+        } else {
+            self.bid = try BID(dataStream: &dataStream, type: type)
+            self.dwCRC = try dataStream.read(endianess: .littleEndian)
+        }
         
         if type == .unicode4K {
             self.unknown = try dataStream.read(endianess: .littleEndian)

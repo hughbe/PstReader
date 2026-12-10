@@ -16,7 +16,7 @@ internal struct BTree<T> : CustomDebugStringConvertible where T: TreeNode {
     public var root = TreeIntermediate(key: 0)
     
     public func lookup(key: UInt64, readDeferred: ((TreeIntermediate) throws -> Void)? = nil) rethrows -> T? {
-        return try lookupTreeNode(parent: root, key: key, readDeferred: readDeferred) as! T?
+        return try lookupTreeNode(parent: root, key: key, readDeferred: readDeferred) as? T
     }
     
     private func lookupTreeNode(parent: TreeIntermediate, key: UInt64, readDeferred: ((TreeIntermediate) throws -> Void)?) rethrows -> TreeNode? {
@@ -75,6 +75,13 @@ internal class TreeNode: CustomDebugStringConvertible {
 internal class TreeIntermediate: TreeNode {
     var children: [TreeNode] = []
     var fileOffset: IB? = nil
+    /// Number of BTree pages above this one.
+    let depth: Int
+
+    public init(key: UInt64, depth: Int = 0) {
+        self.depth = depth
+        super.init(key: key)
+    }
     var readDeferred: Bool {
         return fileOffset != nil
     }

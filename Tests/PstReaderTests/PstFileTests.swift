@@ -11,6 +11,30 @@ import XCTest
 @testable import PstReader
 
 final class OutlookPstFileTests: XCTestCase {
+    func testVersion37WithSupportedEncoding() throws {
+        var data = [UInt8](try getData(name: "backup"))
+        // HEADER.wVer is a little-endian UInt16 at offset 0x000A.
+        data[0x000A] = 37
+        data[0x000B] = 0
+
+        let pst = try PstFile(data: Data(data))
+        XCTAssertNotNil(pst.rootFolder)
+    }
+
+    func testWindowsInformationProtectionReportsUnsupportedEncryption() throws {
+        var data = [UInt8](try getData(name: "backup"))
+        data[0x000A] = 37
+        data[0x000B] = 0
+        // bCryptMethod is at offset 0x0201 in the Unicode HEADER.
+        data[0x0201] = 0x10
+
+        XCTAssertThrowsError(try PstFile(data: Data(data))) { error in
+            guard case PstReadError.unsupportedWindowsInformationProtection = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+    }
+
     func testExample() throws {
         do {
             let data = try getData(name: "backup")
@@ -230,7 +254,7 @@ final class OutlookPstFileTests: XCTestCase {
                 XCTAssertEqual("Success", messages[0].conversationTopic)
                 XCTAssertEqual(1600247578.0, messages[0].messageDeliveryTime?.timeIntervalSince1970)
                 XCTAssertEqual("IPM.Note", messages[0].messageClass)
-                XCTAssertEqual("\u{01}\u{01}Success", messages[0].subject)
+                XCTAssertEqual("Success", messages[0].subject)
                 XCTAssertEqual(Data([0x26, 0x5A, 0x36, 0xB5, 0x94, 0x08, 0x45, 0x06, 0xA9, 0xD0, 0xF3, 0x22, 0xFB, 0x30, 0x4B, 0xE7]), messages[0].conversationId)
                 XCTAssertEqual([], messages[0].messageFlags)
                 XCTAssertEqual([], messages[0].messageStatus)
@@ -433,9 +457,9 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(0, messages.count)
             }
 
-            XCTAssertEqual(3, pst.rootFolder!.children.count)
+            XCTAssertEqual(4, pst.rootFolder!.children.count)
             XCTAssertEqual("", pst.rootFolder!.children[0].comment!)
-            XCTAssertEqual("IPM_VIEWS", pst.rootFolder!.children[0].displayName!)
+            XCTAssertEqual("IPM_COMMON_VIEWS", pst.rootFolder!.children[0].displayName!)
             XCTAssertEqual(0, pst.rootFolder!.children[0].contentUnreadCount!)
             XCTAssertEqual(0, pst.rootFolder!.children[0].contentCount!)
             XCTAssertFalse(pst.rootFolder!.children[0].subfolders!)
@@ -447,7 +471,7 @@ final class OutlookPstFileTests: XCTestCase {
 
             XCTAssertEqual(0, pst.rootFolder!.children[0].children.count)
             XCTAssertEqual("", pst.rootFolder!.children[1].comment!)
-            XCTAssertEqual("Search Root", pst.rootFolder!.children[1].displayName!)
+            XCTAssertEqual("IPM_VIEWS", pst.rootFolder!.children[1].displayName!)
             XCTAssertEqual(0, pst.rootFolder!.children[1].contentUnreadCount!)
             XCTAssertEqual(0, pst.rootFolder!.children[1].contentCount!)
             XCTAssertFalse(pst.rootFolder!.children[1].subfolders!)
@@ -458,16 +482,30 @@ final class OutlookPstFileTests: XCTestCase {
             }
 
             XCTAssertEqual(0, pst.rootFolder!.children[1].children.count)
-            XCTAssertTrue(pst.rootFolder!.children[2].subfolders!)
-            XCTAssertEqual(0, pst.rootFolder!.children[2].contentCount!)
             XCTAssertEqual("", pst.rootFolder!.children[2].comment!)
-            XCTAssertEqual("Top of Personal Folders", pst.rootFolder!.children[2].displayName!)
+            XCTAssertEqual("Search Root", pst.rootFolder!.children[2].displayName!)
             XCTAssertEqual(0, pst.rootFolder!.children[2].contentUnreadCount!)
+            XCTAssertEqual(0, pst.rootFolder!.children[2].contentCount!)
+            XCTAssertFalse(pst.rootFolder!.children[2].subfolders!)
 
             do {
             let messages = try pst.rootFolder!.children[2].getMessages()
             XCTAssertEqual(0, messages.count)
             }
+
+            XCTAssertEqual(0, pst.rootFolder!.children[2].children.count)
+            XCTAssertEqual("", pst.rootFolder!.children[3].comment!)
+            XCTAssertEqual("Top of Personal Folders", pst.rootFolder!.children[3].displayName!)
+            XCTAssertEqual(0, pst.rootFolder!.children[3].contentUnreadCount!)
+            XCTAssertEqual(0, pst.rootFolder!.children[3].contentCount!)
+            XCTAssertTrue(pst.rootFolder!.children[3].subfolders!)
+
+            do {
+            let messages = try pst.rootFolder!.children[3].getMessages()
+            XCTAssertEqual(0, messages.count)
+            }
+
+            XCTAssertEqual(9, pst.rootFolder!.children[3].children.count)
         }
     }
 
@@ -567,7 +605,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(1, associatedContents[0].predecessorChangeList!.values.count)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), associatedContents[0].predecessorChangeList!.values[0].namespaceGuid)
             XCTAssertEqual([0x00, 0x00, 0x00, 0x00, 0x08, 0x37], associatedContents[0].predecessorChangeList!.values[0].localId)
-            XCTAssertEqual("\u{01}\u{01}Other Calendars", associatedContents[0].subject!)
+            XCTAssertEqual("Other Calendars", associatedContents[0].subject!)
             XCTAssertEqual([], associatedContents[0].messageStatus)
             XCTAssertEqual("IPM.Microsoft.WunderBar.Link", associatedContents[0].messageClass!)
             XCTAssertEqual(1801, associatedContents[0].ltpRowVer!)
@@ -626,7 +664,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual([0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0B, 0x0B, 0xFE, 0x7F, 0x03, 0x00, 0x30, 0x4C, 0x53, 0x34], [UInt8]((messageDetails.getProperty(id: .PR_CREATOR_SID) as Data?)!))
             XCTAssertEqual(.calendar, messageDetails.wlinkSection!)
             XCTAssertEqual(.normal, messageDetails.priority!)
-            XCTAssertEqual("\u{01}\u{01}Other Calendars", messageDetails.subject!)
+            XCTAssertEqual("Other Calendars", messageDetails.subject!)
             XCTAssertEqual(0x000006EC, messageDetails.messageSize!)
             XCTAssertEqual([0xBF], [UInt8](messageDetails.wlinkOrdinal!))
             XCTAssertEqual(1600275057.0, (messageDetails.getProperty(id: .unknown0x0F02) as Date?)!.timeIntervalSince1970)
@@ -642,7 +680,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual("EX", messageDetails.creatorAddressType!)
             XCTAssertEqual(3, (messageDetails.getProperty(id: .tagInternetArticleNumber) as UInt32?)!)
             XCTAssertEqual(1, (messageDetails.getProperty(id: .unknown0x5037) as UInt32?)!)
-            XCTAssertEqual(3, (messageDetails.getProperty(id: .unknown0x0E2F) as UInt32?)!)
+            XCTAssertEqual(3, (messageDetails.getProperty(id: .PR_POPIMAP_UID) as UInt32?)!)
             XCTAssertEqual(1252, messageDetails.messageCodepage!)
             XCTAssertEqual("Common Views", (messageDetails.getProperty(id: .tagParentDisplay) as String?)!)
             XCTAssertEqual(0, (messageDetails.getProperty(id: .PR_CREATOR_FLAG) as UInt32?)!)
@@ -675,7 +713,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(0x001002E8, associatedContents[1].ltpRowId!)
             XCTAssertEqual(CLSID_CalendarFolder, associatedContents[1].wlinkFolderType!)
             XCTAssertEqual(0x0F30B50E, associatedContents[1].wlinkSaveStamp!)
-            XCTAssertEqual("\u{01}\u{01}Calendar", associatedContents[1].subject!)
+            XCTAssertEqual("Calendar", associatedContents[1].subject!)
             XCTAssertEqual([.read, .unsent, .fai], associatedContents[1].messageFlags)
             XCTAssertEqual("My Calendars", associatedContents[1].wlinkGroupName!)
             XCTAssertEqual(.calendar, associatedContents[1].wlinkSection!)
@@ -688,7 +726,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (associatedContents[1].wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (associatedContents[1].wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (associatedContents[1].wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(3660274208866304, (associatedContents[1].wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(14297946128384, (associatedContents[1].wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (associatedContents[1].wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual(0, (associatedContents[1].getProperty(id: .unknown0x6612) as UInt32?)!)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), associatedContents[1].changeKey!.namespaceGuid)
@@ -712,7 +750,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual("pstreadertests@outlook.com", (messageDetails.getProperty(id: .unknown0x5D0A) as String?)!)
             XCTAssertEqual(.normal, messageDetails.importance!)
             XCTAssertFalse((messageDetails.getProperty(id: .unknown0x0ECD) as Bool?)!)
-            XCTAssertEqual(2, (messageDetails.getProperty(id: .unknown0x0E2F) as UInt32?)!)
+            XCTAssertEqual(2, (messageDetails.getProperty(id: .PR_POPIMAP_UID) as UInt32?)!)
             XCTAssertEqual(2, (messageDetails.getProperty(id: .tagInternetArticleNumber) as UInt32?)!)
             XCTAssertEqual(CLSID_CalendarFolder, messageDetails.wlinkFolderType!)
             XCTAssertEqual([0x00, 0x00, 0x00, 0x00, 0xCB, 0xB8, 0x94, 0x67, 0xE6, 0x06, 0x42, 0x48, 0xA8, 0x20, 0x9C, 0xC1, 0xE3, 0xB9, 0xA1, 0x28, 0x01, 0x00, 0x4A, 0xB1, 0x11, 0xF7, 0xC8, 0x92, 0x94, 0x40, 0x98, 0x43, 0x75, 0x0B, 0xE6, 0x08, 0x6B, 0xC4, 0x00, 0x00, 0x00, 0x00, 0x01, 0x0D, 0x00, 0x00], [UInt8](messageDetails.wlinkRecordKey!))
@@ -722,7 +760,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(0, messageDetails.conversationIndex!.responseLevels.count)
             XCTAssertEqual([0x44, 0x2C, 0xBE, 0x7C, 0xDF, 0x06, 0x2C, 0x4D, 0x9B, 0xFA, 0x6C, 0x05, 0x0B, 0x24, 0xD2, 0xF0], [UInt8](messageDetails.searchKey!))
             XCTAssertEqual("<LNXP123MB38205000DFA8028A43EC2616CB210@LNXP123MB3820.GBRP123.PROD.OUTLOOK.COM>", (messageDetails.getProperty(id: .tagInternetMessageId) as String?)!)
-            XCTAssertEqual("\u{01}\u{01}Calendar", messageDetails.subject!)
+            XCTAssertEqual("Calendar", messageDetails.subject!)
             XCTAssertEqual("pstreadertests@outlook.com", (messageDetails.getProperty(id: .unknown0x5D0B) as String?)!)
             XCTAssertEqual("Hugh Bellamy", messageDetails.creatorSimpleDisplayName!)
             XCTAssertEqual(.calendar, messageDetails.wlinkSection!)
@@ -748,7 +786,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (messageDetails.wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (messageDetails.wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (messageDetails.wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(3660274208866304, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(14297946128384, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (messageDetails.wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual(-1, messageDetails.wlinkCalendarColor!)
                 XCTAssertEqual(0, (messageDetails.getProperty(guid: GUID(0x58B6F260, 0x0251, 0x4293, 0x9737, 0x2EF23187F89D), name: "NavigationNodeCalendarArgbColor") as UInt32?)!)
@@ -802,7 +840,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), associatedContents[2].changeKey!.namespaceGuid)
             XCTAssertEqual([0x00, 0x00, 0x00, 0x00, 0x08, 0x35], associatedContents[2].changeKey!.localId)
             XCTAssertEqual(21141, (associatedContents[2].getProperty(id: .PR_GW_MTSIN_ENTRYID) as UInt64?)!)
-            XCTAssertEqual("\u{01}\u{01}My Calendars", associatedContents[2].subject!)
+            XCTAssertEqual("My Calendars", associatedContents[2].subject!)
             XCTAssertEqual([], associatedContents[2].wlinkFlags)
             XCTAssertEqual([0x7F], [UInt8](associatedContents[2].wlinkOrdinal!))
             XCTAssertEqual(1600275057.0, associatedContents[2].lastModificationTime!.timeIntervalSince1970)
@@ -841,7 +879,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual("/O=FIRST ORGANIZATION/OU=EXCHANGE ADMINISTRATIVE GROUP(FYDIBOHF23SPDLT)/CN=RECIPIENTS/CN=00037FFE34534C30", (messageDetails.lastModifierEntryId as? AddressBookEntryID)!.x500DN)
             XCTAssertEqual("Hugh Bellamy", messageDetails.creatorSimpleDisplayName!)
             XCTAssertEqual(.undefined, messageDetails.nativeBody!)
-            XCTAssertEqual(1, (messageDetails.getProperty(id: .unknown0x0E2F) as UInt32?)!)
+            XCTAssertEqual(1, (messageDetails.getProperty(id: .PR_POPIMAP_UID) as UInt32?)!)
             XCTAssertEqual("Hugh Bellamy", messageDetails.lastModifierSimpleDisplayName!)
             XCTAssertEqual([0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0B, 0x0B, 0xFE, 0x7F, 0x03, 0x00, 0x30, 0x4C, 0x53, 0x34], [UInt8]((messageDetails.getProperty(id: .PR_LAST_MODIFIER_SID) as Data?)!))
             XCTAssertEqual(0, (messageDetails.getProperty(id: .unknown0x1213) as UInt32?)!)
@@ -879,7 +917,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(.normal, messageDetails.sensitivity!)
             XCTAssertEqual(0x6E68347A, messageDetails.wlinkSaveStamp!)
             XCTAssertEqual("My Calendars", messageDetails.conversationTopic!)
-            XCTAssertEqual("\u{01}\u{01}My Calendars", messageDetails.subject!)
+            XCTAssertEqual("My Calendars", messageDetails.subject!)
             XCTAssertEqual(.groupHeaderShortcut, messageDetails.wlinkType!)
             XCTAssertEqual(21043, (messageDetails.getProperty(id: .unknown0x6743) as UInt64?)!)
             XCTAssertEqual([.read, .unsent, .fai], messageDetails.messageFlags)
@@ -1043,7 +1081,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (associatedContents[5].wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (associatedContents[5].wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (associatedContents[5].wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(39279082390683648, (associatedContents[5].wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(153433915588608, (associatedContents[5].wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (associatedContents[5].wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual("Birthdays", associatedContents[5].subject!)
             XCTAssertEqual([WlinkFlags(rawValue: 0x00100000)], associatedContents[5].wlinkFlags)
@@ -1087,7 +1125,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (messageDetails.wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (messageDetails.wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (messageDetails.wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(39279082390683648, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(153433915588608, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (messageDetails.wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual(GUID(0x0006F0B7, 0x0000, 0x0000, 0xC000, 0x000000000046), messageDetails.wlinkGroupClsid!)
             XCTAssertEqual("Birthdays", messageDetails.subject!)
@@ -1137,7 +1175,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (associatedContents[6].wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (associatedContents[6].wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (associatedContents[6].wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(39560557367394304, (associatedContents[6].wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(154533427216384, (associatedContents[6].wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (associatedContents[6].wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual("My Calendars", associatedContents[6].wlinkGroupName!)
             XCTAssertEqual(GUID(0xC900D166, 0x479B, 0x4C12, 0xBB9E, 0xC8DC29FA7341), associatedContents[6].changeKey!.namespaceGuid)
@@ -1150,7 +1188,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual([0x00, 0x00, 0x09, 0x1C, 0x76, 0x0C], associatedContents[6].predecessorChangeList!.values[0].localId)
             XCTAssertEqual(GUID(0xC900D166, 0x479B, 0x4C12, 0xBB9E, 0xC8DC29FA7341), associatedContents[6].predecessorChangeList!.values[1].namespaceGuid)
             XCTAssertEqual([0x00, 0x00, 0x0C, 0x16], associatedContents[6].predecessorChangeList!.values[1].localId)
-            XCTAssertEqual("\u{01}\u{01}United States holidays", associatedContents[6].subject!)
+            XCTAssertEqual("United States holidays", associatedContents[6].subject!)
             XCTAssertEqual("IPM.Microsoft.WunderBar.Link", associatedContents[6].messageClass!)
             XCTAssertEqual([], associatedContents[6].messageStatus)
             XCTAssertEqual(4791, associatedContents[6].ltpRowVer!)
@@ -1196,7 +1234,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(0x00000884, messageDetails.messageSize!)
             XCTAssertEqual(1033, messageDetails.messageLocaleId!)
             XCTAssertEqual("Hugh Bellamy", messageDetails.creatorSimpleDisplayName!)
-            XCTAssertEqual(8, (messageDetails.getProperty(id: .unknown0x0E2F) as UInt32?)!)
+            XCTAssertEqual(8, (messageDetails.getProperty(id: .PR_POPIMAP_UID) as UInt32?)!)
             XCTAssertEqual(1252, messageDetails.messageCodepage!)
             XCTAssertEqual(-1, messageDetails.wlinkCalendarColor!)
             XCTAssertEqual(GUID(0x0006F0B7, 0x0000, 0x0000, 0xC000, 0x000000000046), messageDetails.wlinkGroupClsid!)
@@ -1208,7 +1246,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual("/O=FIRST ORGANIZATION/OU=EXCHANGE ADMINISTRATIVE GROUP(FYDIBOHF23SPDLT)/CN=RECIPIENTS/CN=00037FFE34534C30", (messageDetails.getProperty(id: .unknown0x4025) as String?)!)
             XCTAssertEqual("/O=FIRST ORGANIZATION/OU=EXCHANGE ADMINISTRATIVE GROUP(FYDIBOHF23SPDLT)/CN=RECIPIENTS/CN=00037FFE34534C30", messageDetails.creatorEmailAddress!)
             XCTAssertEqual(1601557199.0, messageDetails.creationTime!.timeIntervalSince1970)
-            XCTAssertEqual("\u{01}\u{01}United States holidays", messageDetails.subject!)
+            XCTAssertEqual("United States holidays", messageDetails.subject!)
             XCTAssertFalse(messageDetails.smartNoAttach!)
             XCTAssertEqual("pstreadertests@outlook.com", messageDetails.lastModifierName!)
             XCTAssertTrue((messageDetails.getProperty(id: .unknown0x36FA) as Bool?)!)
@@ -1238,7 +1276,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (messageDetails.wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (messageDetails.wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (messageDetails.wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(39560557367394304, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(154533427216384, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (messageDetails.wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual("pstreadertests@outlook.com", (messageDetails.getProperty(id: .unknown0x5D0B) as String?)!)
             XCTAssertEqual("IPM.Microsoft.WunderBar.Link", messageDetails.messageClass!)
@@ -1294,11 +1332,11 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (associatedContents[7].wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (associatedContents[7].wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (associatedContents[7].wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(4223224162287616, (associatedContents[7].wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(16496969383936, (associatedContents[7].wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (associatedContents[7].wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual("IPM.Microsoft.WunderBar.Link", associatedContents[7].messageClass!)
             XCTAssertEqual(0, (associatedContents[7].getProperty(id: .unknown0x6612) as UInt32?)!)
-            XCTAssertEqual("\u{01}\u{01}Drafts", associatedContents[7].subject!)
+            XCTAssertEqual("Drafts", associatedContents[7].subject!)
             XCTAssertEqual(2, associatedContents[7].predecessorChangeList!.values.count)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), associatedContents[7].predecessorChangeList!.values[0].namespaceGuid)
             XCTAssertEqual([0x00, 0x00, 0x09, 0x1C, 0x75, 0xF2], associatedContents[7].predecessorChangeList!.values[0].localId)
@@ -1331,7 +1369,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (messageDetails.wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (messageDetails.wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (messageDetails.wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(4223224162287616, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(16496969383936, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (messageDetails.wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual("pstreadertests@outlook.com", messageDetails.lastModifierName!)
             XCTAssertEqual(.normal, messageDetails.sensitivity!)
@@ -1351,7 +1389,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(984632492537413633, (messageDetails.getProperty(id: .unknown0x67F4) as UInt64?)!)
             XCTAssertEqual([0x00, 0x00, 0x00, 0x00, 0xCB, 0xB8, 0x94, 0x67, 0xE6, 0x06, 0x42, 0x48, 0xA8, 0x20, 0x9C, 0xC1, 0xE3, 0xB9, 0xA1, 0x28, 0x01, 0x00, 0x4A, 0xB1, 0x11, 0xF7, 0xC8, 0x92, 0x94, 0x40, 0x98, 0x43, 0x75, 0x0B, 0xE6, 0x08, 0x6B, 0xC4, 0x00, 0x00, 0x00, 0x00, 0x01, 0x0F, 0x00, 0x00], [UInt8](messageDetails.wlinkRecordKey!))
             XCTAssertEqual("Hugh Bellamy", messageDetails.creatorSimpleDisplayName!)
-            XCTAssertEqual("\u{01}\u{01}Drafts", messageDetails.subject!)
+            XCTAssertEqual("Drafts", messageDetails.subject!)
             XCTAssertEqual([0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x0B, 0x0B, 0xFE, 0x7F, 0x03, 0x00, 0x30, 0x4C, 0x53, 0x34], [UInt8]((messageDetails.getProperty(id: .PR_CREATOR_SID) as Data?)!))
             XCTAssertEqual("<LNXP123MB3820CC6CB44BCCD17A6C4CAACB300@LNXP123MB3820.GBRP123.PROD.OUTLOOK.COM>", (messageDetails.getProperty(id: .tagInternetMessageId) as String?)!)
             XCTAssertEqual("EX", (messageDetails.getProperty(id: .unknown0x4024) as String?)!)
@@ -1382,7 +1420,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(0x00000001, (messageDetails.lastModifierEntryId as? AddressBookEntryID)!.version)
             XCTAssertEqual(.localMailUser, (messageDetails.lastModifierEntryId as? AddressBookEntryID)!.type)
             XCTAssertEqual("/O=FIRST ORGANIZATION/OU=EXCHANGE ADMINISTRATIVE GROUP(FYDIBOHF23SPDLT)/CN=RECIPIENTS/CN=00037FFE34534C30", (messageDetails.lastModifierEntryId as? AddressBookEntryID)!.x500DN)
-            XCTAssertEqual(7, (messageDetails.getProperty(id: .unknown0x0E2F) as UInt32?)!)
+            XCTAssertEqual(7, (messageDetails.getProperty(id: .PR_POPIMAP_UID) as UInt32?)!)
             XCTAssertEqual(1601557199.0, messageDetails.messageDeliveryTime!.timeIntervalSince1970)
             XCTAssertEqual(1601557199.0, (messageDetails.getProperty(id: .unknown0x0F0A) as Date?)!.timeIntervalSince1970)
             XCTAssertEqual(.undefined, messageDetails.nativeBody!)
@@ -1408,7 +1446,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual([0x00, 0x00, 0x0C, 0x18], associatedContents[8].changeKey!.localId)
             XCTAssertEqual(0x0C6E0C3F, associatedContents[8].wlinkSaveStamp!)
             XCTAssertEqual([0xBF], [UInt8](associatedContents[8].wlinkOrdinal!))
-            XCTAssertEqual("\u{01}\u{01}Sent Items", associatedContents[8].subject!)
+            XCTAssertEqual("Sent Items", associatedContents[8].subject!)
             XCTAssertEqual(0x00100528, associatedContents[8].ltpRowId!)
             XCTAssertEqual(.normalFolder, associatedContents[8].wlinkType!)
             XCTAssertEqual(.mail, associatedContents[8].wlinkSection!)
@@ -1430,7 +1468,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (associatedContents[8].wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (associatedContents[8].wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (associatedContents[8].wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(2534374302023680, (associatedContents[8].wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(9899899617280, (associatedContents[8].wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (associatedContents[8].wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual(47441, (associatedContents[8].getProperty(id: .PR_GW_MTSIN_ENTRYID) as UInt64?)!)
             XCTAssertEqual("IPM.Microsoft.WunderBar.Link", associatedContents[8].messageClass!)
@@ -1454,7 +1492,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(.normal, messageDetails.sensitivity!)
             XCTAssertEqual(.normal, messageDetails.priority!)
             XCTAssertEqual("pstreadertests@outlook.com", (messageDetails.getProperty(id: .unknown0x5D0A) as String?)!)
-            XCTAssertEqual(6, (messageDetails.getProperty(id: .unknown0x0E2F) as UInt32?)!)
+            XCTAssertEqual(6, (messageDetails.getProperty(id: .PR_POPIMAP_UID) as UInt32?)!)
             XCTAssertEqual(912574898499485697, (messageDetails.getProperty(id: .unknown0x67F4) as UInt64?)!)
             XCTAssertEqual(47351, (messageDetails.getProperty(id: .unknown0x6743) as UInt64?)!)
             XCTAssertEqual(1252, messageDetails.messageCodepage!)
@@ -1510,7 +1548,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (messageDetails.wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (messageDetails.wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (messageDetails.wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(2534374302023680, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(9899899617280, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (messageDetails.wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual("<LNXP123MB38201823E287152DC8DFCDDBCB300@LNXP123MB3820.GBRP123.PROD.OUTLOOK.COM>", (messageDetails.getProperty(id: .tagInternetMessageId) as String?)!)
             XCTAssertEqual(20127, messageDetails.internetCodepage!)
@@ -1522,7 +1560,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual("Hugh Bellamy", messageDetails.lastModifierSimpleDisplayName!)
             XCTAssertTrue((messageDetails.getProperty(id: .unknown0x36FA) as Bool?)!)
             XCTAssertEqual("/O=FIRST ORGANIZATION/OU=EXCHANGE ADMINISTRATIVE GROUP(FYDIBOHF23SPDLT)/CN=RECIPIENTS/CN=00037FFE34534C30", (messageDetails.getProperty(id: .unknown0x4025) as String?)!)
-            XCTAssertEqual("\u{01}\u{01}Sent Items", messageDetails.subject!)
+            XCTAssertEqual("Sent Items", messageDetails.subject!)
             XCTAssertEqual("Hugh Bellamy", messageDetails.creatorSimpleDisplayName!)
             XCTAssertEqual(0x00000800, messageDetails.messageSize!)
             XCTAssertEqual([.read, .unsent, .fai], messageDetails.messageFlags)
@@ -1540,7 +1578,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual([0x00, 0x00, 0x0C, 0x17], associatedContents[9].changeKey!.localId)
             XCTAssertEqual(0x0C6E0C3F, associatedContents[9].wlinkSaveStamp!)
             XCTAssertEqual([0x7F], [UInt8](associatedContents[9].wlinkOrdinal!))
-            XCTAssertEqual("\u{01}\u{01}Inbox", associatedContents[9].subject!)
+            XCTAssertEqual("Inbox", associatedContents[9].subject!)
             XCTAssertEqual(0x00100548, associatedContents[9].ltpRowId!)
             XCTAssertEqual(.normalFolder, associatedContents[9].wlinkType!)
             XCTAssertEqual(.mail, associatedContents[9].wlinkSection!)
@@ -1562,7 +1600,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (associatedContents[9].wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (associatedContents[9].wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (associatedContents[9].wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(3378799232155648, (associatedContents[9].wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(13198434500608, (associatedContents[9].wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (associatedContents[9].wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual(47473, (associatedContents[9].getProperty(id: .PR_GW_MTSIN_ENTRYID) as UInt64?)!)
             XCTAssertEqual("IPM.Microsoft.WunderBar.Link", associatedContents[9].messageClass!)
@@ -1622,8 +1660,8 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(1737666211663.0, messageDetails.conversationIndex!.header.currentFileTime.timeIntervalSince1970)
             XCTAssertEqual(GUID(0xB37C05E4, 0x9E37, 0x334B, 0xA28B, 0x24248DE1A781), messageDetails.conversationIndex!.header.guid)
             XCTAssertEqual(0, messageDetails.conversationIndex!.responseLevels.count)
-            XCTAssertEqual("\u{01}\u{01}Inbox", messageDetails.subject!)
-            XCTAssertEqual(5, (messageDetails.getProperty(id: .unknown0x0E2F) as UInt32?)!)
+            XCTAssertEqual("Inbox", messageDetails.subject!)
+            XCTAssertEqual(5, (messageDetails.getProperty(id: .PR_POPIMAP_UID) as UInt32?)!)
             XCTAssertFalse(messageDetails.smartNoAttach!)
             XCTAssertEqual(.undefined, messageDetails.nativeBody!)
             XCTAssertEqual([0x7F], [UInt8](messageDetails.wlinkOrdinal!))
@@ -1651,7 +1689,7 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(GUID(0x6794B8CB, 0x06E6, 0x4842, 0xA820, 0x9CC1E3B9A128), (messageDetails.wlinkEntryId as? FolderEntryID)!.providerUid)
             XCTAssertEqual(.privateFolder, (messageDetails.wlinkEntryId as? FolderEntryID)!.folderType)
             XCTAssertEqual(GUID(0xF711B14A, 0x92C8, 0x4094, 0x9843, 0x750BE6086BC4), (messageDetails.wlinkEntryId as? FolderEntryID)!.databaseGuid)
-            XCTAssertEqual(3378799232155648, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
+            XCTAssertEqual(13198434500608, (messageDetails.wlinkEntryId as? FolderEntryID)!.globalCounter)
             XCTAssertEqual(0x0000, (messageDetails.wlinkEntryId as? FolderEntryID)!.pad)
             XCTAssertEqual("EX", messageDetails.creatorAddressType!)
             XCTAssertEqual([.read, .unsent, .fai], messageDetails.messageFlags)

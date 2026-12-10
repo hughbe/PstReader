@@ -65,7 +65,7 @@ internal struct Crypto {
         0x61, 0xE0, 0xC6, 0xC1, 0x59, 0xAB, 0xBB, 0x58, 0xDE, 0x5F, 0xDF, 0x60, 0x79, 0x7E, 0xB2, 0x8A
     ]
     
-    public static func decrypt(buffer: inout [UInt8], method: CryptMethod, key: UInt32, offset: Int, count: Int) {
+    public static func decrypt(buffer: inout [UInt8], method: CryptMethod, key: UInt32, offset: Int, count: Int) throws {
         switch method {
         case .none:
             return
@@ -74,7 +74,8 @@ internal struct Crypto {
                 buffer[i] = mpbbI[Int(buffer[i])]
             }
         case .cyclic:
-            var salt = UInt16(key ^ (key >> 16))
+            // [MS-PST] 5.2: w = (WORD)(dwKey ^ (dwKey >> 16)), a truncating cast.
+            var salt = UInt16(truncatingIfNeeded: key ^ (key >> 16))
             for i in offset..<offset + count {
                 let lowerSalt = UInt8(salt & 0x00FF)
                 let upperSalt = UInt8((salt & 0xFF00) >> 8)
@@ -91,8 +92,8 @@ internal struct Crypto {
                 
                 salt &+= 1
             }
-        case .edpcrypted:
-            fatalError("NYI")
+        case .windowsInformationProtection:
+            throw PstReadError.unsupportedWindowsInformationProtection
         }
     }
 }

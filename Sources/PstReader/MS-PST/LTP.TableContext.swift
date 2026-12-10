@@ -15,7 +15,7 @@ internal extension LTP {
     /// A Table Context represents a table with rows of columns. From an implementation perspective, a TC is
     /// a complex, composite structure that is built on top of an HN. The presence of a TC is indicated at both
     /// the NDB and LTP Layers. At the NDB Layer, a TC is indicated through one of the special NID_TYPEs,
-    /// and at the LTP Layer, a value of bTypeTC for bClientSig in the HNHEADER structure is reserved for
+    /// and at the LTP Layer, a value of bTypeTC for bClientSig in the HNHDR structure is reserved for
     /// TCs. The underlying TC data is separated into 3 entries: a header with Column descriptors, a
     /// RowIndex (a nested BTH), and the actual table data (known as the Row Matrix).
     /// The Row Matrix contains the actual row data for the TC. New rows are appended to the end of the Row
@@ -34,19 +34,8 @@ internal extension LTP {
     /// whether a particular column in a particular row actually "exists". A CEB is present at the end of each
     /// row of data in the Row Matrix that indicates which columns in that row exists and which columns don't
     /// exist.
-    /// The following diagram depicts the various elements of a TC, and how they relate to each other.
-    /// The preceding example illustrates a typical TC arrangement, where the metadata is stored in the main
-    /// data block (a data tree can be used if the TC is large), and the RowMatrix is stored in the
-    /// corresponding subnode. Note that the numerical values used in the example are for reference
-    /// purposes only.
-    /// The hidUserRoot of the HNHDR points to the TC header, which is allocated from the heap with
-    /// HID=0x20. The TC header contains a TCINFO structure, followed by an array of column descriptors.
-    /// The TCINFO structure contains pointers that point to the RowIndex (hidRowIndex) and The Row
-    /// Matrix (hnidRowData). The RowIndex is allocated off the heap, whereas the Row Matrix is stored in
-    /// the subnode (in rare cases where the TC is very small, the Row Matrix can be stored in a heap
-    /// allocation instead. Note that the subnode structure in the diagram is significantly simplified for
-    /// illustrative purposes.
-    /// The next sections describe actual data structures associated with Table Contexts:
+    /// HNHDR.hidUserRoot points to the TCINFO header and its column descriptors. TCINFO.hidRowIndex
+    /// locates the RowIndex on the heap, and TCINFO.hnidRows locates the Row Matrix on the heap or in a subnode.
     struct TableContext: LTPContext {
         public let ndb: NDB
         public let tcInfo: TCINFO
@@ -67,14 +56,7 @@ internal extension LTP {
                 throw PstReadError.invalidContext(expected: ClientSignature.tc.rawValue, actual: firstBlock.bClientSig!.rawValue)
             }
             
-            /// The hidUserRoot of the HNHDR points to the TC header, which is allocated from the heap with
-            /// HID=0x20. The TC header contains a TCINFO structure, followed by an array of column descriptors.
-            /// The TCINFO structure contains pointers that point to the RowIndex (hidRowIndex) and The Row
-            /// Matrix (hnidRowData). The RowIndex is allocated off the heap, whereas the Row Matrix is stored in
-            /// the subnode (in rare cases where the TC is very small, the Row Matrix can be stored in a heap
-            /// allocation instead. Note that the subnode structure in the diagram is significantly simplified for
-            /// illustrative purposes.
-            var dataStream = heapOnNode.getDataStream(hid: firstBlock.hidUserRoot!)
+            var dataStream = try heapOnNode.getDataStream(hid: firstBlock.hidUserRoot!)
             self.tcInfo = try TCINFO(dataStream: &dataStream, type: ndb.type)
             
             /// [MS-PST] 2.3.4.3 The RowIndex
@@ -89,7 +71,8 @@ internal extension LTP {
             self.bTreeOnHeap = try BTreeOnHeap<TCROWID>(heapOnNode: heapOnNode, hid: tcInfo.hidRowIndex, type: ndb.type)
         }
 
-        public lazy var rows: [TableRow] = try! {
+        /// Reads the table's rows.
+        public func getRows() throws -> [TableRow] {
             // The data rows may be held in line, or in a sub node
             if tcInfo.hnidRows.hidType == .hid {
                 // Data is in line
@@ -107,18 +90,17 @@ internal extension LTP {
                     return []
                 }
                 
-                if subNode.subDataBid.rawValue != 0 {
-                    fatalError("NYI: sub-nodes of sub-nodes")
-                }
+                // The row matrix is the subnode's data at bidData; any bidSub it has holds nothing
+                // the matrix needs.
                 
                 let dataBlocks = try ndb.readBlocks(dataBid: subNode.dataBid).map(RowDataBlock.init)
                 return try readTableData(dataBlocks: dataBlocks)
             } else {
                 return []
             }
-        }()
+        }
         
-        func readValue(column: TCOLDESC, blockDataStream: inout DataStream, rowOffset: Int) throws -> Any? {
+        func readValue(column: TCOLDESC, blockDataStream: inout DataStream, rowOffset: Int, codePage: UInt32?) throws -> Any? {
             blockDataStream.position = rowOffset + Int(column.ibData)
             func readData<T>(hnid: HNID, readFunc: (inout DataStream, Int) throws -> T) throws -> T? {
                 return try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: hnid, readFunc: readFunc)
@@ -171,43 +153,7 @@ internal extension LTP {
                 }
                 
                 return try readData(hnid: hnid) { (dataStream, count) in
-                    let position = dataStream.position
-
-                    /// ulCount (4 bytes): Number of data items in the array.
-                    let ulCount: UInt32 = try dataStream.read(endianess: .littleEndian)
-                                    
-                    /// rgulDataOffsets (variable): An array of ULONG values that represent offsets to the start of each
-                    /// data item for the MV array. Offsets are relative to the beginning of the MV property data record.
-                    /// The length of the Nth data item is calculated as: rgulOffsets[N+1] – rgulOffsets[N], with the
-                    /// exception of the last item, in which the total size of the MV property data record is used instead of
-                    /// rgulOffsets[N+1].
-                    var dataOffsets: [UInt32] = []
-                    dataOffsets.reserveCapacity(Int(ulCount))
-                    for _ in 0..<ulCount {
-                        let dataOffset: UInt32 = try dataStream.read(endianess: .littleEndian)
-                        dataOffsets.append(dataOffset)
-                    }
-                    
-                    func getElementCount(index: Int) -> UInt32 {
-                        if index == dataOffsets.count - 1 {
-                            return UInt32(count) - dataOffsets[index]
-                        }
-                        
-                        return dataOffsets[index + 1] - dataOffsets[index]
-                    }
-                    
-                    /// rgDataItems (variable): A byte-aligned array of data items. Individual items are delineated using the rgulOffsets values.
-                    var rgDataItems: [T] = []
-                    rgDataItems.reserveCapacity(Int(ulCount))
-                    for i in 0..<ulCount {
-                        dataStream.position = position + Int(dataOffsets[Int(i)])
-
-                        let count = Int(getElementCount(index: Int(i)))
-                        let rgDataItem = try readFunc(&dataStream, count)
-                        rgDataItems.append(rgDataItem)
-                    }
-                    
-                    return rgDataItems
+                    try LTP.readMultiValued(dataStream: &dataStream, count: count, readFunc: readFunc)
                 }
             }
 
@@ -266,7 +212,24 @@ internal extension LTP {
                 let rawValue: UInt8 = try blockDataStream.read()
                 return rawValue != 0x00
             case .objectOrEmbeddedTable:
-                fatalError("NYI: PtypObject or PtypEmbeddedTable")
+                // [MS-PST] 2.3.4.4.2: PtypObject cells are an HNID to the object's {Nid, ulSize}.
+                if column.cbData != 4 {
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
+                }
+
+                let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
+                if hnid.rawValue == 0 {
+                    return nil
+                }
+
+                return try readData(hnid: hnid) { (dataStream, count) -> Data? in
+                    let nid = try NID(dataStream: &dataStream)
+                    guard let subNodeTree = subNodeTree else {
+                        return nil
+                    }
+
+                    return Data(try ndb.readSubNodeBlock(subNodeTree: subNodeTree, nid: nid))
+                }
             case .integer64:
                 if column.cbData != 8 {
                     throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
@@ -283,7 +246,7 @@ internal extension LTP {
                     return ""
                 }
                 
-                return try readData(hnid: hnid) { try $0.readString(count: $1, encoding: .ascii) ?? "" }
+                return try readData(hnid: hnid) { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
             case .string:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -424,7 +387,7 @@ internal extension LTP {
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-                return try readMultiValuedPropertiesWithVariableSizeBaseType(hnid: hnid) { try $0.readString(count: $1, encoding: .ascii) ?? "" }
+                return try readMultiValuedPropertiesWithVariableSizeBaseType(hnid: hnid) { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
             case .multipleString:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -483,16 +446,29 @@ internal extension LTP {
                 blockDataStream.position = readPosition
                 
                 let rgCEB = try blockDataStream.readBytes(count: rgCEBSize)
+                // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
+                func exists(_ column: TCOLDESC) throws -> Bool {
+                    guard Int(column.iBit) / 8 < rgCEB.count else {
+                        throw PstReadError.invalidCEBBit(iBit: column.iBit)
+                    }
+
+                    return rgCEB[Int(column.iBit) / 8] & (0x01 << (7 - (Int(column.iBit) % 8))) != 0
+                }
+
+                var codePage: UInt32? = nil
+                if let column = tcInfo.rgTCOLDESC.first(where: { $0.tag.id == LTP.messageCodepagePropertyId && $0.tag.type == .integer32 }), try exists(column) {
+                    codePage = try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: nil) as? UInt32
+                }
+
                 var propertyFactories: [UInt16: () throws -> Any?] = [:]
                 propertyFactories.reserveCapacity(tcInfo.rgTCOLDESC.count)
 
                 for column in tcInfo.rgTCOLDESC {
-                    // Check if the column exists
-                    if rgCEB[Int(column.iBit) / 8] & (0x01 << (7 - (Int(column.iBit) % 8))) == 0 {
+                    if try !exists(column) {
                         continue
                     }
                     
-                    let value = { try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset) }
+                    let value = { try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: codePage) }
                     propertyFactories[column.tag.id] = value
                 }
                 

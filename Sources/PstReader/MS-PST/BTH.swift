@@ -9,5 +9,4 @@ import DataStream
 
 internal protocol BTH {
     init(dataStream: inout DataStream, type: PstFileType) throws
-    static var size: UInt16 { get }
 }

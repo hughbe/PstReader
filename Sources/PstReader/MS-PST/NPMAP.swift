@@ -32,7 +32,7 @@ internal struct NPMAP {
 
         /// [MS-PST] 2.4.7.2 GUID Stream
         /// The GUID Stream is a flat array of 16-byte GUID values that contains the GUIDs associated with all the property sets used in all the named properties in the PST.
-        /// The Entry Stream is stored as a single property in the PC with the property tag PidTagNameidStreamGuid.
+        /// The GUID Stream is stored in the PC under PidTagNameidStreamGuid.
         /// For each NAMEID record, the wGuid field is used to locate the GUID that is associated with the named property. Because each GUID represents a property set
         /// that can contain many related properties, it is therefore quite common to have multiple NAMEID records referring to the same GUID.
         guard let guidStream = try propertyContext.properties.getProperty(id: PstPropertyId.tagNameidStreamGuid.rawValue) as? Data else {
@@ -87,10 +87,10 @@ internal struct NPMAP {
                 /// 0x0001 NAMEID_GUID_MAPI The GUID is PS_MAPI ([MS-OXPROPS] section 1.3.2).
                 guid = CommonlyUsedPropertySet.PS_MAPI
             case 2:
-                /// 0x0002 NAMEID_GUID_PUBLIC_STRINGS The GUID is PS_PUBLIC_STRINGS ([MSOXPROPS] section 1.3.2).
+                /// 0x0002 NAMEID_GUID_PUBLIC_STRINGS maps to PS_PUBLIC_STRINGS ([MS-OXPROPS] section 1.3.2).
                 guid = CommonlyUsedPropertySet.PS_PUBLIC_STRINGS
             default:
-                /// 0x0003 N/A GUID is found at the (N-3) * 16 byte offset in the GUID Stream.
+                /// wGuid >= 3 selects a GUID at byte offset (wGuid - 3) * 16 in the GUID Stream.
                 guid = try getGuid(index: Int(nameid.wGuid - 3))
             }
 

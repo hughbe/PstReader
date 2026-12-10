@@ -6,6 +6,7 @@
 //
 
 import DataStream
+import MAPI
 
 internal extension LTP {
     /// [MS-PST] 2.3.1 HN (Heap-on-Node)
@@ -89,49 +90,62 @@ internal extension LTP {
             self.blocks = blocks
         }
 
-        public func getDataStream(hid: HID) -> DataStream {
-            let block = blocks[Int(hid.hidBlockIndex)]
-            var dataStream = DataStream(block.buffer)
-            
-            let position = block.rgbidAlloc[Int(hid.hidIndex - 1)]
-            dataStream.position = Int(position)
+        /// [MS-PST] 2.3.1.1: hidIndex is 1-based (it MUST NOT be zero) and hidBlockIndex picks the
+        /// heap block. Allocation n runs from rgibAlloc[n - 1] to rgibAlloc[n].
+        private func allocation(hid: HID) throws -> (block: HNDataBlock, start: Int, end: Int) {
+            let blockIndex = Int(hid.hidBlockIndex)
+            let index = Int(hid.hidIndex)
+            guard blockIndex < blocks.count, index >= 1, index < blocks[blockIndex].rgbidAlloc.count else {
+                throw PstReadError.invalidHid(hidBlockIndex: hid.hidBlockIndex, hidIndex: hid.hidIndex)
+            }
 
+            let block = blocks[blockIndex]
+            let start = Int(block.rgbidAlloc[index - 1])
+            let end = Int(block.rgbidAlloc[index])
+            guard start <= end, end <= block.buffer.count else {
+                throw PstReadError.invalidHid(hidBlockIndex: hid.hidBlockIndex, hidIndex: hid.hidIndex)
+            }
+
+            return (block, start, end)
+        }
+
+        public func getDataStream(hid: HID) throws -> DataStream {
+            let (block, start, _) = try allocation(hid: hid)
+            var dataStream = DataStream(block.buffer)
+            dataStream.position = start
             return dataStream
         }
         
-        /// Dereference the supplied HID in the supplied heap-on-node blocks, and return the size of the resulting data buffer
-        public func getSize(hid: HID) -> UInt16 {
-            let index = hid.hidIndex
-            // Check for empty
-            if index == 0 {
+        /// The size of the allocation the HID refers to; zero for the empty HID.
+        public func getSize(hid: HID) throws -> UInt16 {
+            if hid.hidIndex == 0 {
                 return 0
             }
 
-            let block = blocks[Int(hid.hidBlockIndex)]
-            return block.rgbidAlloc[Int(index)] - block.rgbidAlloc[Int(index - 1)]
+            let (_, start, end) = try allocation(hid: hid)
+            return UInt16(end - start)
         }
         
         public func getBytes<T>(subNodeTree: BTree<Node>?, hnid: HNID, readFunc: (_ dataStream: inout DataStream, _ count: Int) throws -> T) throws -> T? {
-            switch hnid.hidType {
-            case .hid:
+            // [MS-PST] 2.3.3.2: an HNID whose NID type is NID_TYPE_HID is a HID; otherwise it is the
+            // NID of a subnode.
+            if hnid.wValue1 & 0x1F == NIDType.hid.rawValue {
                 if hnid.hid.hidIndex == 0 {
                     return nil
                 }
                 
-                var dataStream = getDataStream(hid: hnid.hid)
-                let size = getSize(hid: hnid.hid)
+                var dataStream = try getDataStream(hid: hnid.hid)
+                let size = try getSize(hid: hnid.hid)
                 return try readFunc(&dataStream, Int(size))
-            case .ltp:
-                guard let subNodeTree = subNodeTree else {
-                    return nil
-                }
-
-                let buffer = try ndb.readSubNodeBlock(subNodeTree: subNodeTree, nid: hnid.nid)
-                var dataStream = DataStream(buffer)
-                return try readFunc(&dataStream, buffer.count)
-            default:
-                throw PstReadError.invalidHidType(hidType: hnid.hidType.rawValue)
             }
+
+            guard let subNodeTree = subNodeTree else {
+                return nil
+            }
+
+            let buffer = try ndb.readSubNodeBlock(subNodeTree: subNodeTree, nid: hnid.nid)
+            var dataStream = DataStream(buffer)
+            return try readFunc(&dataStream, buffer.count)
         }
     }
 }

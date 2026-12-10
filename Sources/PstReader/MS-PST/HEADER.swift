@@ -55,10 +55,10 @@ internal struct HEADER: CustomDebugStringConvertible {
         self.dwMagic = dwMagic
 
         /// dwCRCPartial (4 bytes): The 32-bit cyclic redundancy check (CRC) value of the 471 bytes of
-        /// data starting from wMagicClient (0ffset 0x0008)
+        /// data starting from wMagicClient (offset 0x0008).
         self.dwCRCPartial = try dataStream.read(endianess: .littleEndian)
 
-        /// wMagicClient (2 bytes): MUST be "{ 0x53, 0x4D }".
+        /// wMagicClient (2 bytes): MS-PST specifies 0x4D53. Also accept the OST signature 0x4F53.
         let wMagicClient: UInt16 = try dataStream.read(endianess: .littleEndian)
         if wMagicClient != 0x4D53 && wMagicClient != 0x4F53 {
             throw PstReadError.invalidWMagicClient(wMagicClient: wMagicClient)
@@ -66,15 +66,15 @@ internal struct HEADER: CustomDebugStringConvertible {
 
         self.wMagicClient = wMagicClient
 
-        /// wVer (2 bytes): File format version. This value MUST be 14 or 15 if the file is an ANSI PST file, and
-        /// MUST be greater than or equal to 23 if the file is a Unicode PST file. If the value is 37, it indicates that the file
-        /// is written by an Outlook of version that supports Windows Information Protection (WIP). The data
-        /// MAY have been protected by WIP.
+        /// wVer (2 bytes): ANSI PST files use 14 or 15. Unicode PST files use 23 or later.
+        /// Version 37 identifies a file written by a WIP-capable version of Outlook. Check
+        /// bCryptMethod to distinguish WIP encryption from the other encoding methods.
         self.wVer = try dataStream.read(endianess: .littleEndian)
         switch self.wVer {
         case 14, 15:
             self.type = .ansi
         case 36:
+            // The 4 KiB-page Unicode OST layout is outside the layouts described in MS-PST.
             self.type = .unicode4K
         case let wVer where wVer >= 23:
             self.type = .unicode
@@ -140,7 +140,7 @@ internal struct HEADER: CustomDebugStringConvertible {
         /// rgnid[] (128 bytes): A fixed array of 32 NIDs, each corresponding to one of the 32 possible NID_TYPEs (section 2.2.2.1).
         /// Different NID_TYPEs can have different starting nidIndex values. When a blank PST file is created, these values are initialized by NID_TYPE
         /// according to the following table. Each of these NIDs indicates the last nidIndex value that had been allocated for the corresponding NID_TYPE.
-        /// When an NID of a particular type is assigned, the corresponding slot n rgnid is also incremented by 1.
+        /// When an NID of a particular type is assigned, the corresponding slot in rgnid is also incremented by 1.
         /// NID_TYPE Starting nidIndex
         /// NID_TYPE_NORMAL_FOLDER 1024 (0x400)
         /// NID_TYPE_SEARCH_FOLDER 16384 (0x4000)
@@ -275,7 +275,7 @@ internal struct HEADER: CustomDebugStringConvertible {
         }
 
         if type.isUnicode {
-            s += "- bidUnused: \(qwUnused!.hexString)\n"
+            s += "- qwUnused: \(qwUnused!.hexString)\n"
         }
 
         s += "\(root)"
