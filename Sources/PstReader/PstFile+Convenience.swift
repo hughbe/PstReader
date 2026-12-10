@@ -36,10 +36,19 @@ extension PstFile.Message {
     /// Plain text body content.
     public var bodyText: String? { body }
 
-    /// HTML body content as a string (decoded from the raw Data).
+    /// HTML body content as a string, decoded with the message's PidTagInternetCodepage, the code
+    /// page of PidTagHtml. Without one, UTF-8 is tried, then Windows-1252, then Latin-1 (which
+    /// accepts any bytes).
     public var bodyHtmlString: String? {
         guard let data = bodyHtml else { return nil }
-        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16)
+        if let codePage = internetCodepage, let encoding = LTP.encoding(codePage: codePage),
+           let string = String(data: data, encoding: encoding) {
+            return string
+        }
+
+        return String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .windowsCP1252)
+            ?? String(data: data, encoding: .isoLatin1)
     }
 
     /// Whether this message has file attachments.

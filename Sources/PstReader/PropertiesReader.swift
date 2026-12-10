@@ -26,6 +26,21 @@ public class PropertiesReader {
         return properties
     }
 
+    /// Whether the property is present, without reading it.
+    public func hasProperty(id: UInt16) -> Bool {
+        return propertyFactories[id] != nil
+    }
+
+    /// Returns a reader with these properties plus `overrides`, which replace any property with the
+    /// same ID.
+    internal func adding(_ overrides: [UInt16: () throws -> Any?]) -> PropertiesReader {
+        return PropertiesReader(propertyFactories: propertyFactories.merging(overrides) { $1 })
+    }
+
+    internal func factory(id: UInt16) -> (() throws -> Any?)? {
+        return propertyFactories[id]
+    }
+
     public func getProperty(id: UInt16) throws -> Any? {
         if let cachedProperty = cachedProperties[id] {
             return cachedProperty

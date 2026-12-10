@@ -44,4 +44,10 @@ public enum PstReadError: Error {
     case noSuchBlock(bid: UInt64)
     case corruptedHeapNode(dataBid: UInt64)
     case invalidContext(expected: UInt8, actual: UInt8)
+    case offsetOutOfRange(offset: UInt64)
+    case bTreeTooDeep
+    case invalidLcbTotal(lcbTotal: UInt32, actual: Int)
+    case invalidHid(hidBlockIndex: UInt16, hidIndex: UInt16)
+    case invalidMultiValuedProperty
+    case invalidCEBBit(iBit: UInt8)
 }

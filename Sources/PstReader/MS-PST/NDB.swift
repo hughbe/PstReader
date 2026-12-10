@@ -46,14 +46,32 @@ internal class NDB {
         }
         self.header = header
 
-        try readBTPage(dataStream: &dataStream, offset: header.root.BREFNBT.ib, parent: nodeTree.root)
-        try readBTPage(dataStream: &dataStream, offset: header.root.BREFBBT.ib, parent: blockTree.root)
+        try readBTPage(dataStream: &dataStream, offset: header.root.BREFNBT.ib, ptype: .nodeBTree, parent: nodeTree.root)
+        try readBTPage(dataStream: &dataStream, offset: header.root.BREFBBT.ib, ptype: .blockBTree, parent: blockTree.root)
     }
-    
-    func readBTPage(dataStream: inout DataStream, offset: IB, parent: TreeIntermediate) throws {
+
+    /// Moves `dataStream` to `offset`, checking that `count` bytes from there lie inside the file.
+    private func seek(dataStream: inout DataStream, offset: IB, count: Int) throws {
+        guard offset.rawValue <= UInt64(dataStream.count), count <= dataStream.count - Int(offset.rawValue) else {
+            throw PstReadError.offsetOutOfRange(offset: offset.rawValue)
+        }
+
         dataStream.position = Int(offset.rawValue)
+    }
+
+    /// [MS-PST] 2.2.2.7.7: a BTree has at most 8 levels, each page sits one level below its parent,
+    /// and every page belongs to the tree being read (2.2.2.7.7.1).
+    func readBTPage(dataStream: inout DataStream, offset: IB, ptype: PageType, parent: TreeIntermediate) throws {
+        guard parent.depth < 8 else {
+            throw PstReadError.bTreeTooDeep
+        }
+
+        try seek(dataStream: &dataStream, offset: offset, count: Int(type.pageSize))
         
         let page = try BTPAGE(dataStream: &dataStream, type: type)
+        guard page.pageTrailer.ptype == ptype else {
+            throw PstReadError.invalidPageEntryType(pageEntryType: page.pageTrailer.ptype.rawValue)
+        }
         
         // [MS-PST] 2.2.2.7.7.1: entries can be padded, so implementations MUST advance by cbEnt.
         guard page.cbEnt > 0, Int(page.cEnt) * Int(page.cbEnt) <= page.rgentries.count else {
@@ -65,12 +83,12 @@ internal class NDB {
             entriesDataStream.position = i * Int(page.cbEnt)
             if page.cLevel > 0 {
                 let entry = try BTENTRY(dataStream: &entriesDataStream, type: type)
-                let intermediate = TreeIntermediate(key: entry.btkey)
+                let intermediate = TreeIntermediate(key: entry.btkey, depth: parent.depth + 1)
                 parent.children.append(intermediate)
                 if deferReadingNodes {
                     intermediate.fileOffset = entry.BREF.ib
                 } else {
-                    try readBTPage(dataStream: &dataStream, offset: entry.BREF.ib, parent: intermediate)
+                    try readBTPage(dataStream: &dataStream, offset: entry.BREF.ib, ptype: ptype, parent: intermediate)
                     intermediate.fileOffset = nil
                 }
             } else if page.pageTrailer.ptype == .nodeBTree {
@@ -85,15 +103,19 @@ internal class NDB {
         }
     }
     
-    func readDeferred(intermediate: TreeIntermediate) throws {
+    private func readDeferred(intermediate: TreeIntermediate, ptype: PageType) throws {
+        guard let offset = intermediate.fileOffset else {
+            return
+        }
+
         var dataStream = self.dataStream
-        try self.readBTPage(dataStream: &dataStream, offset: intermediate.fileOffset!, parent: intermediate)
+        try self.readBTPage(dataStream: &dataStream, offset: offset, ptype: ptype, parent: intermediate)
         intermediate.fileOffset = nil
     }
     
     /// Look up a node in the main node b-tree
     public func lookupNode(nid: NID) throws -> Node? {
-        return try nodeTree.lookup(key: UInt64(nid.rawValue), readDeferred: readDeferred)
+        return try nodeTree.lookup(key: UInt64(nid.rawValue)) { try self.readDeferred(intermediate: $0, ptype: .nodeBTree) }
     }
     
     public func readSubNodeBTree(bid: BID) throws -> BTree<Node>? {
@@ -102,12 +124,14 @@ internal class NDB {
         }
 
         let tree = BTree<Node>()
-        try readSubNodeBTree(bid: bid, parent: tree.root)
+        try readSubNodeBTree(bid: bid, parent: tree.root, allowSIBLOCK: true)
         return tree
     }
     
+    /// Returns a stream over exactly the block's data (inflated for compressed 4K blocks), so a
+    /// structure whose counts overrun the block throws instead of reading the bytes after it.
     private func readAndDecompress(block: Block) throws -> DataStream {
-        dataStream.position = Int(block.offset.rawValue)
+        try seek(dataStream: &dataStream, offset: block.offset, count: Int(block.length))
         
         if type == .unicode4K && block.length != block.inflatedLength {
             let signature: UInt16 = try dataStream.read(endianess: .bigEndian)
@@ -123,13 +147,13 @@ internal class NDB {
                 throw PstReadError.zlibNotSupported
             }
         } else {
-            return dataStream
+            return DataStream(slicing: dataStream, startIndex: Int(block.offset.rawValue), count: Int(block.length))
         }
     }
     
     /// When a data block has a subnode, it can be a simple node, or a two-level tree
     /// This reads a sub node and builds suitable data structures, so that we can later access data held in it
-    private func readSubNodeBTree(bid: BID, parent: TreeIntermediate) throws {
+    private func readSubNodeBTree(bid: BID, parent: TreeIntermediate, allowSIBLOCK: Bool) throws {
         guard let block = try lookupBlock(bid: bid) else {
             throw PstReadError.noSuchBlock(bid: bid.rawValue)
         }
@@ -149,6 +173,9 @@ internal class NDB {
         let cLevel: UInt8 = try blockDataStream.read()
         blockDataStream.position = position
         switch cLevel {
+        case 0x01 where !allowSIBLOCK:
+            // [MS-PST] 2.2.2.8.3.3.2.1: an SIENTRY points to an SLBLOCK.
+            throw PstReadError.invalidCLevel(cLevel: cLevel)
         case 0x00:
             let slBlock = try SLBLOCK(dataStream: &blockDataStream, type: type)
             for entry in slBlock.rgentries {
@@ -161,7 +188,7 @@ internal class NDB {
                 parent.children.append(intermediate)
                 
                 // Read child nodes in tree
-                try readSubNodeBTree(bid: entry.bid, parent: intermediate)
+                try readSubNodeBTree(bid: entry.bid, parent: intermediate, allowSIBLOCK: false)
             }
         default:
             throw PstReadError.invalidCLevel(cLevel: cLevel)
@@ -170,17 +197,19 @@ internal class NDB {
     
     // Look up a block in the main data block b-tree
     public func lookupBlock(bid: BID) throws -> Block? {
-        // Clear the LSB, which is reserved, but sometimes set
-        return try blockTree.lookup(key: bid.rawValue & 0xFFFFFFFE, readDeferred: readDeferred);
+        // [MS-PST] 2.2.2.2: clear only the r bit (bit 0), which is reserved but sometimes set.
+        return try blockTree.lookup(key: bid.rawValue & ~1) { try self.readDeferred(intermediate: $0, ptype: .blockBTree) }
     }
     
     public func readBlocks(dataBid: BID) throws -> [[UInt8]] {
         var blocks: [[UInt8]] = []
-        try readBlocks(dataBid: dataBid, blocks: &blocks, totalLength: 0)
+        try readBlocks(dataBid: dataBid, blocks: &blocks, maxLevel: 2)
         return blocks
     }
-    
-    private func readBlocks(dataBid: BID, blocks: inout [[UInt8]], totalLength: UInt32) throws {
+
+    /// [MS-PST] 2.2.2.8.3: an XXBLOCK (cLevel 2) points to XBLOCKs, and an XBLOCK (cLevel 1) points
+    /// to data blocks. `maxLevel` is the highest level allowed at this point in the tree.
+    private func readBlocks(dataBid: BID, blocks: inout [[UInt8]], maxLevel: UInt8) throws {
         guard let block = try lookupBlock(bid: dataBid) else {
             throw PstReadError.noSuchBlock(bid: dataBid.rawValue)
         }
@@ -195,24 +224,30 @@ internal class NDB {
             
             let cLevel: UInt8 = try blockDataStream.read()
             blockDataStream.position = position
-            
-            switch cLevel {
-            case 0x01:
-                let xBlock = try XBLOCK(dataStream: &blockDataStream, type: type)
-                for bid in xBlock.rgbid {
-                    // Recurse.
-                    // Pass what we know here of the total length through, so that it can be returned on the first block
-                    try readBlocks(dataBid: bid, blocks: &blocks, totalLength: totalLength != 0 ? totalLength : xBlock.lcbTotal)
-                }
-            case 0x02:
-                let xxBlock = try XXBLOCK(dataStream: &blockDataStream, type: type)
-                for bid in xxBlock.rgbid {
-                    // Recurse.
-                    // Pass what we know here of the total length through, so that it can be returned on the first block
-                    try readBlocks(dataBid: bid, blocks: &blocks, totalLength: totalLength != 0 ? totalLength : xxBlock.lcbTotal)
-                }
-            default:
+            guard cLevel >= 1 && cLevel <= maxLevel else {
                 throw PstReadError.invalidCLevel(cLevel: cLevel)
+            }
+
+            let startCount = blocks.reduce(0) { $0 + $1.count }
+            let lcbTotal: UInt32
+            if cLevel == 0x01 {
+                let xBlock = try XBLOCK(dataStream: &blockDataStream, type: type)
+                lcbTotal = xBlock.lcbTotal
+                for bid in xBlock.rgbid {
+                    try readBlocks(dataBid: bid, blocks: &blocks, maxLevel: 0)
+                }
+            } else {
+                let xxBlock = try XXBLOCK(dataStream: &blockDataStream, type: type)
+                lcbTotal = xxBlock.lcbTotal
+                for bid in xxBlock.rgbid {
+                    try readBlocks(dataBid: bid, blocks: &blocks, maxLevel: 1)
+                }
+            }
+
+            // [MS-PST] 2.2.2.8.3.1, 2.2.2.8.3.2: lcbTotal is the size of all the data the tree refers to.
+            let readCount = blocks.reduce(0) { $0 + $1.count } - startCount
+            guard readCount == Int(lcbTotal) else {
+                throw PstReadError.invalidLcbTotal(lcbTotal: lcbTotal, actual: readCount)
             }
         } else {
             var buffer = try blockDataStream.readBytes(count: Int(block.inflatedLength))

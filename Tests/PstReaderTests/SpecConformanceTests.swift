@@ -146,7 +146,7 @@ final class SpecConformanceTests: XCTestCase {
         let nids: [UInt32] = [0x21, 0x61, 0x122]
         var page = DataStream(ansiNodePage(nids: nids, cbEnt: 20))
         let parent = TreeIntermediate(key: 0)
-        try ndb.readBTPage(dataStream: &page, offset: offset, parent: parent)
+        try ndb.readBTPage(dataStream: &page, offset: offset, ptype: .nodeBTree, parent: parent)
 
         let nodes = parent.children.compactMap { $0 as? Node }
         XCTAssertEqual(nids.map(UInt64.init), nodes.map(\.key))
@@ -154,7 +154,7 @@ final class SpecConformanceTests: XCTestCase {
 
         // 25 entries of 20 bytes need 500 bytes, but an ANSI page has 496 bytes of rgentries.
         var overflowing = DataStream(ansiNodePage(nids: [], cEnt: 25, cbEnt: 20))
-        XCTAssertThrowsError(try ndb.readBTPage(dataStream: &overflowing, offset: offset, parent: TreeIntermediate(key: 0)))
+        XCTAssertThrowsError(try ndb.readBTPage(dataStream: &overflowing, offset: offset, ptype: .nodeBTree, parent: TreeIntermediate(key: 0)))
     }
 
     /// [MS-PST] 2.3.2.2: intermediate BTH records are a cbKey-byte key and a 4-byte HID. The only

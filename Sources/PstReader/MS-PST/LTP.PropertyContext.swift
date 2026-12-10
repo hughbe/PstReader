@@ -34,6 +34,7 @@ internal extension LTP {
             /// [MS-PST] 2.3.3.1 Accessing the PC BTHHEADER
             /// The BTHHEADER structure of a PC is accessed through the hidUserRoot of the HNHDR structure of the containing HN.
             let btreeOnHeap = try BTreeOnHeap<PCBTH>(heapOnNode: heapOnNode, hid: firstBlock.hidUserRoot!, type: ndb.type)
+            let codePage = btreeOnHeap.bthList.first { $0.wPropId == LTP.messageCodepagePropertyId && $0.wPropType == .integer32 }?.dwValueHnid.rawValue
             func readValue(property: PCBTH) throws -> Any? {
                 func readData<T>(readFunc: (inout DataStream, Int) throws -> T) throws -> T? {
                     return try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: property.dwValueHnid, readFunc: readFunc)
@@ -87,43 +88,7 @@ internal extension LTP {
                     }
 
                     return try readData { (dataStream, count) in
-                        let position = dataStream.position
-
-                        /// ulCount (4 bytes): Number of data items in the array.
-                        let ulCount: UInt32 = try dataStream.read(endianess: .littleEndian)
-                                        
-                        /// rgulDataOffsets (variable): An array of ULONG values that represent offsets to the start of each
-                        /// data item for the MV array. Offsets are relative to the beginning of the MV property data record.
-                        /// The length of the Nth data item is calculated as: rgulOffsets[N+1] – rgulOffsets[N], with the
-                        /// exception of the last item, in which the total size of the MV property data record is used instead of
-                        /// rgulOffsets[N+1].
-                        var dataOffsets: [UInt32] = []
-                        dataOffsets.reserveCapacity(Int(ulCount))
-                        for _ in 0..<ulCount {
-                            let dataOffset: UInt32 = try dataStream.read(endianess: .littleEndian)
-                            dataOffsets.append(dataOffset)
-                        }
-                        
-                        func getElementCount(index: Int) -> UInt32 {
-                            if index == dataOffsets.count - 1 {
-                                return UInt32(count) - dataOffsets[index]
-                            }
-                            
-                            return dataOffsets[index + 1] - dataOffsets[index]
-                        }
-                        
-                        /// rgDataItems (variable): A byte-aligned array of data items. Individual items are delineated using the rgulOffsets values.
-                        var rgDataItems: [T] = []
-                        rgDataItems.reserveCapacity(Int(ulCount))
-                        for i in 0..<ulCount {
-                            dataStream.position = position + Int(dataOffsets[Int(i)])
-
-                            let count = Int(getElementCount(index: Int(i)))
-                            let rgDataItem = try readFunc(&dataStream, count)
-                            rgDataItems.append(rgDataItem)
-                        }
-                        
-                        return rgDataItems
+                        try LTP.readMultiValued(dataStream: &dataStream, count: count, readFunc: readFunc)
                     }
                 }
 
@@ -133,7 +98,9 @@ internal extension LTP {
                 case .null:
                     return nil
                 case .integer16:
-                    return UInt16(property.dwValueHnid.rawValue)
+                    // [MS-PST] 2.3.3.3: values of 4 bytes or fewer are stored in dwValueHnid; the
+                    // unused high bytes are not always zero.
+                    return UInt16(truncatingIfNeeded: property.dwValueHnid.rawValue)
                 case .integer32:
                     return property.dwValueHnid.rawValue
                 case .floating32:
@@ -161,7 +128,7 @@ internal extension LTP {
                 case .errorCode:
                     return property.dwValueHnid.rawValue
                 case .boolean:
-                    return property.dwValueHnid.rawValue != 0x00
+                    return UInt8(truncatingIfNeeded: property.dwValueHnid.rawValue) != 0x00
                 case .objectOrEmbeddedTable:
                     /// [MS-PST] 2.3.3.5 PtypObject Properties
                     /// When a property of type PtypObject is stored in a PC, the dwValueHnid value described in section 2.3.3.3
@@ -190,7 +157,7 @@ internal extension LTP {
                         return ""
                     }
                     
-                    return try readData { try $0.readString(count: $1, encoding: .ascii) ?? "" }
+                    return try readData { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
                 case .string:
                     if property.dwValueHnid.rawValue == 0 {
                         return ""
@@ -221,6 +188,11 @@ internal extension LTP {
                         return actions
                     }
                 case .binary:
+                    // A zero-length value is stored as a zero HID; the property still exists.
+                    if property.dwValueHnid.hidType == .hid && property.dwValueHnid.hid.hidIndex == 0 {
+                        return Data()
+                    }
+
                     return try readData { Data(try $0.readBytes(count: $1)) }
                 case .multipleInteger16:
                     return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.read(endianess: .littleEndian) as UInt16 }
@@ -237,7 +209,7 @@ internal extension LTP {
                 case .multipleInteger64:
                     return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.read(endianess: .littleEndian) as UInt64 }
                 case .multipleString8:
-                    return try readMultiValuedPropertiesWithVariableSizeBaseType { try $0.readString(count: $1, encoding: .ascii) ?? "" }
+                    return try readMultiValuedPropertiesWithVariableSizeBaseType { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
                 case .multipleString:
                     return try readMultiValuedPropertiesWithVariableSizeBaseType { try $0.readString(count: $1, encoding: .utf16LittleEndian) ?? "" }
                 case .multipleTime:

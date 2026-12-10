@@ -56,7 +56,7 @@ internal extension LTP {
                 throw PstReadError.invalidContext(expected: ClientSignature.tc.rawValue, actual: firstBlock.bClientSig!.rawValue)
             }
             
-            var dataStream = heapOnNode.getDataStream(hid: firstBlock.hidUserRoot!)
+            var dataStream = try heapOnNode.getDataStream(hid: firstBlock.hidUserRoot!)
             self.tcInfo = try TCINFO(dataStream: &dataStream, type: ndb.type)
             
             /// [MS-PST] 2.3.4.3 The RowIndex
@@ -71,7 +71,8 @@ internal extension LTP {
             self.bTreeOnHeap = try BTreeOnHeap<TCROWID>(heapOnNode: heapOnNode, hid: tcInfo.hidRowIndex, type: ndb.type)
         }
 
-        public lazy var rows: [TableRow] = try! {
+        /// Reads the table's rows.
+        public func getRows() throws -> [TableRow] {
             // The data rows may be held in line, or in a sub node
             if tcInfo.hnidRows.hidType == .hid {
                 // Data is in line
@@ -89,18 +90,17 @@ internal extension LTP {
                     return []
                 }
                 
-                if subNode.subDataBid.rawValue != 0 {
-                    fatalError("NYI: sub-nodes of sub-nodes")
-                }
+                // The row matrix is the subnode's data at bidData; any bidSub it has holds nothing
+                // the matrix needs.
                 
                 let dataBlocks = try ndb.readBlocks(dataBid: subNode.dataBid).map(RowDataBlock.init)
                 return try readTableData(dataBlocks: dataBlocks)
             } else {
                 return []
             }
-        }()
+        }
         
-        func readValue(column: TCOLDESC, blockDataStream: inout DataStream, rowOffset: Int) throws -> Any? {
+        func readValue(column: TCOLDESC, blockDataStream: inout DataStream, rowOffset: Int, codePage: UInt32?) throws -> Any? {
             blockDataStream.position = rowOffset + Int(column.ibData)
             func readData<T>(hnid: HNID, readFunc: (inout DataStream, Int) throws -> T) throws -> T? {
                 return try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: hnid, readFunc: readFunc)
@@ -153,43 +153,7 @@ internal extension LTP {
                 }
                 
                 return try readData(hnid: hnid) { (dataStream, count) in
-                    let position = dataStream.position
-
-                    /// ulCount (4 bytes): Number of data items in the array.
-                    let ulCount: UInt32 = try dataStream.read(endianess: .littleEndian)
-                                    
-                    /// rgulDataOffsets (variable): An array of ULONG values that represent offsets to the start of each
-                    /// data item for the MV array. Offsets are relative to the beginning of the MV property data record.
-                    /// The length of the Nth data item is calculated as: rgulOffsets[N+1] – rgulOffsets[N], with the
-                    /// exception of the last item, in which the total size of the MV property data record is used instead of
-                    /// rgulOffsets[N+1].
-                    var dataOffsets: [UInt32] = []
-                    dataOffsets.reserveCapacity(Int(ulCount))
-                    for _ in 0..<ulCount {
-                        let dataOffset: UInt32 = try dataStream.read(endianess: .littleEndian)
-                        dataOffsets.append(dataOffset)
-                    }
-                    
-                    func getElementCount(index: Int) -> UInt32 {
-                        if index == dataOffsets.count - 1 {
-                            return UInt32(count) - dataOffsets[index]
-                        }
-                        
-                        return dataOffsets[index + 1] - dataOffsets[index]
-                    }
-                    
-                    /// rgDataItems (variable): A byte-aligned array of data items. Individual items are delineated using the rgulOffsets values.
-                    var rgDataItems: [T] = []
-                    rgDataItems.reserveCapacity(Int(ulCount))
-                    for i in 0..<ulCount {
-                        dataStream.position = position + Int(dataOffsets[Int(i)])
-
-                        let count = Int(getElementCount(index: Int(i)))
-                        let rgDataItem = try readFunc(&dataStream, count)
-                        rgDataItems.append(rgDataItem)
-                    }
-                    
-                    return rgDataItems
+                    try LTP.readMultiValued(dataStream: &dataStream, count: count, readFunc: readFunc)
                 }
             }
 
@@ -248,7 +212,24 @@ internal extension LTP {
                 let rawValue: UInt8 = try blockDataStream.read()
                 return rawValue != 0x00
             case .objectOrEmbeddedTable:
-                fatalError("NYI: PtypObject or PtypEmbeddedTable")
+                // [MS-PST] 2.3.4.4.2: PtypObject cells are an HNID to the object's {Nid, ulSize}.
+                if column.cbData != 4 {
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
+                }
+
+                let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
+                if hnid.rawValue == 0 {
+                    return nil
+                }
+
+                return try readData(hnid: hnid) { (dataStream, count) -> Data? in
+                    let nid = try NID(dataStream: &dataStream)
+                    guard let subNodeTree = subNodeTree else {
+                        return nil
+                    }
+
+                    return Data(try ndb.readSubNodeBlock(subNodeTree: subNodeTree, nid: nid))
+                }
             case .integer64:
                 if column.cbData != 8 {
                     throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
@@ -265,7 +246,7 @@ internal extension LTP {
                     return ""
                 }
                 
-                return try readData(hnid: hnid) { try $0.readString(count: $1, encoding: .ascii) ?? "" }
+                return try readData(hnid: hnid) { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
             case .string:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -406,7 +387,7 @@ internal extension LTP {
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-                return try readMultiValuedPropertiesWithVariableSizeBaseType(hnid: hnid) { try $0.readString(count: $1, encoding: .ascii) ?? "" }
+                return try readMultiValuedPropertiesWithVariableSizeBaseType(hnid: hnid) { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
             case .multipleString:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -465,16 +446,29 @@ internal extension LTP {
                 blockDataStream.position = readPosition
                 
                 let rgCEB = try blockDataStream.readBytes(count: rgCEBSize)
+                // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
+                func exists(_ column: TCOLDESC) throws -> Bool {
+                    guard Int(column.iBit) / 8 < rgCEB.count else {
+                        throw PstReadError.invalidCEBBit(iBit: column.iBit)
+                    }
+
+                    return rgCEB[Int(column.iBit) / 8] & (0x01 << (7 - (Int(column.iBit) % 8))) != 0
+                }
+
+                var codePage: UInt32? = nil
+                if let column = tcInfo.rgTCOLDESC.first(where: { $0.tag.id == LTP.messageCodepagePropertyId && $0.tag.type == .integer32 }), try exists(column) {
+                    codePage = try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: nil) as? UInt32
+                }
+
                 var propertyFactories: [UInt16: () throws -> Any?] = [:]
                 propertyFactories.reserveCapacity(tcInfo.rgTCOLDESC.count)
 
                 for column in tcInfo.rgTCOLDESC {
-                    // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
-                    if rgCEB[Int(column.iBit) / 8] & (0x01 << (7 - (Int(column.iBit) % 8))) == 0 {
+                    if try !exists(column) {
                         continue
                     }
                     
-                    let value = { try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset) }
+                    let value = { try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: codePage) }
                     propertyFactories[column.tag.id] = value
                 }
                 

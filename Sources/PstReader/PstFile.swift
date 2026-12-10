@@ -36,9 +36,15 @@ public class PstFile {
         return try? NPMAP(ndb: ndb)
     }()
     
+    /// The root folder, or nil if it can't be read. Use `getRootFolder()` to see why.
     public lazy var rootFolder: Folder? = {
-        return try? getFolder(nid: NID.SpecialInternal.rootFolder)
+        return try? getRootFolder()
     }()
+
+    /// Reads the root folder and the folders below it.
+    public func getRootFolder() throws -> Folder {
+        return try getFolder(nid: NID.SpecialInternal.rootFolder)
+    }
     
     public lazy var messageStore: MessageStore? = {
         guard let propertyContext = try? LTP.PropertyContext(ndb: ndb, nid: NID.SpecialInternal.messageStore) else {
@@ -51,18 +57,28 @@ public class PstFile {
     public func getFolder(nid: NID) throws -> Folder {
         let propertyContext = try LTP.PropertyContext(ndb: ndb, nid: nid)
         var folder = Folder(nid: nid, properties: propertyContext.properties, file: self)
+
+        // [MS-PST] 2.4.8.6.1: a search folder has no hierarchy table.
+        if folder.isSearchFolder {
+            return folder
+        }
         
+        /// [MS-PST] 2.4.4.4: the hierarchy table lists the folder's sub-Folder objects, which are
+        /// normal folders and search folders.
         let table = try LTP.TableContext(ndb: ndb, nid: NID(type: .hierachyTable, nid: nid))
         for tableRow in table.bTreeOnHeap.bthList {
-            if tableRow.dwRowID.type != .normalFolder {
+            switch tableRow.dwRowID.type {
+            case .normalFolder:
+                folder.children.append(try getFolder(nid: tableRow.dwRowID))
+            case .searchFolder:
+                folder.searchFolders.append(try getFolder(nid: tableRow.dwRowID))
+            default:
                 continue
             }
-            
-            let child = try getFolder(nid: tableRow.dwRowID)
-            folder.children.append(child)
         }
         
         folder.children.sort { ($0.displayName ?? "") < ($1.displayName ?? "") }
+        folder.searchFolders.sort { ($0.displayName ?? "") < ($1.displayName ?? "") }
         return folder
     }
     
@@ -86,7 +102,15 @@ public class PstFile {
         internal let file: PstFile
         
         public private(set) var hasDetails: Bool = false
+        /// The normal folders below this one.
         public internal(set) var children: [Folder] = []
+        /// The search folders below this one. Their messages live in other folders.
+        public internal(set) var searchFolders: [Folder] = []
+
+        /// Whether this is a search folder ([MS-PST] 2.4.8.6.1).
+        public var isSearchFolder: Bool {
+            return nid.type == .searchFolder
+        }
         
         internal init(nid: NID, properties: PropertiesReader, file: PstFile) {
             self.nid = nid
@@ -94,20 +118,33 @@ public class PstFile {
             self.file = file
         }
         
+        /// The folder's messages, from its contents table (a search folder's search contents table).
+        /// PidTagContentCount is a stored counter, so the table is read even when it is zero.
         public func getMessages() throws -> [Message] {
-            guard let contentCount = contentCount, contentCount > 0 else {
-                return []
+            let tableNid = NID(type: isSearchFolder ? .searchContentsTable : .contentsTable, nid: nid)
+            guard try file.ndb.lookupNode(nid: tableNid) != nil else {
+                if (contentCount ?? 0) == 0 {
+                    return []
+                }
+
+                throw PstReadError.noSuchNode(nid: tableNid.rawValue)
             }
-            
-            var table = try LTP.TableContext(ndb: file.ndb, nid: NID(type: .contentsTable, nid: nid))
-            return table.rows
-                .map { Message(folder: self, nid: $0.nid, properties: $0.properties) }
+
+            let table = try LTP.TableContext(ndb: file.ndb, nid: tableNid)
+            return try table.getRows()
+                .map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, messageStatus: nil)) }
         }
         
+        /// The folder's associated (FAI) messages. Search folders have none.
         public func getAssociatedContents() throws -> [Message] {
-            var table = try LTP.TableContext(ndb: file.ndb, nid: NID(type: .assocContentsTable, nid: nid))
-            return table.rows
-                .map { Message(folder: self, nid: $0.nid, properties: $0.properties) }
+            let tableNid = NID(type: .assocContentsTable, nid: nid)
+            if isSearchFolder, try file.ndb.lookupNode(nid: tableNid) == nil {
+                return []
+            }
+
+            let table = try LTP.TableContext(ndb: file.ndb, nid: tableNid)
+            return try table.getRows()
+                .map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, messageStatus: nil)) }
         }
         
         public func getFolderDetails() throws -> Folder {
@@ -173,7 +210,9 @@ public class PstFile {
             }
             
             let propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid)
-            var message = Message(folder: folder, nid: nid, properties: propertyContext.properties)
+            // SPGET_MSGSTATUS: PidTagMessageStatus comes from the contents table row, not the PC.
+            let messageStatus = properties.factory(id: CalculatedProperties.messageStatus)
+            var message = Message(folder: folder, nid: nid, properties: CalculatedProperties.message(propertyContext.properties, messageStatus: messageStatus))
             message.hasDetails = true
 
             guard let subNodeTree = propertyContext.subNodeTree else {
@@ -189,9 +228,10 @@ public class PstFile {
                 /// [MS-PST] 2.4.5.3.2 Message Object Recipient Tables
                 /// Recipient Tables in actual Message objects contain all the columns in the recipient table template,
                 /// plus a number of extra properties about its Recipients. Recipient properties are specified in [MSOXPROPS].
-                var recipientTableContext = try LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.recipientTable, subNodeTree: subNodeTree)
-                message.recipients.reserveCapacity(recipientTableContext.rows.count)
-                for row in recipientTableContext.rows {
+                let recipientTableContext = try LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.recipientTable, subNodeTree: subNodeTree)
+                let rows = try recipientTableContext.getRows()
+                message.recipients.reserveCapacity(rows.count)
+                for row in rows {
                     let recipient = Recipient(message: message, properties: row.properties)
                     message.recipients.append(recipient)
                 }
@@ -216,25 +256,24 @@ public class PstFile {
             /// NID_TYPE_ATTACHMENT. Each Attachment object subnode contains a PC with all the properties of the
             /// Attachment object, including a property that contains the actual binary data of the Attachment object.
             /// The number of Attachment object subnodes MUST match the number of rows in the Attachment Table.
-            if let messageFlags = message.messageFlags, messageFlags.contains(.hasAttachment) {
-                guard let _ = subNodeTree.lookup(key: UInt64(NID.SpecialInternal.attachmentTable.rawValue)) else {
-                    throw PstReadError.noSuchNode(nid: NID.SpecialInternal.attachmentTable.rawValue)
-                }
-                
+            // The table is read whenever it exists, rather than trusting MSGFLAG_HASATTACH.
+            if let _ = subNodeTree.lookup(key: UInt64(NID.SpecialInternal.attachmentTable.rawValue)) {
                 /// [MS-PST] 2.4.6.1 Attachment Table
                 /// The Attachment Table is a standard TC structure where each of its rows maps to an Attachment
                 /// object. Each row contains sufficient metadata to identify or display a representation of the
                 /// Attachment object, but the full Attachment object data is stored in a separate subnode. The
                 /// Attachment table is optional, and can be absent from Message objects that do not contain any
                 /// Attachment objects.
-                if var attachmentTableContext = try? LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.attachmentTable, subNodeTree: subNodeTree) {
-                    message.attachments.reserveCapacity(attachmentTableContext.rows.count)
+                do {
+                    let attachmentTableContext = try LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.attachmentTable, subNodeTree: subNodeTree)
+                    let rows = try attachmentTableContext.getRows()
+                    message.attachments.reserveCapacity(rows.count)
                     
                     /// [MS-PST] 2.4.6.1.2 Message Object Attachment Tables
                     /// Attachment Tables in actual Message objects contain all the columns in the attachment table
                     /// template, plus a number of extra properties about its Attachment object. Attachment object
                     /// properties are specified in [MS-OXCMSG] and [MS-OXPROPS].
-                    for row in attachmentTableContext.rows {
+                    for row in rows {
                         /// [MS-PST] 2.4.6.1.3 Locating Attachment Object Nodes from the Attachment Table
                         /// Each row in the Attachment Table maps to an Attachment object subnode in the same way that a
                         /// Folder object contents table maps its rows to Message object nodes (see section 2.4.4.5.2). The

@@ -20,7 +20,7 @@ internal extension LTP {
         public let bthList: [T]
         
         public init(heapOnNode: HN, hid: HID, type: PstFileType) throws {
-            var dataStream = heapOnNode.getDataStream(hid: hid)
+            var dataStream = try heapOnNode.getDataStream(hid: hid)
             let header = try BTHHEADER(dataStream: &dataStream, type: type)
 
             func readBTHIndexHelper(hid: HID, level: UInt8, bthList: inout [T]) throws {
@@ -29,8 +29,8 @@ internal extension LTP {
                     return
                 }
 
-                let start = heapOnNode.getDataStream(hid: hid).position
-                let allocationSize = Int(heapOnNode.getSize(hid: hid))
+                let start = try heapOnNode.getDataStream(hid: hid).position
+                let allocationSize = Int(try heapOnNode.getSize(hid: hid))
 
                 if level == 0 {
                     /// [MS-PST] 2.3.2.3 Leaf BTH (Data) Records
@@ -41,7 +41,7 @@ internal extension LTP {
                     let recCount = allocationSize / recordSize
                     bthList.reserveCapacity(bthList.count + recCount)
 
-                    var dataStream = heapOnNode.getDataStream(hid: hid)
+                    var dataStream = try heapOnNode.getDataStream(hid: hid)
                     for i in 0..<recCount {
                         dataStream.position = start + i * recordSize
                         let bth = try T(dataStream: &dataStream, type: heapOnNode.type)
@@ -54,7 +54,7 @@ internal extension LTP {
                     /// on the size of the heap allocation. The key is cbKey bytes, followed by a 4-byte hidNextLevel.
                     let recordSize = Int(header.cbKey) + 4
                     let recCount = allocationSize / recordSize
-                    var dataStream = heapOnNode.getDataStream(hid: hid)
+                    var dataStream = try heapOnNode.getDataStream(hid: hid)
                     for i in 0..<recCount {
                         dataStream.position = start + i * recordSize
                         let intermediate = try IntermediateBTH(dataStream: &dataStream, cbKey: header.cbKey, type: heapOnNode.type)
