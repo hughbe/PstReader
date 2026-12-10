@@ -18,7 +18,6 @@ import MAPI
 /// following data structure illustrates.
 /// [MS-PST] 2.3.3.3 PC BTH Record
 internal struct PCBTH: BTH, CustomDebugStringConvertible {
-    public static let size: UInt16 = 8
     public let wPropId: UInt16
     public let wPropType: PropertyType
     public let dwValueHnid: HNID

@@ -24,8 +24,6 @@ import MAPI
 /// record is 6 bytes in size, where cbKey is set to 4 and cEnt is set to 2. The following is the binary
 /// layout of the TCROWID structure.
 internal struct TCROWID: BTH, CustomDebugStringConvertible {
-    public static var size: UInt16 = 8
-    
     public let dwRowID: NID
     public let dwRowIndex: UInt32
 

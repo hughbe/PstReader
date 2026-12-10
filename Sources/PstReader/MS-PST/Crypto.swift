@@ -74,7 +74,8 @@ internal struct Crypto {
                 buffer[i] = mpbbI[Int(buffer[i])]
             }
         case .cyclic:
-            var salt = UInt16(key ^ (key >> 16))
+            // [MS-PST] 5.2: w = (WORD)(dwKey ^ (dwKey >> 16)), a truncating cast.
+            var salt = UInt16(truncatingIfNeeded: key ^ (key >> 16))
             for i in offset..<offset + count {
                 let lowerSalt = UInt8(salt & 0x00FF)
                 let upperSalt = UInt8((salt & 0xFF00) >> 8)

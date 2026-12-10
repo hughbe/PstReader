@@ -55,8 +55,14 @@ internal class NDB {
         
         let page = try BTPAGE(dataStream: &dataStream, type: type)
         
+        // [MS-PST] 2.2.2.7.7.1: entries can be padded, so implementations MUST advance by cbEnt.
+        guard page.cbEnt > 0, Int(page.cEnt) * Int(page.cbEnt) <= page.rgentries.count else {
+            throw PstReadError.invalidCbEnt(cbEnt: page.cbEnt)
+        }
+
         var entriesDataStream = DataStream(page.rgentries)
-        for _ in 0..<page.cEnt {
+        for i in 0..<Int(page.cEnt) {
+            entriesDataStream.position = i * Int(page.cbEnt)
             if page.cLevel > 0 {
                 let entry = try BTENTRY(dataStream: &entriesDataStream, type: type)
                 let intermediate = TreeIntermediate(key: entry.btkey)
@@ -210,8 +216,8 @@ internal class NDB {
             }
         } else {
             var buffer = try blockDataStream.readBytes(count: Int(block.inflatedLength))
-            // Key for cyclic algorithm is the low 32 bits of the BID, so supply it in case it's needed
-            try Crypto.decrypt(buffer: &buffer, method: header.bCryptMethod, key: UInt32(dataBid.rawValue & 0xFFFF), offset: 0, count: buffer.count)
+            // [MS-PST] 5.2: the cyclic key is the lower DWORD of the block's BID.
+            try Crypto.decrypt(buffer: &buffer, method: header.bCryptMethod, key: UInt32(truncatingIfNeeded: block.key), offset: 0, count: buffer.count)
             blocks.append(buffer)
         }
     }
@@ -224,15 +230,10 @@ internal class NDB {
         guard let node = subNodeTree.lookup(key: UInt64(nid.rawValue)) else {
             return []
         }
-        
-        if node.subDataBid.rawValue != 0 {
-            guard let subNodeTree = try readSubNodeBTree(bid: node.subDataBid) else {
-                return []
-            }
 
-            return try readSubNodeBlock(subNodeTree: subNodeTree, nid: nid)
-        }
-        
+        // A subnode's data is always at bidData. bidSub, when set, holds that subnode's own
+        // children (for example an embedded message's recipient and attachment tables) and
+        // does not replace the data. [MS-PST] 2.2.2.8.3.3.1.1, 2.4.6.2.2
         return try readBlock(dataBid: node.dataBid)
     }
     

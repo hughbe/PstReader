@@ -32,7 +32,8 @@ internal struct BLOCKTRAILER: CustomDebugStringConvertible {
         self.type = type
 
         /// bb (2 bytes): The amount of data, in bytes, contained within the data section of the block. This value
-        /// does not include the block trailer or any
+        /// does not include the block trailer or any unused bytes that can exist after the end of the data and
+        /// before the start of the block trailer.
         self.bb = try dataStream.read(endianess: .littleEndian)
         
         /// wSig (2 bytes): Block signature. See section 5.5 for the algorithm to calculate the block signature.
@@ -41,10 +42,15 @@ internal struct BLOCKTRAILER: CustomDebugStringConvertible {
         /// dwCRC (4 bytes): 32-bit CRC of the cb bytes of raw data, see section 5.3 for the algorithm to
         /// calculate the CRC. Note the locations of the dwCRC and bid are differs between the Unicode and
         /// ANSI version of this structure.
-        self.dwCRC = try dataStream.read(endianess: .littleEndian)
-
         /// bid (Unicode: 8 bytes; ANSI 4 bytes): The BID (section 2.2.2.2) of the data block.
-        self.bid = try BID(dataStream: &dataStream, type: type)
+        /// Unicode stores dwCRC then bid; ANSI stores bid then dwCRC.
+        if type.isUnicode {
+            self.dwCRC = try dataStream.read(endianess: .littleEndian)
+            self.bid = try BID(dataStream: &dataStream, type: type)
+        } else {
+            self.bid = try BID(dataStream: &dataStream, type: type)
+            self.dwCRC = try dataStream.read(endianess: .littleEndian)
+        }
         
         if type == .unicode4K {
             self.unknown1 = try dataStream.read(endianess: .littleEndian)
@@ -70,7 +76,7 @@ internal struct BLOCKTRAILER: CustomDebugStringConvertible {
         s += "- bb: \(bb.hexString)\n"
         s += "- wSig: \(wSig.hexString)\n"
         s += "- dwCRC: \(dwCRC.hexString)\n"
-        s += "- wSig: \(wSig.hexString)\n"
+        s += "- bid: \(bid)\n"
         if type == .unicode4K {
             s += "- unknown1: \(unknown1!.hexString)\n"
         }

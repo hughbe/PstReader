@@ -15,7 +15,8 @@ import DataStream
 /// and are incremented by 1.
 /// 2. Block BIDs (section 2.2.2.8) reserve the two least significant bits for flags (see below). As a
 /// result these increment by 4 each time a new one is assigned.
-/// Shown as used by Blocks (section 2.2.2.8):
+/// Shown as used by Blocks (section 2.2.2.8): r is the least significant bit, i is the next bit,
+/// and bidIndex occupies the remaining high bits.
 internal struct BID: CustomDebugStringConvertible {
     public let rawValue: UInt64
     public let type: PstFileType
@@ -32,38 +33,38 @@ internal struct BID: CustomDebugStringConvertible {
 
             /// A - r (1 bit): Reserved bit. Readers MUST ignore this bit and treat it as zero before looking up the
             /// BID from the BBT. Writers MUST<4> set this bit to zero.
-            self.reserved = ((rawValue >> 63) & 0b1) != 0
+            self.reserved = (rawValue & 0b01) != 0
             
             /// B - i (1 bit): MUST set to 1 when the block is "Internal", or zero when the block is not "Internal". An
             /// internal block is an intermediate block that, instead of containing actual data, contains metadata
             /// about how to locate other data blocks that contain the desired information. For more details about
             /// technical details regarding blocks, see section 2.2.2.8.
-            self.`internal` = ((rawValue >> 62) & 0b1) != 0
+            self.`internal` = (rawValue & 0b10) != 0
             
             /// bidIndex (Unicode: 62 bits; ANSI: 30 bits): A monotonically increasing value that uniquely
             /// identifies the BID within the PST file. bidIndex values are assigned based on the bidNextB value in
             /// the HEADER structure (see section 2.2.2.6). The bidIndex increments by one each time a new BID
             /// is assigned.
-            self.bidIndex = (rawValue & 0b11111111111111111111111111111111111111111111111111111111111111).littleEndian
+            self.bidIndex = rawValue >> 2
         } else {
             let rawValue: UInt32 = try dataStream.read(endianess: .littleEndian)
             self.rawValue = UInt64(rawValue)
 
             /// A - r (1 bit): Reserved bit. Readers MUST ignore this bit and treat it as zero before looking up the
             /// BID from the BBT. Writers MUST<4> set this bit to zero.
-            self.reserved = ((rawValue >> 31) & 0b1) != 0
+            self.reserved = (rawValue & 0b01) != 0
             
             /// B - i (1 bit): MUST set to 1 when the block is "Internal", or zero when the block is not "Internal". An
             /// internal block is an intermediate block that, instead of containing actual data, contains metadata
             /// about how to locate other data blocks that contain the desired information. For more details about
             /// technical details regarding blocks, see section 2.2.2.8.
-            self.`internal` = ((rawValue >> 30) & 0b1) != 0
+            self.`internal` = (rawValue & 0b10) != 0
             
             /// bidIndex (Unicode: 62 bits; ANSI: 30 bits): A monotonically increasing value that uniquely
             /// identifies the BID within the PST file. bidIndex values are assigned based on the bidNextB value in
             /// the HEADER structure (see section 2.2.2.6). The bidIndex increments by one each time a new BID
             /// is assigned.
-            self.bidIndex = UInt64(rawValue & 0b111111111111111111111111111111)
+            self.bidIndex = UInt64(rawValue >> 2)
         }
     }
     
