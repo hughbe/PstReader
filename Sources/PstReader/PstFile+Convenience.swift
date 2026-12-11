@@ -7,6 +7,7 @@
 //  into a discoverable, grouped API.
 //
 
+import CompressedRtf
 import Foundation
 import MAPI
 
@@ -55,6 +56,30 @@ extension PstFile.Message {
         return String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .windowsCP1252)
             ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    /// The RTF body, decompressed from PidTagRtfCompressed ([MS-OXRTFCP]), or nil if the message
+    /// has no RTF body. Throws if the compressed data is malformed.
+    ///
+    /// Many messages store their body only as RTF, with no PidTagBody or PidTagHtml.
+    public func getBodyRtf() throws -> Data? {
+        guard let compressed = rtfCompressed else {
+            return nil
+        }
+
+        return Data(try CompressedRtf.decompressBytes(data: compressed))
+    }
+
+    /// The RTF body as a string, or nil if there's no RTF body or it can't be decompressed.
+    ///
+    /// This is the RTF markup itself, not the text it formats. It's decoded with the document's
+    /// `\ansicpg` code page, falling back to Windows-1252, RTF's default.
+    public var bodyRtfString: String? {
+        guard let data = try? getBodyRtf() else {
+            return nil
+        }
+
+        return RtfBody.string([UInt8](data))
     }
 
     /// Whether this message has file attachments.
@@ -120,4 +145,24 @@ extension PstFile.Recipient {
 
     /// The recipient type (To, CC, BCC).
     public var type: RecipientType? { recipientType }
+}
+
+/// Decoding of decompressed RTF.
+internal enum RtfBody {
+    /// Decodes RTF markup with the code page in its `\ansicpgN` control word, or Windows-1252, RTF's
+    /// default, if there isn't one.
+    static func string(_ bytes: [UInt8]) -> String {
+        LTP.decodeString8(bytes, codePage: ansiCodePage(bytes) ?? 1252)
+    }
+
+    /// The code page in an RTF header's `\ansicpgN` control word, if any.
+    static func ansiCodePage(_ bytes: [UInt8]) -> UInt32? {
+        // The control word belongs in the header, before the font table.
+        let header = String(decoding: bytes.prefix(1024), as: UTF8.self)
+        guard let range = header.range(of: #"\\ansicpg[0-9]+"#, options: .regularExpression) else {
+            return nil
+        }
+
+        return UInt32(header[range].dropFirst("\\ansicpg".count))
+    }
 }
