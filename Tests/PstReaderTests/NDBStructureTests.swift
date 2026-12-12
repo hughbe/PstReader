@@ -93,7 +93,7 @@ final class NDBStructureTests: XCTestCase {
             XCTAssertGreaterThan(typeResults.internalBlocks, 0, "\(type): no block has the i bit set")
         }
 
-        XCTAssertEqual(8, files[.ansi])
+        XCTAssertEqual(22, files[.ansi])  // 14 of them written by Outlook 97 (Outlook97Tests)
         XCTAssertEqual(47, files[.unicode])
     }
 

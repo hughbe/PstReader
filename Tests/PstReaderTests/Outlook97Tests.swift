@@ -1,0 +1,283 @@
+//
+//  Outlook97Tests.swift
+//
+//
+//  Created by Hugh Bellamy on 12/12/2026.
+//
+
+import Foundation
+import MAPI
+@testable import PstReader
+import WindowsDataTypes
+import XCTest
+
+/// Files written by Outlook 97's own Personal Folders provider, MSPST32.DLL 5.0.1457.3, one feature each.
+/// Tools/Outlook97/generate.py says how each was made; these tests check PstReader reads back exactly what it wrote.
+final class Outlook97Tests: XCTestCase {
+    /// 1 January 1997, 12:00 UTC.
+    private static let noon1997 = Date(timeIntervalSince1970: 852_120_000)
+
+    private func open(_ recipe: String, password: String? = nil) throws -> PstFile {
+        return try PstFile(data: try getData(name: "outlook97_\(recipe)"), password: password)
+    }
+
+    private func folder(_ pst: PstFile, _ path: String...) throws -> PstFile.Folder {
+        var folder = try XCTUnwrap(try pst.getRootFolder()["Top of Personal Folders"])
+        for name in path {
+            folder = try XCTUnwrap(folder[name], name)
+        }
+        return folder
+    }
+
+    private func messages(_ folder: PstFile.Folder) throws -> [PstFile.Message] {
+        return try folder.getMessages().map { try $0.getMessageDetails() }
+    }
+
+    // MARK: - The store
+
+    func testEveryFileIsAnAnsiPstWithMspst32sDefaultFolders() throws {
+        for recipe in ["empty", "encryption_none", "encryption_compressible", "encryption_high", "folders",
+                       "property_types", "value_sizes", "huge_attachment", "many_messages", "recipients",
+                       "attachments", "named_properties", "deleted"] {
+            let pst = try open(recipe)
+            XCTAssertFalse(pst.isPasswordProtected, recipe)
+            let top = try folder(pst)
+            for name in ["Deleted Items", "Inbox", "Outbox", "Sent Items"] {
+                XCTAssertNotNil(top[name], "\(recipe): \(name)")
+            }
+            XCTAssertEqual("Personal Folders", pst.messageStore?.displayName, recipe)
+        }
+    }
+
+    func testEmptyStore() throws {
+        let pst = try open("empty")
+        let root = try pst.getRootFolder()
+        XCTAssertEqual(["IPM_COMMON_VIEWS", "IPM_VIEWS", "Search Root", "Top of Personal Folders"],
+                       root.children.compactMap(\.displayName).sorted())
+        for folder in try folder(pst).children {
+            XCTAssertEqual(0, folder.contentCount, folder.displayName ?? "")
+            XCTAssertEqual([], try folder.getMessages().map(\.nid.rawValue))
+        }
+    }
+
+    // MARK: - Encryption
+
+    /// [MS-PST] 2.2.2.6 bCryptMethod and 5.1–5.2: the same content under each encoding Outlook 97 offers.
+    func testEachEncryption() throws {
+        for (recipe, method) in [("encryption_none", 0), ("encryption_compressible", 1), ("encryption_high", 2)] {
+            let data = try getData(name: "outlook97_\(recipe)")
+            XCTAssertEqual(UInt8(method), data[0x1CD], recipe)
+
+            let pst = try PstFile(data: data)
+            let encrypted = try folder(pst, "Encrypted")
+            XCTAssertEqual("Folder comment", encrypted.comment, recipe)
+            let message = try XCTUnwrap(try messages(encrypted).first, recipe)
+            XCTAssertEqual("Same in every encryption", message.subject, recipe)
+            XCTAssertEqual("The body is the same in every file.", message.body, recipe)
+            XCTAssertEqual(Outlook97Tests.noon1997, message.clientSubmitTime, recipe)
+        }
+    }
+
+    // MARK: - Folders
+
+    func testFolderTree() throws {
+        let pst = try open("folders")
+        var level = try folder(pst)
+        for depth in 1...6 {
+            level = try XCTUnwrap(level["Level \(depth)"], "Level \(depth)")
+            XCTAssertEqual(depth < 6, level.subfolders)
+        }
+        XCTAssertEqual(["At the bottom"], try messages(level).map(\.subject))
+        XCTAssertEqual(1, level.contentCount)
+
+        let wide = try folder(pst, "Wide")
+        XCTAssertEqual((0..<40).map { String(format: "Child %02d", $0) }, wide.children.compactMap(\.displayName).sorted())
+
+        for (name, containerClass) in [("Calendar", "IPF.Appointment"), ("Contacts", "IPF.Contact"), ("Tasks", "IPF.Task")] {
+            XCTAssertEqual(containerClass, try folder(pst, name).containerClass)
+        }
+    }
+
+    // MARK: - Values
+
+    /// Every property type an ANSI PST holds, read back as written. Outlook 97 refuses Unicode strings
+    /// (MAPI_E_BAD_CHARWIDTH), so there are none.
+    func testEveryPropertyType() throws {
+        let pst = try open("property_types")
+        let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
+        XCTAssertEqual("Every property type", message.subject)
+
+        func value<T>(_ id: UInt16) -> T? { message.getProperty(id: id) }
+        // PtypInteger16 is signed in MS-OXCDATA; PstReader returns its bits unsigned.
+        XCTAssertEqual(UInt16(bitPattern: -2), value(0x7C00) as UInt16?)
+        XCTAssertEqual(0x12345678, value(0x7C01) as UInt32?)
+        XCTAssertEqual(1.5, value(0x7C02) as Float?)
+        XCTAssertEqual(2.25, value(0x7C03) as Double?)
+        XCTAssertEqual(12345.6789, value(0x7C04) as Double?)
+        XCTAssertEqual(Outlook97Tests.noon1997, value(0x7C05) as Date?)
+        XCTAssertEqual(true, value(0x7C06) as Bool?)
+        XCTAssertEqual(0x0123456789ABCDEF, value(0x7C07) as UInt64?)
+        XCTAssertEqual("ANSI text: café", value(0x7C08) as String?)
+        XCTAssertEqual(Outlook97Tests.noon1997, value(0x7C09) as Date?)
+        XCTAssertEqual(GUID(0x03020100, 0x0504, 0x0706, [0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F]), value(0x7C0A) as GUID?)
+        XCTAssertEqual(Data([1, 2, 3]), value(0x7C0B) as Data?)
+        XCTAssertEqual([1, UInt16(bitPattern: -1)], value(0x7C0C) as [UInt16]?)
+        XCTAssertEqual([1, 2, 3], value(0x7C0D) as [UInt32]?)
+        XCTAssertEqual([0.5, 1.5], value(0x7C0E) as [Double]?)
+        XCTAssertEqual([1, 2], value(0x7C0F) as [UInt64]?)
+        XCTAssertEqual(["one", "twé"], value(0x7C10) as [String]?)
+        XCTAssertEqual([Outlook97Tests.noon1997, Outlook97Tests.noon1997 + 86_400], value(0x7C11) as [Date]?)
+        XCTAssertEqual([GUID(0x03020100, 0x0504, 0x0706, [0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F]),
+                        GUID(0x13121110, 0x1514, 0x1716, [0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F])],
+                       value(0x7C12) as [GUID]?)
+        XCTAssertEqual([Data([1]), Data([2, 3])], value(0x7C13) as [Data]?)
+        XCTAssertEqual(false, value(0x7C14) as Bool?)
+        XCTAssertEqual("", value(0x7C15) as String?)
+        XCTAssertEqual(Data(), value(0x7C16) as Data?)
+    }
+
+    /// [MS-PST] 2.3.1.1 and 2.2.2.8.3.2: a value in the heap, one big enough for a subnode, and bodies big enough for
+    /// a data tree.
+    func testValueSizes() throws {
+        let pst = try open("value_sizes")
+        let bySubject = Dictionary(uniqueKeysWithValues: try messages(try folder(pst, "Inbox")).map { ($0.subject ?? "", $0) })
+        XCTAssertEqual(String(repeating: "h", count: 3500), bySubject["Heap"]?.body)
+        XCTAssertEqual(String(repeating: "s", count: 3700), bySubject["Subnode"]?.body)
+
+        let line = "The quick brown fox jumps over the lazy dog. 0123456789\r\n"
+        // By bytes: "\r\n" is one Character in Swift.
+        let text = String(decoding: String(repeating: line, count: 100_000 / line.utf8.count + 1).utf8.prefix(100_000), as: UTF8.self)
+        XCTAssertEqual(text, bySubject["Data tree"]?.body)
+
+        let binary = Data((0..<40_000).map { UInt8($0 % 251) })
+        XCTAssertEqual(binary, bySubject["Big binary"]?.getProperty(id: 0x7C00) as Data?)
+    }
+
+    /// [MS-PST] 2.2.2.8.3.2.2: 17,000,000 bytes need more blocks than one XBLOCK lists, so the data tree has an
+    /// XXBLOCK at its top.
+    func testHugeAttachment() throws {
+        let pst = try open("huge_attachment")
+        let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
+        let attachment = try XCTUnwrap(message.attachments.first).getAttachmentDetails()
+        XCTAssertEqual("huge.bin", attachment.filename)
+        let data = try XCTUnwrap(attachment.fileData)
+        XCTAssertEqual(17_000_000, data.count)
+        data.withUnsafeBytes { bytes in
+            for offset in stride(from: 0, to: 17_000_000, by: 4) where bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self) != UInt32(offset) {
+                return XCTFail("word at \(offset)")
+            }
+        }
+    }
+
+    // MARK: - Messages
+
+    /// 600 messages: the folder's contents table and the file's B-trees span many pages.
+    func testManyMessages() throws {
+        let pst = try open("many_messages")
+        let inbox = try folder(pst, "Inbox")
+        XCTAssertEqual(600, inbox.contentCount)
+        let rows = try inbox.getMessages()
+        XCTAssertEqual((0..<600).map { String(format: "Message %03d", $0) }, rows.compactMap(\.subject).sorted())
+        for row in rows {
+            let message = try row.getMessageDetails()
+            let i = try XCTUnwrap(Int(try XCTUnwrap(message.subject).dropFirst("Message ".count)))
+            XCTAssertEqual("Body \(i)", message.body)
+            XCTAssertEqual(UInt32(i % 3), message.getProperty(id: 0x0017) as UInt32?)
+            XCTAssertEqual(Outlook97Tests.noon1997 + Double(i) * 3600, message.messageDeliveryTime)
+        }
+    }
+
+    func testRecipients() throws {
+        let pst = try open("recipients")
+        let message = try XCTUnwrap(try messages(try folder(pst, "Sent Items")).first)
+        XCTAssertEqual("Me", message.senderName)
+        XCTAssertEqual("me@example.com", message.senderEmailAddress)
+        XCTAssertEqual("Ann To; Bob To", message.displayTo)
+        XCTAssertEqual("Cat Cc", message.displayCc)
+        XCTAssertEqual("Dan Bcc", message.displayBcc)
+        XCTAssertEqual(["Ann To", "Bob To", "Cat Cc", "Dan Bcc"], message.recipients.compactMap(\.displayName))
+        XCTAssertEqual(["ann@example.com", "bob@example.com", "cat@example.com", "dan@example.com"],
+                       message.recipients.compactMap(\.emailAddress))
+        XCTAssertEqual([.primaryRecipient, .primaryRecipient, .ccRecipient, .bccRecipient], message.recipients.compactMap(\.recipientType))
+        XCTAssertEqual(["SMTP", "SMTP", "SMTP", "SMTP"], message.recipients.compactMap(\.addressType))
+    }
+
+    /// Attachments by value and embedded messages, one inside another.
+    func testAttachments() throws {
+        let pst = try open("attachments")
+        let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
+        XCTAssertEqual(true, message.hasAttachments)
+        let attachments = try message.attachments.map { try $0.getAttachmentDetails() }
+        XCTAssertEqual(3, attachments.count)
+
+        let hello = attachments[0]
+        XCTAssertEqual("hello.txt", hello.filename)
+        XCTAssertEqual(".txt", hello.attachExtension)
+        XCTAssertEqual("text/plain", hello.mimeType)
+        XCTAssertEqual(Data("Hello, world!\r\n".utf8), hello.fileData)
+        XCTAssertEqual(0, hello.renderingPosition)
+
+        XCTAssertEqual("big.bin", attachments[1].filename)
+        XCTAssertEqual(Data((0..<50_000).map { UInt8($0 % 253) }), attachments[1].fileData)
+
+        XCTAssertEqual("Embedded", attachments[2].displayName)
+        XCTAssertNil(try attachments[0].getEmbeddedMessage())
+        let embedded = try XCTUnwrap(try attachments[2].getEmbeddedMessage())
+        XCTAssertTrue(embedded.isEmbedded)
+        XCTAssertEqual("Embedded", embedded.subject)
+        XCTAssertEqual("Inside one message", embedded.body)
+        XCTAssertEqual(["Eve"], embedded.recipients.compactMap(\.displayName))
+
+        let innerAttachment = try XCTUnwrap(embedded.attachments.first).getAttachmentDetails()
+        let innermost = try XCTUnwrap(try innerAttachment.getEmbeddedMessage())
+        XCTAssertEqual("Innermost", innermost.subject)
+        XCTAssertEqual("Inside two messages", innermost.body)
+        let deep = try XCTUnwrap(innermost.attachments.first).getAttachmentDetails()
+        XCTAssertEqual("deep.txt", deep.filename)
+        XCTAssertEqual(Data("deep".utf8), deep.fileData)
+    }
+
+    /// [MS-PST] 2.4.7: named properties by number and by name, in two property sets.
+    func testNamedProperties() throws {
+        let pst = try open("named_properties")
+        let bySubject = Dictionary(uniqueKeysWithValues: try messages(try folder(pst, "Inbox")).map { ($0.subject ?? "", $0) })
+        let one = try XCTUnwrap(bySubject["Named one"])
+        XCTAssertEqual(true, one.getProperty(name: NamedProperty(set: .common, lid: 0x8503)) as Bool?)
+        XCTAssertEqual("Follow up", one.getProperty(name: NamedProperty(set: .common, lid: 0x8530)) as String?)
+        XCTAssertEqual(42, one.getProperty(name: NamedProperty(set: .publicStrings, name: "Custom Field")) as UInt32?)
+        XCTAssertNil(one.getProperty(name: NamedProperty(set: .publicStrings, name: "Another")) as String?)
+
+        let two = try XCTUnwrap(bySubject["Named two"])
+        XCTAssertEqual("Second", two.getProperty(name: NamedProperty(set: .publicStrings, name: "Another")) as String?)
+        XCTAssertNil(two.getProperty(name: NamedProperty(set: .common, lid: 0x8503)) as Bool?)
+    }
+
+    /// Deleted messages and folders are gone from the tables and the node tree, and the counts follow.
+    func testDeletedItems() throws {
+        let pst = try open("deleted")
+        let inbox = try folder(pst, "Inbox")
+        XCTAssertEqual(6, inbox.contentCount)
+        XCTAssertEqual([0, 2, 4, 6, 8, 9].map { "Kept or deleted \($0)" }, try inbox.getMessages().compactMap(\.subject).sorted())
+        for message in try messages(inbox) {
+            XCTAssertEqual(String(repeating: "x", count: 5000), message.body)
+        }
+        XCTAssertNil(try folder(pst)["Gone"])
+    }
+
+    // MARK: - Password
+
+    /// [MS-PST] 2.4.3.3: Outlook 97 stores the CRC-32 of the password's Windows-1252 bytes as typed: "café" is
+    /// 63 61 66 E9.
+    func testPasswordSetByOutlook97() throws {
+        let data = try getData(name: "outlook97_password")
+        XCTAssertThrowsError(try PstFile(data: data)) { error in
+            guard case PstReadError.passwordRequired = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertThrowsError(try PstFile(data: data, password: "CAFÉ"))
+        XCTAssertThrowsError(try PstFile(data: data, password: "cafe"))
+
+        let pst = try PstFile(data: data, password: "café")
+        XCTAssertEqual(CRC32.compute([0x63, 0x61, 0x66, 0xE9]), pst.messageStore?.pstPassword)
+        XCTAssertEqual("Unlocked", try messages(try folder(pst, "Inbox")).first?.body)
+    }
+}
