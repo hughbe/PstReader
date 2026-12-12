@@ -1,0 +1,100 @@
+{
+  "outlook97_attachments.pst": {
+    "recipe": "attachments",
+    "description": "Attachments by value, small and large, and embedded messages, one inside another.",
+    "bytes": 98304,
+    "sha256": "cbe42b32cfcf5a369696ff7bf659c1a7f7d76d81cd8181a0744e225b0f797a48",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_deleted.pst": {
+    "recipe": "deleted",
+    "description": "Ten messages, four of them deleted, and a folder deleted after its message.",
+    "bytes": 98304,
+    "sha256": "0a2c1a2e5c3a4eb1063897d473abb8bc2a96f1ae7d2397259452b92d06301b7d",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_empty.pst": {
+    "recipe": "empty",
+    "description": "A store as MSPST32 makes it, with its default (compressible) encryption.",
+    "bytes": 32768,
+    "sha256": "4a1a8c02319d9777eea2b1d38fb28ae5d679eb4cf1e008b1555a1723a33e9b28",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_encryption_compressible.pst": {
+    "recipe": "encryption_compressible",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "66d2ca81fcc8985911cdff5ea463623e9b9d08038d1dbe36b00aef778584034c",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_encryption_high.pst": {
+    "recipe": "encryption_high",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "c8500742c2329e3dccb6927cfb08069dbd7b1d39d5f036e59237c6ded8e6f126",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_encryption_none.pst": {
+    "recipe": "encryption_none",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "eace723a16262609bfc18011e8831b6daa5854b90c78ad768fd67980bf8218d1",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_folders.pst": {
+    "recipe": "folders",
+    "description": "A folder tree: six levels deep, a folder with 40 subfolders, and folders of other classes.",
+    "bytes": 49152,
+    "sha256": "ec405205ef4b94d39119ee3296824d017dcdcdcf0f1206669081ef0e440d0007",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_huge_attachment.pst": {
+    "recipe": "huge_attachment",
+    "description": "An attachment of 17,000,000 bytes: more than one XBLOCK can list (2,043 blocks of 8,180 bytes in an ANSI file), so its data tree has an XXBLOCK ([MS-PST] 2.2.2.8.3.2).",
+    "bytes": 17661952,
+    "sha256": "a127a264033715d8ba04f62e5db95945bf8329f17bcbbe8092670955268630a8",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_many_messages.pst": {
+    "recipe": "many_messages",
+    "description": "600 messages in one folder: its contents table spans many blocks and the B-trees have more than one level.",
+    "bytes": 327680,
+    "sha256": "6ee0e83063f69469708daeb2df63eee42eea152b4c0a21753aa7ab9f9a54550e",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_named_properties.pst": {
+    "recipe": "named_properties",
+    "description": "Named properties by number and by name, in two property sets, on two messages.",
+    "bytes": 49152,
+    "sha256": "660768d76d848a636d23280729e15edd05c8389da2a0a3273f634e90e7ccc1ac",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_password.pst": {
+    "recipe": "password",
+    "description": "Protected with \"caf\u00e9\": MSPST32 stores the CRC of its Windows-1252 bytes.",
+    "bytes": 32768,
+    "sha256": "5f42240fb933504a1ec85f3126547736d25dfedc59e4a2f058bf52b23edcc769",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_property_types.pst": {
+    "recipe": "property_types",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "5317b5a708f95368b8b39c34ada86c618c980e9cec6dfce5ee196f6a522e56d2",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_recipients.pst": {
+    "recipe": "recipients",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "856dd6b678f50619b2a37bb110b72bbc50b2d12461577c124ad3c514f268cc98",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_value_sizes.pst": {
+    "recipe": "value_sizes",
+    "description": "Values either side of where a heap item becomes a subnode (3,580 bytes, [MS-PST] 2.3.1.1), a body that needs a data tree (XBLOCK) and a binary value written through a stream.",
+    "bytes": 196608,
+    "sha256": "bb76a5bb7708dd4fe93cd29ae7eb83aff3d558ad1fc3bda836d1a04bda9e5c21",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  }
+}
