@@ -426,7 +426,7 @@ final class OutlookPstFileTests: XCTestCase {
     func testAnsi() throws {
         do {
             let data = try getData(name: "97_outlook_qwerty12345")
-            let pst = try PstFile(data: data)
+            let pst = try PstFile(data: data, password: "qwerty12345")
             
             XCTAssertNotNil(pst.rootFolder)
             XCTAssertEqual(0x00000000, (pst.rootFolder!.ipmAppointmentEntryId as? GeneralEntryID)!.flags)

@@ -147,7 +147,7 @@ final class RobustnessAndMessagingTests: XCTestCase {
     /// [MS-PST] 2.5.2.3: PidTagHasAttachments is calculated from mfHasAttach (SPGET_HASATTACH), and
     /// PidTagSubject is returned without its prefix marker (SPGET_SUBJECT).
     func testCalculatedMessageProperties() throws {
-        let pst = try PstFile(data: try getData(name: "2k_outlook_qwerty1234"))
+        let pst = try PstFile(data: try getData(name: "2k_outlook_qwerty1234"), password: .ignoreProtection)
         let root = try XCTUnwrap(pst.rootFolder)
 
         var withAttachments = 0
@@ -210,7 +210,7 @@ final class RobustnessAndMessagingTests: XCTestCase {
 
     /// PidTagHtml is in the PidTagInternetCodepage code page, which isn't always UTF-8.
     func testHtmlBodyUsesInternetCodepage() throws {
-        let pst = try PstFile(data: try getData(name: "Outlook_enc"))
+        let pst = try PstFile(data: try getData(name: "Outlook_enc"), password: .ignoreProtection)
         let root = try XCTUnwrap(pst.rootFolder)
 
         var checked = 0

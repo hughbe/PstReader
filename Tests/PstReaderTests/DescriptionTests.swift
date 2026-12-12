@@ -56,7 +56,7 @@ final class DescriptionTests: XCTestCase {
                     data[Int.random(in: 0x200..<data.count, using: &generator)] = UInt8.random(in: 0...255, using: &generator)
                 }
 
-                guard let pst = try? PstFile(data: data), let root = try? pst.getRootFolder() else {
+                guard let pst = try? PstFile(data: data, password: .ignoreProtection), let root = try? pst.getRootFolder() else {
                     continue
                 }
 

@@ -23,7 +23,7 @@ final class RtfBodyTests: XCTestCase {
     }
 
     private func message(file: String, folder: String, subject: String) throws -> PstFile.Message {
-        let pst = try PstFile(data: try getData(name: file))
+        let pst = try PstFile(data: try getData(name: file), password: .ignoreProtection)
         let folder = try XCTUnwrap(allFolders(try pst.getRootFolder()).first { $0.displayName == folder })
         return try XCTUnwrap(try folder.getMessages().first { $0.subject == subject }).getMessageDetails()
     }
@@ -34,7 +34,7 @@ final class RtfBodyTests: XCTestCase {
         var files = Set<String>()
         for url in try fixtureURLs() {
             let file = url.lastPathComponent
-            guard let pst = try? PstFile(data: Data(contentsOf: url, options: .mappedIfSafe)),
+            guard let pst = try? PstFile(data: Data(contentsOf: url, options: .mappedIfSafe), password: .ignoreProtection),
                   let root = try? pst.getRootFolder() else {
                 continue
             }

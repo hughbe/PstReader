@@ -51,4 +51,9 @@ public enum PstReadError: Error {
     case invalidMultiValuedProperty
     case invalidCEBBit(iBit: UInt8)
     case invalidRgib(b4: UInt16, b2: UInt16, b1: UInt16, bm: UInt16)
+
+    /// [MS-PST] 2.4.3.3: the file is password-protected and no password was given.
+    case passwordRequired
+    /// [MS-PST] 2.4.3.3: the given password isn't the file's password.
+    case incorrectPassword
 }

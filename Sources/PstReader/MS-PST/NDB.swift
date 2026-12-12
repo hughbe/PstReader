@@ -32,6 +32,11 @@ internal class NDB {
         return header.type
     }
 
+    /// Whether this is an offline storage table (OST) file rather than a PST.
+    public var isOst: Bool {
+        return header.wMagicClient == 0x4F53
+    }
+
     private var dataStream: DataStream
     private var header: HEADER
     private var nodeTree = BTree<Node>()

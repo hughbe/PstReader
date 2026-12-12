@@ -21,6 +21,25 @@ if let rootFolder = file.rootFolder {
 }
 ```
 
+### Password-protected files
+
+MS-PST requires readers to check a PST's password (section 2.4.3.3), so a protected file only opens with its password. Without it, `PstFile` throws `PstReadError.passwordRequired`, and with the wrong one `PstReadError.incorrectPassword`:
+
+```swift
+let file = try PstFile(contentsOf: url, password: "secret")
+```
+
+The password protects nothing: the contents aren't encrypted with it, and only a CRC-32 of it is stored (section 4.2). To recover or examine a file without its password, open it with `.ignoreProtection`. `isPasswordProtected` still says whether the file has one, and `isPassword(_:)` checks a password later:
+
+```swift
+let file = try PstFile(contentsOf: url, password: .ignoreProtection)
+if file.isPasswordProtected && !file.isPassword(input) {
+    // Your app decides what to do.
+}
+```
+
+OST files aren't checked: Outlook opens them without a password.
+
 
 ## Resources
 
