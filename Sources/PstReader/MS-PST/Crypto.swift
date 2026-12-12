@@ -8,7 +8,7 @@
 import Foundation
 
 internal struct Crypto {
-    private static let mpbbI: [UInt8] = [
+    static let mpbbI: [UInt8] = [
         0x47, 0xF1, 0xB4, 0xE6, 0x0B, 0x6A, 0x72, 0x48, 0x85, 0x4E, 0x9E, 0xEB, 0xE2, 0xF8, 0x94, 0x53,
         0xE0, 0xBB, 0xA0, 0x02, 0xE8, 0x5A, 0x09, 0xAB, 0xDB, 0xE3, 0xBA, 0xC6, 0x7C, 0xC3, 0x10, 0xDD,
         0x39, 0x05, 0x96, 0x30, 0xF5, 0x37, 0x60, 0x82, 0x8C, 0xC9, 0x13, 0x4A, 0x6B, 0x1D, 0xF3, 0xFB,
@@ -27,7 +27,7 @@ internal struct Crypto {
         0xD4, 0xE1, 0x11, 0xD0, 0x08, 0x8B, 0x2A, 0xF2, 0xED, 0x9A, 0x64, 0x3F, 0xC1, 0x6C, 0xF9, 0xEC
     ]
 
-    private static let mpbbR: [UInt8] = [
+    static let mpbbR: [UInt8] = [
         0x41, 0x36, 0x13, 0x62, 0xA8, 0x21, 0x6E, 0xBB, 0xF4, 0x16, 0xCC, 0x04, 0x7F, 0x64, 0xE8, 0x5D,
         0x1E, 0xF2, 0xCB, 0x2A, 0x74, 0xC5, 0x5E, 0x35, 0xD2, 0x95, 0x47, 0x9E, 0x96, 0x2D, 0x9A, 0x88,
         0x4C, 0x7D, 0x84, 0x3F, 0xDB, 0xAC, 0x31, 0xB6, 0x48, 0x5F, 0xF6, 0xC4, 0xD8, 0x39, 0x8B, 0xE7,
@@ -46,7 +46,7 @@ internal struct Crypto {
         0xA2, 0x01, 0xF7, 0x2E, 0xBC, 0x24, 0x68, 0x75, 0x0D, 0xFE, 0xBA, 0x2F, 0xB5, 0xD0, 0xDA, 0x3D
     ]
 
-    private static let mpbbS: [UInt8] = [
+    static let mpbbS: [UInt8] = [
         0x14, 0x53, 0x0F, 0x56, 0xB3, 0xC8, 0x7A, 0x9C, 0xEB, 0x65, 0x48, 0x17, 0x16, 0x15, 0x9F, 0x02,
         0xCC, 0x54, 0x7C, 0x83, 0x00, 0x0D, 0x0C, 0x0B, 0xA2, 0x62, 0xA8, 0x76, 0xDB, 0xD9, 0xED, 0xC7,
         0xC5, 0xA4, 0xDC, 0xAC, 0x85, 0x74, 0xD6, 0xD0, 0xA7, 0x9B, 0xAE, 0x9A, 0x96, 0x71, 0x66, 0xC3,
@@ -65,32 +65,53 @@ internal struct Crypto {
         0x61, 0xE0, 0xC6, 0xC1, 0x59, 0xAB, 0xBB, 0x58, 0xDE, 0x5F, 0xDF, 0x60, 0x79, 0x7E, 0xB2, 0x8A
     ]
     
+    /// Decodes `count` bytes of `buffer` from `offset`, in place ([MS-PST] 5.1, 5.2). The loops walk the bytes
+    /// through pointers: they run for every byte of every block read, and indexing the arrays would check
+    /// bounds on each byte, which in a debug build is most of the time spent reading a file.
     public static func decrypt(buffer: inout [UInt8], method: CryptMethod, key: UInt32, offset: Int, count: Int) throws {
+        guard offset >= 0, count >= 0, offset <= buffer.count - count else {
+            throw PstReadError.offsetOutOfRange(offset: UInt64(clamping: offset))
+        }
+
         switch method {
         case .none:
             return
         case .permute:
-            for i in offset..<offset + count {
-                buffer[i] = mpbbI[Int(buffer[i])]
+            guard count > 0 else { return }
+            buffer.withUnsafeMutableBufferPointer { bytes in
+                mpbbI.withUnsafeBufferPointer { i in
+                    var p = bytes.baseAddress! + offset
+                    let end = p + count
+                    while p < end {
+                        p.pointee = i[Int(p.pointee)]
+                        p += 1
+                    }
+                }
             }
         case .cyclic:
+            guard count > 0 else { return }
             // [MS-PST] 5.2: w = (WORD)(dwKey ^ (dwKey >> 16)), a truncating cast.
             var salt = UInt16(truncatingIfNeeded: key ^ (key >> 16))
-            for i in offset..<offset + count {
-                let lowerSalt = UInt8(salt & 0x00FF)
-                let upperSalt = UInt8((salt & 0xFF00) >> 8)
-
-                var b = buffer[i]
-                b = UInt8(truncatingIfNeeded: Int32(b) + Int32(lowerSalt))
-                b = mpbbR[Int(b)]
-                b = UInt8(truncatingIfNeeded: Int32(b) + Int32(upperSalt))
-                b = mpbbS[Int(b)]
-                b = UInt8(truncatingIfNeeded: Int32(b) - Int32(upperSalt))
-                b = mpbbI[Int(b)]
-                b = UInt8(truncatingIfNeeded: Int32(b) - Int32(lowerSalt))
-                buffer[i] = b
-                
-                salt &+= 1
+            buffer.withUnsafeMutableBufferPointer { bytes in
+                mpbbR.withUnsafeBufferPointer { r in
+                    mpbbS.withUnsafeBufferPointer { s in
+                        mpbbI.withUnsafeBufferPointer { i in
+                            var p = bytes.baseAddress! + offset
+                            let end = p + count
+                            while p < end {
+                                let lowerSalt = UInt8(truncatingIfNeeded: salt)
+                                let upperSalt = UInt8(truncatingIfNeeded: salt >> 8)
+                                var b = p.pointee &+ lowerSalt
+                                b = r[Int(b)] &+ upperSalt
+                                b = s[Int(b)] &- upperSalt
+                                b = i[Int(b)] &- lowerSalt
+                                p.pointee = b
+                                salt &+= 1
+                                p += 1
+                            }
+                        }
+                    }
+                }
             }
         case .windowsInformationProtection:
             throw PstReadError.unsupportedWindowsInformationProtection

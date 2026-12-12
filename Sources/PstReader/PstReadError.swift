@@ -49,10 +49,26 @@ public enum PstReadError: Error {
     case invalidLcbTotal(lcbTotal: UInt32, actual: Int)
     case invalidHid(hidBlockIndex: UInt16, hidIndex: UInt16)
     case invalidMultiValuedProperty
-    case invalidCEBBit(iBit: UInt8)
+    case invalidCEBBit(iBit: UInt16)
     case invalidRgib(b4: UInt16, b2: UInt16, b1: UInt16, bm: UInt16)
+    /// An 0xAC table's column definitions subnode is shorter than its column count needs.
+    case invalidColumnDefinitions(nid: UInt32, count: Int)
+    /// [MS-PST] 2.3.4.1: a table has no columns, though every table has at least PidTagLtpRowId and
+    /// PidTagLtpRowVer.
+    case invalidColumnCount(cCols: Int)
+    /// [MS-PST] 2.3.4.4: a table's row matrix isn't the size its rows need.
+    case invalidRowMatrixSize(expected: Int, actual: Int)
 
     /// [MS-PST] 2.4.3.3: the file is password-protected and no password was given.
+    /// [MS-PST] 2.2.2.6: the header's CRC doesn't match its contents.
+    case invalidHeaderCRC(expected: UInt32, actual: UInt32)
+    /// [MS-PST] 2.2.2.6: the file is shorter than the size its header gives.
+    case fileTruncated(expectedSize: UInt64, actualSize: UInt64)
+    /// [MS-PST] 2.2.2.7.1: a page's CRC doesn't match the page.
+    case invalidPage(bid: UInt64, offset: UInt64)
+    /// [MS-PST] 2.2.2.8.1: a block's trailer doesn't belong to the block that was looked for, or its CRC
+    /// doesn't match the block.
+    case invalidBlock(bid: UInt64, offset: UInt64)
     case passwordRequired
     /// [MS-PST] 2.4.3.3: the given password isn't the file's password.
     case incorrectPassword

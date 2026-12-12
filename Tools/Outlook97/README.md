@@ -34,6 +34,7 @@ The first command makes every sample, in about two minutes; the second makes onl
 | `named_properties` | Named properties by number and by name, in two property sets |
 | `deleted` | Deleted messages and a deleted folder |
 | `password` | Protected with the password `café` |
+| `zero_row_size` | Not written by MSPST32: `attachments` with one byte changed, so that a table's row size is 0, which crashes MSPST32 ([OutlookBugs.md](../../OutlookBugs.md)) |
 
 ## What MSPST32 showed
 

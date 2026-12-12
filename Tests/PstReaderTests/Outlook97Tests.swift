@@ -109,22 +109,22 @@ final class Outlook97Tests: XCTestCase {
 
         func value<T>(_ id: UInt16) -> T? { message.getProperty(id: id) }
         // PtypInteger16 is signed in MS-OXCDATA; PstReader returns its bits unsigned.
-        XCTAssertEqual(UInt16(bitPattern: -2), value(0x7C00) as UInt16?)
-        XCTAssertEqual(0x12345678, value(0x7C01) as UInt32?)
+        XCTAssertEqual(-2, value(0x7C00) as Int16?)
+        XCTAssertEqual(0x12345678, value(0x7C01) as Int32?)
         XCTAssertEqual(1.5, value(0x7C02) as Float?)
         XCTAssertEqual(2.25, value(0x7C03) as Double?)
         XCTAssertEqual(12345.6789, value(0x7C04) as Double?)
         XCTAssertEqual(Outlook97Tests.noon1997, value(0x7C05) as Date?)
         XCTAssertEqual(true, value(0x7C06) as Bool?)
-        XCTAssertEqual(0x0123456789ABCDEF, value(0x7C07) as UInt64?)
+        XCTAssertEqual(0x0123456789ABCDEF, value(0x7C07) as Int64?)
         XCTAssertEqual("ANSI text: café", value(0x7C08) as String?)
         XCTAssertEqual(Outlook97Tests.noon1997, value(0x7C09) as Date?)
         XCTAssertEqual(GUID(0x03020100, 0x0504, 0x0706, [0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F]), value(0x7C0A) as GUID?)
         XCTAssertEqual(Data([1, 2, 3]), value(0x7C0B) as Data?)
-        XCTAssertEqual([1, UInt16(bitPattern: -1)], value(0x7C0C) as [UInt16]?)
-        XCTAssertEqual([1, 2, 3], value(0x7C0D) as [UInt32]?)
+        XCTAssertEqual([1, -1], value(0x7C0C) as [Int16]?)
+        XCTAssertEqual([1, 2, 3], value(0x7C0D) as [Int32]?)
         XCTAssertEqual([0.5, 1.5], value(0x7C0E) as [Double]?)
-        XCTAssertEqual([1, 2], value(0x7C0F) as [UInt64]?)
+        XCTAssertEqual([1, 2], value(0x7C0F) as [Int64]?)
         XCTAssertEqual(["one", "twé"], value(0x7C10) as [String]?)
         XCTAssertEqual([Outlook97Tests.noon1997, Outlook97Tests.noon1997 + 86_400], value(0x7C11) as [Date]?)
         XCTAssertEqual([GUID(0x03020100, 0x0504, 0x0706, [0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F]),
@@ -182,7 +182,7 @@ final class Outlook97Tests: XCTestCase {
             let message = try row.getMessageDetails()
             let i = try XCTUnwrap(Int(try XCTUnwrap(message.subject).dropFirst("Message ".count)))
             XCTAssertEqual("Body \(i)", message.body)
-            XCTAssertEqual(UInt32(i % 3), message.getProperty(id: 0x0017) as UInt32?)
+            XCTAssertEqual(Int32(i % 3), message.getProperty(id: 0x0017) as Int32?)
             XCTAssertEqual(Outlook97Tests.noon1997 + Double(i) * 3600, message.messageDeliveryTime)
         }
     }
@@ -244,7 +244,7 @@ final class Outlook97Tests: XCTestCase {
         let one = try XCTUnwrap(bySubject["Named one"])
         XCTAssertEqual(true, one.getProperty(name: NamedProperty(set: .common, lid: 0x8503)) as Bool?)
         XCTAssertEqual("Follow up", one.getProperty(name: NamedProperty(set: .common, lid: 0x8530)) as String?)
-        XCTAssertEqual(42, one.getProperty(name: NamedProperty(set: .publicStrings, name: "Custom Field")) as UInt32?)
+        XCTAssertEqual(42, one.getProperty(name: NamedProperty(set: .publicStrings, name: "Custom Field")) as Int32?)
         XCTAssertNil(one.getProperty(name: NamedProperty(set: .publicStrings, name: "Another")) as String?)
 
         let two = try XCTUnwrap(bySubject["Named two"])
@@ -277,7 +277,7 @@ final class Outlook97Tests: XCTestCase {
         XCTAssertThrowsError(try PstFile(data: data, password: "cafe"))
 
         let pst = try PstFile(data: data, password: "café")
-        XCTAssertEqual(CRC32.compute([0x63, 0x61, 0x66, 0xE9]), pst.messageStore?.pstPassword)
+        XCTAssertEqual(Int32(bitPattern: CRC32.compute([0x63, 0x61, 0x66, 0xE9])), pst.messageStore?.pstPassword)
         XCTAssertEqual("Unlocked", try messages(try folder(pst, "Inbox")).first?.body)
     }
 }

@@ -42,6 +42,8 @@ internal extension LTP {
         public let heapOnNode: HN
         public let bTreeOnHeap: BTreeOnHeap<TCROWID>
         public let subNodeTree: BTree<Node>?
+        /// The heaps that columns of an 0xAC table keep their variable-size values in, by subnode NID.
+        private let valueHeaps: [UInt32: HN]
         
         init(ndb: NDB, subNodeTree: BTree<Node>?, dataBid: BID) throws {
             self.subNodeTree = subNodeTree
@@ -52,12 +54,33 @@ internal extension LTP {
                 throw PstReadError.corruptedHeapNode(dataBid: dataBid.rawValue)
             }
             
-            guard firstBlock.bClientSig! == .tc else {
+            var dataStream = try heapOnNode.getDataStream(hid: firstBlock.hidUserRoot!)
+            switch firstBlock.bClientSig! {
+            case .tc:
+                self.tcInfo = try TCINFO(dataStream: &dataStream, type: ndb.type)
+                self.valueHeaps = [:]
+            case .ac:
+                func subNode(_ nid: NID) throws -> Node {
+                    guard let node = subNodeTree?.lookup(key: UInt64(nid.rawValue)) else {
+                        throw PstReadError.noSuchNode(nid: nid.rawValue)
+                    }
+
+                    return node
+                }
+
+                let tcInfo = try TCINFO(acDataStream: &dataStream, type: ndb.type) { nid in
+                    return Array(try ndb.readBlocks(dataBid: try subNode(nid).dataBid).joined())
+                }
+                var valueHeaps: [UInt32: HN] = [:]
+                for nid in Set(tcInfo.rgTCOLDESC.compactMap { $0.valuesNid?.rawValue }) {
+                    valueHeaps[nid] = try HN(ndb: ndb, dataBid: try subNode(NID(rawValue: nid)).dataBid)
+                }
+
+                self.tcInfo = tcInfo
+                self.valueHeaps = valueHeaps
+            default:
                 throw PstReadError.invalidContext(expected: ClientSignature.tc.rawValue, actual: firstBlock.bClientSig!.rawValue)
             }
-            
-            var dataStream = try heapOnNode.getDataStream(hid: firstBlock.hidUserRoot!)
-            self.tcInfo = try TCINFO(dataStream: &dataStream, type: ndb.type)
             
             /// [MS-PST] 2.3.4.3 The RowIndex
             /// The hidRowIndex member in TCINFO points to an embedded BTH that contains an array of
@@ -69,6 +92,17 @@ internal extension LTP {
             /// the primary key because of its uniqueness within a PST.
             /// The following is the layout of the BTH data record used in the RowIndex.
             self.bTreeOnHeap = try BTreeOnHeap<TCROWID>(heapOnNode: heapOnNode, hid: tcInfo.hidRowIndex, type: ndb.type)
+
+            // MSPST32 refuses to open a table with no columns, or whose row matrix can't be found, even when the
+            // table has no rows.
+            guard tcInfo.cCols > 0 else {
+                throw PstReadError.invalidColumnCount(cCols: Int(tcInfo.cCols))
+            }
+            if tcInfo.hnidRows.hidType == .hid {
+                _ = try heapOnNode.getSize(hid: try tcInfo.hnidRows.hid)
+            } else if tcInfo.hnidRows.nid.rawValue != 0 && subNodeTree?.lookup(key: UInt64(tcInfo.hnidRows.nid.rawValue)) == nil {
+                throw PstReadError.noSuchNode(nid: tcInfo.hnidRows.nid.rawValue)
+            }
         }
 
         /// Reads the table's rows.
@@ -87,7 +121,7 @@ internal extension LTP {
                 return try readTableData(dataBlocks: [dataBlock])
             } else if tcInfo.hnidRows.nid.rawValue != 0 {
                 guard let subNode = subNodeTree?.lookup(key: UInt64(tcInfo.hnidRows.nid.rawValue)) else {
-                    return []
+                    throw PstReadError.noSuchNode(nid: tcInfo.hnidRows.nid.rawValue)
                 }
                 
                 // The row matrix is the subnode's data at bidData; any bidSub it has holds nothing
@@ -103,7 +137,8 @@ internal extension LTP {
         func readValue(column: TCOLDESC, blockDataStream: inout DataStream, rowOffset: Int, codePage: UInt32?) throws -> Any? {
             try blockDataStream.seek(to: rowOffset + Int(column.ibData))
             func readData<T>(hnid: HNID, readFunc: (inout DataStream, Int) throws -> T) throws -> T? {
-                return try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: hnid, readFunc: readFunc)
+                let heap = column.valuesNid.flatMap { valueHeaps[$0.rawValue] } ?? heapOnNode
+                return try heap.getBytes(subNodeTree: subNodeTree, hnid: hnid, readFunc: readFunc)
             }
             
             /// [MS-PST] 2.3.4.4.2 Variable-sized Data
@@ -167,13 +202,14 @@ internal extension LTP {
                     throw PstReadError.invalidPropertySize(expected: 2, actual: column.cbData)
                 }
 
-                return try blockDataStream.read(endianess: .littleEndian) as UInt16
+                // [MS-OXCDATA] 2.11.1: PtypInteger16, PtypInteger32 and PtypInteger64 are signed.
+                return try blockDataStream.read(endianess: .littleEndian) as Int16
             case .integer32:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
 
-                return try blockDataStream.read(endianess: .littleEndian) as UInt32
+                return try blockDataStream.read(endianess: .littleEndian) as Int32
             case .floating32:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -235,7 +271,7 @@ internal extension LTP {
                     throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
                 }
 
-                return try blockDataStream.read(endianess: .littleEndian) as UInt64
+                return try blockDataStream.read(endianess: .littleEndian) as Int64
             case .string8:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -330,14 +366,14 @@ internal extension LTP {
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-                return try readMultiValuedPropertiesWithFixedSizeBaseType(hnid: hnid) { try $0.read(endianess: .littleEndian) as UInt16 }
+                return try readMultiValuedPropertiesWithFixedSizeBaseType(hnid: hnid) { try $0.read(endianess: .littleEndian) as Int16 }
             case .multipleInteger32:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-                return try readMultiValuedPropertiesWithFixedSizeBaseType(hnid: hnid) { try $0.read(endianess: .littleEndian) as UInt32 }
+                return try readMultiValuedPropertiesWithFixedSizeBaseType(hnid: hnid) { try $0.read(endianess: .littleEndian) as Int32 }
             case .multipleFloating32:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -372,7 +408,7 @@ internal extension LTP {
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-                return try readMultiValuedPropertiesWithFixedSizeBaseType(hnid: hnid) { try $0.read(endianess: .littleEndian) as UInt64 }
+                return try readMultiValuedPropertiesWithFixedSizeBaseType(hnid: hnid) { try $0.read(endianess: .littleEndian) as Int64 }
             case .multipleString8:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -422,6 +458,22 @@ internal extension LTP {
                 throw PstReadError.invalidRgib(b4: tcInfo.rgib.b4, b2: tcInfo.rgib.b2, b1: tcInfo.rgib.b1, bm: tcInfo.rgib.bm)
             }
             
+            // [MS-PST] 2.3.4.4: rows don't span blocks, so each block but the last holds rowsPerBlock rows (and is
+            // padded to the block's size), and the last holds the rest. MSPST32 refuses a table whose row matrix
+            // doesn't have the blocks its row count needs.
+            let rowSize = Int(tcInfo.rgib.bm)
+            let rowCount = bTreeOnHeap.bthList.count
+            let blockCapacity = Int(ndb.type.blockSize) - Int(ndb.type.blockTrailerSize)
+            let expectedBlocks = max(1, (rowCount + Int(rowsPerBlock) - 1) / Int(rowsPerBlock))
+            let lastRows = rowCount - (expectedBlocks - 1) * Int(rowsPerBlock)
+            let blocksFit = dataBlocks.count == expectedBlocks && dataBlocks.enumerated().allSatisfy { index, block in
+                let needed = index == expectedBlocks - 1 ? lastRows * rowSize : Int(rowsPerBlock) * rowSize
+                return block.count >= needed && block.count <= blockCapacity
+            }
+            guard blocksFit else {
+                throw PstReadError.invalidRowMatrixSize(expected: rowCount * rowSize, actual: dataBlocks.reduce(0) { $0 + $1.count })
+            }
+
             var rows: [TableRow] = []
             rows.reserveCapacity(bTreeOnHeap.bthList.count)
             for index in bTreeOnHeap.bthList {
@@ -453,7 +505,7 @@ internal extension LTP {
 
                 var codePage: UInt32? = nil
                 if let column = tcInfo.rgTCOLDESC.first(where: { $0.tag.id == LTP.messageCodepagePropertyId && $0.tag.type == .integer32 }), try exists(column) {
-                    codePage = try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: nil) as? UInt32
+                    codePage = (try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: nil) as? Int32).map(UInt32.init(bitPattern:))
                 }
 
                 var propertyFactories: [UInt16: () throws -> Any?] = [:]

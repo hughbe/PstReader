@@ -28,7 +28,7 @@ final class CalculatedPropertyTests: XCTestCase {
         let store = try XCTUnwrap(pst.messageStore)
         let uid = try XCTUnwrap(try store.properties.getProperty(id: 0x0FF9) as? Data)
         XCTAssertEqual(16, uid.count)
-        XCTAssertEqual(1, try store.properties.getProperty(id: 0x0FFE) as? UInt32)
+        XCTAssertEqual(1, try store.properties.getProperty(id: 0x0FFE) as? Int32)
         XCTAssertEqual(uid, try store.properties.getProperty(id: 0x0FF8) as? Data)
         XCTAssertEqual(uid, try store.properties.getProperty(id: 0x3414) as? Data)
 
@@ -39,7 +39,7 @@ final class CalculatedPropertyTests: XCTestCase {
             let entryId = try XCTUnwrap(try folder.properties.getProperty(id: 0x0FFF) as? Data)
             XCTAssertEqual(Data(count: 4) + uid + CalculatedProperties.littleEndian(folder.nid.rawValue), entryId)
             XCTAssertEqual(CalculatedProperties.littleEndian(folder.nid.rawValue), try folder.properties.getProperty(id: 0x0FF9) as? Data)
-            XCTAssertEqual(3, try folder.properties.getProperty(id: 0x0FFE) as? UInt32)
+            XCTAssertEqual(3, try folder.properties.getProperty(id: 0x0FFE) as? Int32)
             XCTAssertEqual(uid, try folder.properties.getProperty(id: 0x0FF8) as? Data)
             entryIds[entryId] = folder.nid
         }
@@ -47,10 +47,10 @@ final class CalculatedPropertyTests: XCTestCase {
         let ipmSubtree = try XCTUnwrap(try store.properties.getProperty(id: 0x35E0) as? Data)
         let ipmSubtreeNid = try XCTUnwrap(entryIds[ipmSubtree])
 
-        XCTAssertEqual(0, try root.properties.getProperty(id: 0x3601) as? UInt32)
+        XCTAssertEqual(0, try root.properties.getProperty(id: 0x3601) as? Int32)
         XCTAssertEqual(false, try root.properties.getProperty(id: 0x6705) as? Bool)
         for folder in folders where folder.nid.rawValue != root.nid.rawValue {
-            XCTAssertEqual(folder.isSearchFolder ? 2 : 1, try folder.properties.getProperty(id: 0x3601) as? UInt32)
+            XCTAssertEqual(folder.isSearchFolder ? 2 : 1, try folder.properties.getProperty(id: 0x3601) as? Int32)
         }
 
         for child in root.children {
@@ -81,12 +81,12 @@ final class CalculatedPropertyTests: XCTestCase {
                 let details = try message.getMessageDetails()
                 messages += 1
                 let properties = details.properties
-                XCTAssertEqual(5, try properties.getProperty(id: 0x0FFE) as? UInt32)
+                XCTAssertEqual(5, try properties.getProperty(id: 0x0FFE) as? Int32)
                 XCTAssertEqual(Data(count: 4) + uid + CalculatedProperties.littleEndian(details.nid.rawValue), try properties.getProperty(id: 0x0FFF) as? Data)
                 XCTAssertEqual(folderEntryId, try properties.getProperty(id: 0x0E09) as? Data)
                 XCTAssertNotNil(try properties.getProperty(id: 0x0E04) as? String)
                 XCTAssertNotNil(try properties.getProperty(id: 0x0E1F) as? Bool)
-                XCTAssertEqual(0, try properties.getProperty(id: 0x65C6) as? UInt32)
+                XCTAssertEqual(0, try properties.getProperty(id: 0x65C6) as? Int32)
 
                 // The conversation ID can be read, but isn't stored, so it isn't listed.
                 let all = try properties.getAllProperties()
@@ -100,8 +100,8 @@ final class CalculatedPropertyTests: XCTestCase {
                 for attachment in details.attachments {
                     let attachmentDetails = try attachment.getAttachmentDetails()
                     attachments += 1
-                    XCTAssertEqual(7, try attachmentDetails.properties.getProperty(id: 0x0FFE) as? UInt32)
-                    XCTAssertEqual(attachmentDetails.nid.rawValue, try attachmentDetails.properties.getProperty(id: 0x0E21) as? UInt32)
+                    XCTAssertEqual(7, try attachmentDetails.properties.getProperty(id: 0x0FFE) as? Int32)
+                    XCTAssertEqual(Int32(bitPattern: attachmentDetails.nid.rawValue), try attachmentDetails.properties.getProperty(id: 0x0E21) as? Int32)
                     XCTAssertNil(try attachmentDetails.properties.getProperty(id: 0x0E09))
                 }
             }
@@ -126,18 +126,18 @@ final class CalculatedPropertyTests: XCTestCase {
     /// SPGET_CONTENT_COUNT and SPGET_UNREAD_COUNT subtract the hidden counts. No test file has any
     /// hidden messages.
     func testHiddenCountsAreSubtracted() throws {
-        let folder = CalculatedProperties.folder(reader([0x3602: UInt32(10), 0x3603: UInt32(4), 0x6635: UInt32(3), 0x6636: UInt32(5)]), store: store(), nid: NID(rawValue: 0x8042))
-        XCTAssertEqual(7, try folder.getProperty(id: 0x3602) as? UInt32)
-        XCTAssertEqual(0, try folder.getProperty(id: 0x3603) as? UInt32)
+        let folder = CalculatedProperties.folder(reader([0x3602: Int32(10), 0x3603: Int32(4), 0x6635: Int32(3), 0x6636: Int32(5)]), store: store(), nid: NID(rawValue: 0x8042))
+        XCTAssertEqual(7, try folder.getProperty(id: 0x3602) as? Int32)
+        XCTAssertEqual(0, try folder.getProperty(id: 0x3603) as? Int32)
 
-        let unhidden = CalculatedProperties.folder(reader([0x3602: UInt32(10)]), store: store(), nid: NID(rawValue: 0x8042))
-        XCTAssertEqual(10, try unhidden.getProperty(id: 0x3602) as? UInt32)
+        let unhidden = CalculatedProperties.folder(reader([0x3602: Int32(10)]), store: store(), nid: NID(rawValue: 0x8042))
+        XCTAssertEqual(10, try unhidden.getProperty(id: 0x3602) as? Int32)
     }
 
     /// Values a file stores are kept: Exchange-written files store attachment numbers 0, 1, 2…
     func testStoredValuesAreKept() throws {
-        let attachment = CalculatedProperties.attachment(reader([0x0E21: UInt32(1), 0x0FFE: UInt32(7)]), store: store(), nid: NID(rawValue: 0x8045))
-        XCTAssertEqual(1, try attachment.getProperty(id: 0x0E21) as? UInt32)
+        let attachment = CalculatedProperties.attachment(reader([0x0E21: Int32(1), 0x0FFE: Int32(7)]), store: store(), nid: NID(rawValue: 0x8045))
+        XCTAssertEqual(1, try attachment.getProperty(id: 0x0E21) as? Int32)
 
         let message = CalculatedProperties.message(reader([0x0E04: "Bob"]), store: store(parents: [0x200024: 0x8062]), nid: NID(rawValue: 0x200024), isEmbedded: false, messageStatus: nil)
         XCTAssertEqual("Bob", try message.getProperty(id: 0x0E04) as? String)
@@ -148,27 +148,40 @@ final class CalculatedPropertyTests: XCTestCase {
         XCTAssertNil(try embedded.getProperty(id: 0x0E09))
     }
 
+    /// SPGET_MSGSTATUS comes from the contents table, and its List behavior is ALLOW: it's listed only
+    /// if the message's PC stores it too. Outlook 97's MSPST32 lists it the same way.
+    func testMessageStatusIsListedOnlyIfStored() throws {
+        let status: () throws -> Any? = { Int32(0x2000) }
+        let unstored = CalculatedProperties.message(reader([0x0037: "Hi"]), store: store(), nid: NID(rawValue: 0x200024), isEmbedded: false, messageStatus: status)
+        XCTAssertEqual(0x2000, try unstored.getProperty(id: 0x0E17) as? Int32)
+        XCTAssertFalse(try unstored.getAllProperties().keys.contains(0x0E17))
+
+        let stored = CalculatedProperties.message(reader([0x0E17: Int32(0)]), store: store(), nid: NID(rawValue: 0x200024), isEmbedded: false, messageStatus: status)
+        XCTAssertEqual(0x2000, try stored.getProperty(id: 0x0E17) as? Int32)
+        XCTAssertTrue(try stored.getAllProperties().keys.contains(0x0E17))
+    }
+
     /// SPGET_STORESTATE: STORE_HAS_SEARCHES if NID_SEARCH_ACTIVITY_LIST exists, otherwise zero.
     func testStoreState() throws {
         let searches = CalculatedProperties.messageStore(reader([:]), store: store())
-        XCTAssertEqual(0x0100_0000, try searches.getProperty(id: 0x340E) as? UInt32)
+        XCTAssertEqual(0x0100_0000, try searches.getProperty(id: 0x340E) as? Int32)
         let none = CalculatedProperties.Store(providerUid: nil, storeEntryId: nil, hasSearches: false, ipmSubtree: nil, isUnicode: false) { _ in nil }
-        XCTAssertEqual(0, try CalculatedProperties.messageStore(reader([:]), store: none).getProperty(id: 0x340E) as? UInt32)
-        XCTAssertEqual(1, try CalculatedProperties.messageStore(reader([:]), store: none).getProperty(id: 0x0FFE) as? UInt32)
+        XCTAssertEqual(0, try CalculatedProperties.messageStore(reader([:]), store: none).getProperty(id: 0x340E) as? Int32)
+        XCTAssertEqual(1, try CalculatedProperties.messageStore(reader([:]), store: none).getProperty(id: 0x0FFE) as? Int32)
     }
 
     func testRtfInSyncAndBestBody() throws {
         let synced = CalculatedProperties.message(reader([0x1009: Data([1]), 0x0E1F: true, 0x1000: "text"]), store: store(), nid: NID(rawValue: 0x24), isEmbedded: false, messageStatus: nil)
         XCTAssertEqual(true, try synced.getProperty(id: 0x0E1F) as? Bool)
-        XCTAssertEqual(0x1009_0102, try synced.getProperty(id: 0x661D) as? UInt32)
+        XCTAssertEqual(0x1009_0102, try synced.getProperty(id: 0x661D) as? Int32)
 
         // PidTagRtfInSync without an RTF body isn't in sync.
         let noRtf = CalculatedProperties.message(reader([0x0E1F: true, 0x1000: "text"]), store: store(), nid: NID(rawValue: 0x24), isEmbedded: false, messageStatus: nil)
         XCTAssertEqual(false, try noRtf.getProperty(id: 0x0E1F) as? Bool)
-        XCTAssertEqual(0x1000_001F, try noRtf.getProperty(id: 0x661D) as? UInt32)
+        XCTAssertEqual(0x1000_001F, try noRtf.getProperty(id: 0x661D) as? Int32)
 
         let html = CalculatedProperties.message(reader([0x1009: Data([1]), 0x1013: Data([1]), 0x1000: "text"]), store: store(), nid: NID(rawValue: 0x24), isEmbedded: false, messageStatus: nil)
-        XCTAssertEqual(0x1013_0102, try html.getProperty(id: 0x661D) as? UInt32)
+        XCTAssertEqual(0x1013_0102, try html.getProperty(id: 0x661D) as? Int32)
     }
 
     // MARK: - [MS-PST] 5.4 Conversation ID

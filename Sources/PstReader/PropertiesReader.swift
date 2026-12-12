@@ -24,14 +24,28 @@ public class PropertiesReader {
     private var unlistedFactories: [UInt16: () throws -> Any?]
     private var cachedProperties: [UInt16: Any?] = [:]
     
+    /// Every property that can be read. As with MAPI's GetProps, a value that can't be read, for example
+    /// because the block holding it is damaged, is left out and the rest are still returned:
+    /// `getAllProperties(unreadable:)` says which were left out and why.
     public func getAllProperties() throws -> [UInt16: Any?] {
+        var unreadable: [UInt16: Error] = [:]
+        return getAllProperties(unreadable: &unreadable)
+    }
+
+    /// Every property that can be read. Each one that can't is left out and added to `unreadable`, with the
+    /// error reading it gave.
+    public func getAllProperties(unreadable: inout [UInt16: Error]) -> [UInt16: Any?] {
         var properties: [UInt16: Any] = [:]
         properties.reserveCapacity(propertyFactories.count)
-        
-        for entry in propertyFactories.sorted(by: { $0.key < $1.key }) {
-            properties[entry.key] = try entry.value()
+
+        for (id, factory) in propertyFactories {
+            do {
+                properties[id] = try factory()
+            } catch {
+                unreadable[id] = error
+            }
         }
-        
+
         return properties
     }
 

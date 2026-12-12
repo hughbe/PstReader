@@ -22,6 +22,39 @@ internal extension LTP {
         public let subNodeTree: BTree<Node>?
         /// [MS-PST] 2.3.3.5: for each PtypObject property, the subnode NID its value refers to.
         public let objectNids: [UInt16: () throws -> NID?]
+        /// Why the node's subnode BTree couldn't be read, if it couldn't. Values stored in subnodes are then
+        /// missing, and so are the recipient and attachment tables of a message.
+        public private(set) var subNodeTreeError: Error? = nil
+
+        /// Reads the PC of a node, or of a subnode of `parentSubNodeTree`. As Outlook's MSPST32 does, a damaged
+        /// subnode BTree only loses what its subnodes hold: the properties in the node's own data are still read.
+        static func read(ndb: NDB, nid: NID, parentSubNodeTree: BTree<Node>? = nil) throws -> PropertyContext {
+            let node: Node
+            if let parentSubNodeTree = parentSubNodeTree {
+                guard let subnode = parentSubNodeTree.lookup(key: UInt64(nid.rawValue)) else {
+                    throw PstReadError.noSuchNode(nid: nid.rawValue)
+                }
+                node = subnode
+            } else {
+                guard let topLevelNode = try ndb.lookupNode(nid: nid) else {
+                    throw PstReadError.noSuchNode(nid: nid.rawValue)
+                }
+                node = topLevelNode
+            }
+
+            let subNodeTree: BTree<Node>?
+            var subNodeTreeError: Error? = nil
+            do {
+                subNodeTree = try ndb.readSubNodeBTree(bid: node.subDataBid)
+            } catch {
+                subNodeTree = nil
+                subNodeTreeError = error
+            }
+
+            var context = try PropertyContext(ndb: ndb, subNodeTree: subNodeTree, dataBid: node.dataBid)
+            context.subNodeTreeError = subNodeTreeError
+            return context
+        }
         
         init(ndb: NDB, subNodeTree: BTree<Node>?, dataBid: BID) throws {
             try self.init(ndb: ndb, subNodeTree: subNodeTree, heapOnNode: try HN(ndb: ndb, dataBid: dataBid), dataBid: dataBid)
@@ -105,9 +138,10 @@ internal extension LTP {
                 case .integer16:
                     // [MS-PST] 2.3.3.3: values of 4 bytes or fewer are stored in dwValueHnid; the
                     // unused high bytes are not always zero.
-                    return UInt16(truncatingIfNeeded: property.dwValueHnid.rawValue)
+                    // [MS-OXCDATA] 2.11.1: PtypInteger16, PtypInteger32 and PtypInteger64 are signed.
+                    return Int16(truncatingIfNeeded: property.dwValueHnid.rawValue)
                 case .integer32:
-                    return property.dwValueHnid.rawValue
+                    return Int32(bitPattern: property.dwValueHnid.rawValue)
                 case .floating32:
                     return Float(bitPattern: property.dwValueHnid.rawValue)
                 case .floating64:
@@ -156,7 +190,7 @@ internal extension LTP {
                         return Data(try ndb.readSubNodeBlock(subNodeTree: subNodeTree, nid: nid))
                     }
                 case .integer64:
-                    return try readData { (dataStream, count) in try dataStream.read(endianess: .littleEndian) as UInt64 }
+                    return try readData { (dataStream, count) in try dataStream.read(endianess: .littleEndian) as Int64 }
                 case .string8:
                     if property.dwValueHnid.rawValue == 0 {
                         return ""
@@ -192,9 +226,9 @@ internal extension LTP {
 
                     return try readData { Data(try $0.readBytes(count: $1)) }
                 case .multipleInteger16:
-                    return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.read(endianess: .littleEndian) as UInt16 }
+                    return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.read(endianess: .littleEndian) as Int16 }
                 case .multipleInteger32:
-                    return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.read(endianess: .littleEndian) as UInt32 }
+                    return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.read(endianess: .littleEndian) as Int32 }
                 case .multipleFloating32:
                     return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.readFloat(endianess: .littleEndian) }
                 case .multipleFloating64:
@@ -204,7 +238,7 @@ internal extension LTP {
                 case .multipleFloatingTime:
                     return try readMultiValuedPropertiesWithFixedSizeBaseType(size: MemoryLayout<Double>.size) { Date(floatingTime: try $0.readDouble(endianess: .littleEndian)) }
                 case .multipleInteger64:
-                    return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.read(endianess: .littleEndian) as UInt64 }
+                    return try readMultiValuedPropertiesWithFixedSizeBaseType { try $0.read(endianess: .littleEndian) as Int64 }
                 case .multipleString8:
                     return try readMultiValuedPropertiesWithVariableSizeBaseType { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
                 case .multipleString:
@@ -223,7 +257,10 @@ internal extension LTP {
             var propertyFactories: [UInt16: () throws -> Any?] = [:]
             propertyFactories.reserveCapacity(btreeOnHeap.bthList.count)
             var objectNids: [UInt16: () throws -> NID?] = [:]
-            for property in btreeOnHeap.bthList {
+            // [MS-PST] 2.3.2: a BTH's records are sorted by key, and MSPST32 finds them by binary search, so a record
+            // out of order in a damaged one is left out when such a search wouldn't find it.
+            let reachable = binarySearchReachable(btreeOnHeap.bthList.map(\.wPropId))
+            for (property, isReachable) in zip(btreeOnHeap.bthList, reachable) where isReachable {
                 propertyFactories[property.wPropId] = { try readValue(property: property) }
                 if property.wPropType == .objectOrEmbeddedTable {
                     // The value is a HNID to {Nid, ulSize}.

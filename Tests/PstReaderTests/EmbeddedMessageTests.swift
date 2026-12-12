@@ -79,10 +79,11 @@ final class EmbeddedMessageTests: XCTestCase {
             }
         }
 
-        // Including outlook97_attachments: an embedded message inside another.
-        XCTAssertEqual(127, opened)
-        XCTAssertEqual(2, nested)
-        XCTAssertEqual(12, files.count)
+        // Including outlook97_attachments and its damaged copy outlook97_zero_row_size: an embedded message inside
+        // another.
+        XCTAssertEqual(129, opened)
+        XCTAssertEqual(3, nested)
+        XCTAssertEqual(13, files.count)
     }
 
     func testEmbeddedMessage() throws {

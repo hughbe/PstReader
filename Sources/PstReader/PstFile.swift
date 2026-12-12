@@ -25,21 +25,44 @@ public class PstFile {
         case ignoreProtection
     }
 
+    /// How a file is read.
+    public struct ReadingOptions: OptionSet {
+        public let rawValue: Int
+
+        public init(rawValue: Int) {
+            self.rawValue = rawValue
+        }
+
+        /// Read the file without checking that it is intact.
+        ///
+        /// By default PstReader checks a file as Outlook does, and loses only what a damaged part holds; see
+        /// "Damaged files" in the README. The header's CRCs must match and the file must be as long as its
+        /// header says ([MS-PST] 2.2.2.6). Each node and block BTree page's CRC must match
+        /// ([MS-PST] 2.2.2.7.1), and each block's trailer must give its BID, its size and a matching CRC
+        /// ([MS-PST] 2.2.2.8.1). A damaged block throws `PstReadError.invalidBlock` from whatever needs it,
+        /// or sets the `propertiesError`, `subfoldersError`, `recipientsError` or `attachmentsError` of the
+        /// object it belongs to.
+        ///
+        /// With this option damaged pages and blocks are read as they are, for example to recover what is
+        /// left of a damaged file. Values read from them may be wrong.
+        public static let skipIntegrityChecks = ReadingOptions(rawValue: 1 << 0)
+    }
+
     /// Initialize from a file URL using memory-mapped I/O.
     /// The file is not loaded entirely into memory — the OS pages data in/out on demand,
     /// allowing large PST files (multi-GB) to be opened without consuming equivalent RAM.
     ///
     /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is
     /// password-protected and `password` isn't its password.
-    public convenience init(contentsOf url: URL, password: String? = nil) throws {
-        try self.init(contentsOf: url, password: .password(password))
+    public convenience init(contentsOf url: URL, password: String? = nil, options: ReadingOptions = []) throws {
+        try self.init(contentsOf: url, password: .password(password), options: options)
     }
 
     /// Initialize from a file URL using memory-mapped I/O, choosing how to treat the file's password.
-    public convenience init(contentsOf url: URL, password: PasswordOption) throws {
+    public convenience init(contentsOf url: URL, password: PasswordOption, options: ReadingOptions = []) throws {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         var dataStream = DataStream(data)
-        try self.init(dataStream: &dataStream, password: password)
+        try self.init(dataStream: &dataStream, password: password, options: options)
     }
 
     /// Initialize from in-memory Data.
@@ -47,24 +70,32 @@ public class PstFile {
     ///
     /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is
     /// password-protected and `password` isn't its password.
-    public convenience init(data: Data, password: String? = nil) throws {
-        try self.init(data: data, password: .password(password))
+    public convenience init(data: Data, password: String? = nil, options: ReadingOptions = []) throws {
+        try self.init(data: data, password: .password(password), options: options)
     }
 
     /// Initialize from in-memory Data, choosing how to treat the file's password.
-    public convenience init(data: Data, password: PasswordOption) throws {
+    public convenience init(data: Data, password: PasswordOption, options: ReadingOptions = []) throws {
         var dataStream = DataStream(data)
-        try self.init(dataStream: &dataStream, password: password)
+        try self.init(dataStream: &dataStream, password: password, options: options)
     }
 
     /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is
     /// password-protected and `password` isn't its password.
-    public convenience init(dataStream: inout DataStream, password: String? = nil) throws {
-        try self.init(dataStream: &dataStream, password: .password(password))
+    public convenience init(dataStream: inout DataStream, password: String? = nil, options: ReadingOptions = []) throws {
+        try self.init(dataStream: &dataStream, password: .password(password), options: options)
     }
 
-    public init(dataStream: inout DataStream, password: PasswordOption) throws {
-        self.ndb = try NDB(dataStream: &dataStream)
+    public init(dataStream: inout DataStream, password: PasswordOption, options: ReadingOptions = []) throws {
+        self.ndb = try NDB(dataStream: &dataStream, checksIntegrity: !options.contains(.skipIntegrityChecks))
+
+        // Outlook's MSPST32 reads the message store, the root folder and the receive folder table (NID 0x62B,
+        // [MS-PST] 2.4.1) when it logs on, so it rejects a file in which any of them is damaged.
+        if !options.contains(.skipIntegrityChecks) {
+            for nid in [NID.SpecialInternal.messageStore, NID.SpecialInternal.rootFolder, NID(rawValue: 0x62B)] {
+                try ndb.checkBlocks(nid: nid)
+            }
+        }
 
         // [MS-PST] 2.4.3.3: "Implementations MUST enforce the PST Password check if a nonzero value for
         // PidTagPstPassword is set in the message store."
@@ -100,10 +131,11 @@ public class PstFile {
     /// 0xFFFFFFFF here although Outlook opens them without a password. A message store that can't be read
     /// also counts as having no password, so damaged files can still be examined.
     private var storedPasswordCRC: UInt32? {
-        guard !ndb.isOst, let crc = (try? storeProperties?.getProperty(id: PstPropertyId.tagPstPassword.rawValue)) as? UInt32, crc != 0 else {
+        guard !ndb.isOst, let value = (try? storeProperties?.getProperty(id: PstPropertyId.tagPstPassword.rawValue)) as? Int32, value != 0 else {
             return nil
         }
-        return crc
+        // PidTagPstPassword is a PtypInteger32; the CRC is its bits.
+        return UInt32(bitPattern: value)
     }
 
     /// [MS-PST] 2.4.3.3 and 5.3: the CRC-32 of the password text. Outlook hashes the password's ANSI bytes:
@@ -151,8 +183,24 @@ public class PstFile {
     }()
     
     public func getFolder(nid: NID) throws -> Folder {
-        let propertyContext = try LTP.PropertyContext(ndb: ndb, nid: nid)
-        var folder = Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: calculationStore, nid: nid), file: self)
+        guard try ndb.lookupNode(nid: nid) != nil else {
+            throw PstReadError.noSuchNode(nid: nid.rawValue)
+        }
+
+        // As Outlook's MSPST32 does, a folder whose PC is damaged is still read, without its stored properties.
+        let stored: PropertiesReader
+        var propertiesError: Error? = nil
+        do {
+            let propertyContext = try LTP.PropertyContext.read(ndb: ndb, nid: nid)
+            stored = propertyContext.properties
+            propertiesError = propertyContext.subNodeTreeError
+        } catch {
+            stored = PropertiesReader(propertyFactories: [:])
+            propertiesError = error
+        }
+
+        var folder = Folder(nid: nid, properties: CalculatedProperties.folder(stored, store: calculationStore, nid: nid), file: self)
+        folder.propertiesError = propertiesError
 
         // [MS-PST] 2.4.8.6.1: a search folder has no hierarchy table.
         if folder.isSearchFolder {
@@ -161,15 +209,35 @@ public class PstFile {
         
         /// [MS-PST] 2.4.4.4: the hierarchy table lists the folder's sub-Folder objects, which are
         /// normal folders and search folders.
-        let table = try LTP.TableContext(ndb: ndb, nid: NID(type: .hierachyTable, nid: nid))
+        let table: LTP.TableContext
+        do {
+            table = try LTP.TableContext(ndb: ndb, nid: NID(type: .hierachyTable, nid: nid))
+        } catch {
+            folder.subfoldersError = error
+            return folder
+        }
+
         for tableRow in table.bTreeOnHeap.bthList {
-            switch tableRow.dwRowID.type {
-            case .normalFolder:
-                folder.children.append(try getFolder(nid: tableRow.dwRowID))
-            case .searchFolder:
-                folder.searchFolders.append(try getFolder(nid: tableRow.dwRowID))
-            default:
+            let type = tableRow.dwRowID.type
+            guard type == .normalFolder || type == .searchFolder else {
                 continue
+            }
+
+            // A subfolder that can't be found at all (its node, or the node BTree page holding it, is damaged)
+            // is still listed, without properties or subfolders, so the rest of the tree is still read.
+            let child: Folder
+            do {
+                child = try getFolder(nid: tableRow.dwRowID)
+            } catch {
+                var unreadable = Folder(nid: tableRow.dwRowID, properties: CalculatedProperties.folder(PropertiesReader(propertyFactories: [:]), store: calculationStore, nid: tableRow.dwRowID), file: self)
+                unreadable.propertiesError = error
+                unreadable.subfoldersError = error
+                child = unreadable
+            }
+            if type == .normalFolder {
+                folder.children.append(child)
+            } else {
+                folder.searchFolders.append(child)
             }
         }
         
@@ -202,6 +270,12 @@ public class PstFile {
         public internal(set) var children: [Folder] = []
         /// The search folders below this one. Their messages live in other folders.
         public internal(set) var searchFolders: [Folder] = []
+        /// Why the folder's properties couldn't all be read, if they couldn't. The folder is still listed, and its
+        /// subfolders and messages are still read, as Outlook's MSPST32 does; its stored properties are missing.
+        public internal(set) var propertiesError: Error? = nil
+        /// Why the folder's hierarchy table couldn't be read, if it couldn't. The folder is still read,
+        /// but `children` and `searchFolders` are then empty.
+        public internal(set) var subfoldersError: Error? = nil
 
         /// Whether this is a search folder ([MS-PST] 2.4.8.6.1).
         public var isSearchFolder: Bool {
@@ -226,11 +300,13 @@ public class PstFile {
                 throw PstReadError.noSuchNode(nid: tableNid.rawValue)
             }
 
-            let table = try LTP.TableContext(ndb: file.ndb, nid: tableNid)
-            return try table.getRows()
-                .map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, store: file.calculationStore, nid: $0.nid, isEmbedded: false, messageStatus: nil)) }
+            return try readTable(nid: tableNid)
         }
-        
+
+        private func readTable(nid tableNid: NID) throws -> [Message] {
+            return try LTP.TableContext(ndb: file.ndb, nid: tableNid).getRows().map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, store: file.calculationStore, nid: $0.nid, isEmbedded: false, messageStatus: nil)) }
+        }
+
         /// The folder's associated (FAI) messages. Search folders have none.
         public func getAssociatedContents() throws -> [Message] {
             let tableNid = NID(type: .assocContentsTable, nid: nid)
@@ -238,11 +314,9 @@ public class PstFile {
                 return []
             }
 
-            let table = try LTP.TableContext(ndb: file.ndb, nid: tableNid)
-            return try table.getRows()
-                .map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, store: file.calculationStore, nid: $0.nid, isEmbedded: false, messageStatus: nil)) }
+            return try readTable(nid: tableNid)
         }
-        
+
         public func getFolderDetails() throws -> Folder {
             if hasDetails {
                 return self
@@ -312,6 +386,13 @@ public class PstFile {
         
         public private(set) var recipients: [Recipient] = []
         public private(set) var attachments: [Attachment] = []
+        /// Why some of the message's properties couldn't be read, if they couldn't: values stored in its
+        /// subnodes are then missing. As Outlook's MSPST32 does, the rest of the message is still read.
+        public private(set) var propertiesError: Error? = nil
+        /// Why the message's recipient table couldn't be read, if it couldn't. `recipients` is then empty.
+        public private(set) var recipientsError: Error? = nil
+        /// Why the message's attachment table couldn't be read, if it couldn't. `attachments` is then empty.
+        public private(set) var attachmentsError: Error? = nil
         
         internal init(folder: Folder, nid: NID, location: Location = .node, properties: PropertiesReader) {
             self.folder = folder
@@ -337,9 +418,9 @@ public class PstFile {
             let propertyContext: LTP.PropertyContext
             switch location {
             case .node:
-                propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid)
+                propertyContext = try LTP.PropertyContext.read(ndb: file.ndb, nid: nid)
             case .embedded(let parentSubNodeTree):
-                propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid, subNodeTree: parentSubNodeTree)
+                propertyContext = try LTP.PropertyContext.read(ndb: file.ndb, nid: nid, parentSubNodeTree: parentSubNodeTree)
             }
 
             // SPGET_MSGSTATUS: PidTagMessageStatus comes from the contents table row, not the PC.
@@ -348,6 +429,11 @@ public class PstFile {
             message.hasDetails = true
 
             guard let subNodeTree = propertyContext.subNodeTree else {
+                if let error = propertyContext.subNodeTreeError {
+                    message.propertiesError = error
+                    message.recipientsError = error
+                    message.attachmentsError = error
+                }
                 return message
             }
             
@@ -360,12 +446,17 @@ public class PstFile {
                 /// [MS-PST] 2.4.5.3.2 Message Object Recipient Tables
                 /// Recipient Tables in actual Message objects contain all the columns in the recipient table template,
                 /// plus a number of extra properties about its Recipients. Recipient properties are specified in [MSOXPROPS].
-                let recipientTableContext = try LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.recipientTable, subNodeTree: subNodeTree)
-                let rows = try recipientTableContext.getRows()
-                message.recipients.reserveCapacity(rows.count)
-                for row in rows {
-                    let recipient = Recipient(message: message, properties: row.properties)
-                    message.recipients.append(recipient)
+                do {
+                    let recipientTableContext = try LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.recipientTable, subNodeTree: subNodeTree)
+                    let rows = try recipientTableContext.getRows()
+                    message.recipients.reserveCapacity(rows.count)
+                    for row in rows {
+                        let recipient = Recipient(message: message, properties: row.properties)
+                        message.recipients.append(recipient)
+                    }
+                } catch {
+                    message.recipients = []
+                    message.recipientsError = error
                 }
             }
             
@@ -415,6 +506,9 @@ public class PstFile {
                         let attachment = Attachment(message: message, nid: row.nid, subNodeTree: subNodeTree, properties: CalculatedProperties.attachment(row.properties, store: file.calculationStore, nid: row.nid))
                         message.attachments.append(attachment)
                     }
+                } catch {
+                    message.attachments = []
+                    message.attachmentsError = error
                 }
             }
 
@@ -472,7 +566,10 @@ public class PstFile {
         /// The attachment's own subnode tree and PtypObject references, once its PC has been read.
         private var attachmentSubNodeTree: BTree<Node>? = nil
         private var objectNids: [UInt16: () throws -> NID?] = [:]
-        
+        /// Why some of the attachment's properties couldn't be read, once its details have been read: values
+        /// stored in its subnodes, such as its data or embedded message, are then missing.
+        public private(set) var propertiesError: Error? = nil
+
         internal init(message: Message, nid: NID, subNodeTree: BTree<Node>, properties: PropertiesReader) {
             self.message = message
             self.nid = nid
@@ -492,9 +589,10 @@ public class PstFile {
             /// Attachment object node (which is itself a subnode of the Message object node), and often, a data
             /// tree is used to store the binary content. The number of Attachment object subnodes in a Message
             /// object MUST equal the number of rows in the Attachment Table.
-            let propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid, subNodeTree: subNodeTree)
+            let propertyContext = try LTP.PropertyContext.read(ndb: file.ndb, nid: nid, parentSubNodeTree: subNodeTree)
             var attachment = Attachment(message: message, nid: nid, subNodeTree: subNodeTree, properties: CalculatedProperties.attachment(propertyContext.properties, store: file.calculationStore, nid: nid))
             attachment.hasDetails = true
+            attachment.propertiesError = propertyContext.subNodeTreeError
             attachment.attachmentSubNodeTree = propertyContext.subNodeTree
             attachment.objectNids = propertyContext.objectNids
             return attachment

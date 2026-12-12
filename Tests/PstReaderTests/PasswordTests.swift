@@ -82,7 +82,7 @@ final class PasswordTests: XCTestCase {
     func testOstsAreNotPasswordProtected() throws {
         for file in ["pstreadertests@outlook.com.ost", "example-2013.ost"] {
             let pst = try PstFile(data: try getData(name: file))
-            XCTAssertEqual(0xFFFFFFFF, pst.messageStore?.pstPassword, file)
+            XCTAssertEqual(-1, pst.messageStore?.pstPassword, file)
             XCTAssertFalse(pst.isPasswordProtected, file)
         }
     }
