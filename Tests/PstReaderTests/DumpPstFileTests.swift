@@ -200,7 +200,7 @@ final class DumpPstFileTests: XCTestCase {
                 "goran_fazer@hotmail.com",
             ] {
                 let data = try getData(name: name)
-                let pst = try PstFile(data: data)
+                let pst = try PstFile(data: data, password: .ignoreProtection)
                 DumpPstFileTests.dump(file: pst)
             }
         }

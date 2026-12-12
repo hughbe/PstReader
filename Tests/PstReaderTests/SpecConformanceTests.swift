@@ -42,7 +42,7 @@ final class SpecConformanceTests: XCTestCase {
 
     /// [MS-PST] 2.3.4.3.1: ANSI TCROWID records are 6 bytes. Every row must be returned.
     func testAnsiContentsTableReturnsEveryRow() throws {
-        let pst = try PstFile(data: try getData(name: "97_outlook_pass12345"))
+        let pst = try PstFile(data: try getData(name: "97_outlook_pass12345"), password: "pass12345")
         let root = try XCTUnwrap(pst.rootFolder)
 
         var checked = 0

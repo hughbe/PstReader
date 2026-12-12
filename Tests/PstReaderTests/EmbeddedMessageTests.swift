@@ -66,7 +66,7 @@ final class EmbeddedMessageTests: XCTestCase {
             let file = url.lastPathComponent
             // Files that aren't PSTs, or are encrypted with a scheme PstReader doesn't support, are
             // covered elsewhere.
-            guard let pst = try? PstFile(data: Data(contentsOf: url, options: .mappedIfSafe)),
+            guard let pst = try? PstFile(data: Data(contentsOf: url, options: .mappedIfSafe), password: .ignoreProtection),
                   let root = try? pst.getRootFolder() else {
                 continue
             }

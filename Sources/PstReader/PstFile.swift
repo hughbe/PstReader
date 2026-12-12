@@ -12,24 +12,110 @@ import MAPI
 public class PstFile {
     private var ndb: NDB
     
+    /// How to treat a file's password ([MS-PST] 2.4.3.3).
+    ///
+    /// A PST password protects nothing: the file's contents aren't encrypted with it, and only its CRC-32
+    /// is stored ([MS-PST] 4.2). MS-PST still requires readers to check it, so by default a
+    /// password-protected file only opens with its password.
+    public enum PasswordOption {
+        /// Open the file if it has no password, or if this is its password.
+        case password(String?)
+        /// Open the file without checking its password, for example to recover or examine it.
+        /// `isPasswordProtected` still says whether it has one.
+        case ignoreProtection
+    }
+
     /// Initialize from a file URL using memory-mapped I/O.
     /// The file is not loaded entirely into memory — the OS pages data in/out on demand,
     /// allowing large PST files (multi-GB) to be opened without consuming equivalent RAM.
-    public convenience init(contentsOf url: URL) throws {
+    ///
+    /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is
+    /// password-protected and `password` isn't its password.
+    public convenience init(contentsOf url: URL, password: String? = nil) throws {
+        try self.init(contentsOf: url, password: .password(password))
+    }
+
+    /// Initialize from a file URL using memory-mapped I/O, choosing how to treat the file's password.
+    public convenience init(contentsOf url: URL, password: PasswordOption) throws {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         var dataStream = DataStream(data)
-        try self.init(dataStream: &dataStream)
+        try self.init(dataStream: &dataStream, password: password)
     }
 
     /// Initialize from in-memory Data.
     /// Note: For large PST files, prefer `init(contentsOf:)` which uses memory-mapped I/O.
-    public convenience init(data: Data) throws {
-        var dataStream = DataStream(data)
-        try self.init(dataStream: &dataStream)
+    ///
+    /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is
+    /// password-protected and `password` isn't its password.
+    public convenience init(data: Data, password: String? = nil) throws {
+        try self.init(data: data, password: .password(password))
     }
-    
-    public init(dataStream: inout DataStream) throws {
+
+    /// Initialize from in-memory Data, choosing how to treat the file's password.
+    public convenience init(data: Data, password: PasswordOption) throws {
+        var dataStream = DataStream(data)
+        try self.init(dataStream: &dataStream, password: password)
+    }
+
+    /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is
+    /// password-protected and `password` isn't its password.
+    public convenience init(dataStream: inout DataStream, password: String? = nil) throws {
+        try self.init(dataStream: &dataStream, password: .password(password))
+    }
+
+    public init(dataStream: inout DataStream, password: PasswordOption) throws {
         self.ndb = try NDB(dataStream: &dataStream)
+
+        // [MS-PST] 2.4.3.3: "Implementations MUST enforce the PST Password check if a nonzero value for
+        // PidTagPstPassword is set in the message store."
+        if case let .password(password) = password, let stored = storedPasswordCRC {
+            guard let password = password else {
+                throw PstReadError.passwordRequired
+            }
+            guard PstFile.passwordCRCs(password).contains(stored) else {
+                throw PstReadError.incorrectPassword
+            }
+        }
+    }
+
+    /// Whether the file has a password ([MS-PST] 2.4.3.3). A file opened with `.ignoreProtection` can be
+    /// checked against a password later with `isPassword(_:)`.
+    public var isPasswordProtected: Bool {
+        return storedPasswordCRC != nil
+    }
+
+    /// Whether `password` is the file's password. Always true for a file without one.
+    ///
+    /// Only a CRC-32 of the password is stored, so other strings with the same CRC also match ([MS-PST] 4.2).
+    public func isPassword(_ password: String) -> Bool {
+        guard let stored = storedPasswordCRC else {
+            return true
+        }
+        return PstFile.passwordCRCs(password).contains(stored)
+    }
+
+    /// The CRC-32 of the file's password, or nil if it has none.
+    ///
+    /// OST files are left out: MS-PST's password applies to PSTs, and the OSTs in the test files store
+    /// 0xFFFFFFFF here although Outlook opens them without a password. A message store that can't be read
+    /// also counts as having no password, so damaged files can still be examined.
+    private var storedPasswordCRC: UInt32? {
+        guard !ndb.isOst, let crc = (try? storeProperties?.getProperty(id: PstPropertyId.tagPstPassword.rawValue)) as? UInt32, crc != 0 else {
+            return nil
+        }
+        return crc
+    }
+
+    /// [MS-PST] 2.4.3.3 and 5.3: the CRC-32 of the password text. Outlook hashes the password's ANSI bytes:
+    /// every password in the test files is ASCII and matches its single-byte CRC. For other characters,
+    /// both the Windows-1252 and the UTF-8 bytes are accepted, since the ANSI code page depends on the
+    /// computer that set the password.
+    internal static func passwordCRCs(_ password: String) -> [UInt32] {
+        var crcs = [CRC32.compute(password.utf8)]
+        if let ansi = password.data(using: .windowsCP1252) {
+            crcs.append(CRC32.compute(ansi))
+        }
+        return crcs
     }
 
     internal lazy var namedProperties: NPMAP? = {
