@@ -24,7 +24,10 @@ internal extension LTP {
         public let objectNids: [UInt16: () throws -> NID?]
         
         init(ndb: NDB, subNodeTree: BTree<Node>?, dataBid: BID) throws {
-            let heapOnNode = try HN(ndb: ndb, dataBid: dataBid)
+            try self.init(ndb: ndb, subNodeTree: subNodeTree, heapOnNode: try HN(ndb: ndb, dataBid: dataBid), dataBid: dataBid)
+        }
+
+        init(ndb: NDB, subNodeTree: BTree<Node>?, heapOnNode: HN, dataBid: BID) throws {
             guard let firstBlock = heapOnNode.blocks.first else {
                 throw PstReadError.corruptedHeapNode(dataBid: dataBid.rawValue)
             }
@@ -178,17 +181,9 @@ internal extension LTP {
                 case .restriction:
                     return try readData { (dataStream, count) in try Restriction(dataStream: &dataStream, standard: true) }
                 case .ruleAction:
-                    return try readData { (dataStream, count) in
-                        let count: UInt16 = try dataStream.read(endianess: .littleEndian)
-                        var actions: [RuleAction] = []
-                        actions.reserveCapacity(Int(count))
-                        for _ in 0..<count {
-                            let action = try RuleAction(dataStream: &dataStream, standard: true)
-                            actions.append(action)
-                        }
-                        
-                        return actions
-                    }
+                    // [MS-OXCDATA] 2.11.1: a PtypRuleAction value is one RuleAction structure ([MS-OXORULE] 2.2.5),
+                    // whose NoOfActions field counts the action blocks that follow.
+                    return try readData { (dataStream, count) in try RuleAction(dataStream: &dataStream, standard: true) }
                 case .binary:
                     // A zero-length value is stored as a zero HID; the property still exists.
                     if property.dwValueHnid.hidType == .hid, try property.dwValueHnid.hid.hidIndex == 0 {

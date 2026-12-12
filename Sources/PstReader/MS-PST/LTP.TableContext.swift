@@ -266,7 +266,7 @@ internal extension LTP {
                 return try FILETIME(dataStream: &blockDataStream).date
             case .guid:
                 if column.cbData != 4 {
-                    throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
@@ -277,7 +277,7 @@ internal extension LTP {
                 return try readData(hnid: hnid) { (dataStream, count) in try GUID(dataStream: &dataStream) }
             case .serverId:
                 if column.cbData != 4 {
-                    throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
@@ -291,7 +291,7 @@ internal extension LTP {
                 }
             case .restriction:
                 if column.cbData != 4 {
-                    throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
@@ -299,10 +299,10 @@ internal extension LTP {
                     return nil
                 }
 
-                return try readData(hnid: hnid) { (dataStream, count) in try Restriction(dataStream: &dataStream, standard: false) }
+                return try readData(hnid: hnid) { (dataStream, count) in try Restriction(dataStream: &dataStream, standard: true) }
             case .ruleAction:
                 if column.cbData != 4 {
-                    throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
@@ -310,17 +310,9 @@ internal extension LTP {
                     return nil
                 }
 
-                return try readData(hnid: hnid) { (dataStream, count) in
-                    let count: UInt16 = try dataStream.read(endianess: .littleEndian)
-                    var actions: [RuleAction] = []
-                    actions.reserveCapacity(Int(count))
-                    for _ in 0..<count {
-                    	let action = try RuleAction(dataStream: &dataStream, standard: true)
-                        actions.append(action)
-                    }
-                    
-                    return actions
-                }
+                // [MS-OXCDATA] 2.11.1: a PtypRuleAction value is one RuleAction structure ([MS-OXORULE] 2.2.5),
+                // whose NoOfActions field counts the action blocks that follow.
+                return try readData(hnid: hnid) { (dataStream, count) in try RuleAction(dataStream: &dataStream, standard: true) }
             case .binary:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
