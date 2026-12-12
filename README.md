@@ -42,7 +42,7 @@ OST files aren't checked: Outlook opens them without a password.
 
 ### Damaged files
 
-PstReader checks a file as Outlook does. Its behaviour on damaged files was compared with the Personal Folders provider that ships with Outlook 97 (`MSPST32.DLL` 5.0.1457.3), run on 428 copies of two PSTs that each had one deliberate fault.
+PstReader checks a file as Outlook does. Its behaviour on damaged files was compared with the Personal Folders provider that ships with Outlook 97 (`MSPST32.DLL` 5.0.1457.3), run on 428 copies of two PSTs that each had one deliberate fault in a page or block, and on 928 copies of ten PSTs that each had one fault inside a structure (a heap, property record, table definition, row matrix, data tree, subnode block or the named-property map), with the block's CRC recomputed so the fault gets past the integrity checks.
 
 **What is checked** ([MS-PST] sections 2.2.2.6–2.2.2.8):
 - The header's `dwCRCPartial` and, in Unicode files, `dwCRCFull`.
@@ -65,10 +65,20 @@ PstReader checks a file as Outlook does. Its behaviour on damaged files was comp
 | A message's or attachment's subnode BTree | The message or attachment is still read; values stored in subnodes are missing and `propertiesError` says why. A message's recipients and attachments are then unavailable too |
 | A message's recipient or attachment table | `recipientsError` or `attachmentsError`; the rest of the message is still read |
 
+**Damaged structures.** Where a structure is wrong but its block's CRC is right, PstReader reads it as MSPST32 does:
+- **Records and subnode entries out of order.** A property context's records and a subnode BTree's entries are sorted, and MSPST32 finds them by binary search. One out of order, or repeating an ID, is read only if such a search would find it; the rest are left out.
+- **A data tree whose `lcbTotal` is wrong.** The value is `lcbTotal` bytes long: cut short, or with zeros after the data. A data tree with no blocks is an error (`invalidCEnt`).
+- **A table with no columns, or whose row matrix can't be found**, is an error (`invalidColumnCount`, `invalidHid` or `noSuchNode`), even if it has no rows.
+- **A row matrix without the blocks its rows need** is an error (`invalidRowMatrixSize`). Each block but the last holds a full block of rows.
+- **A heap, property tree or table definition that doesn't hold together** loses what it holds, as in the table above.
+
 **Where PstReader differs from MSPST32:**
 - MSPST32 also rejects a page whose trailer has a different BID from the header or parent page entry that points to it. PstReader only checks pages' CRCs, because Aspose.Email writes files like this: when it rewrites a page, it leaves the old BID in whatever points to it. The pages are otherwise intact.
 - MSPST32 reads some folders when it logs on, so in some files it rejects a damaged hierarchy table that PstReader only reports in `subfoldersError`.
 - MSPST32 reads the recipient and attachment table templates (nodes `0x692` and `0x671`) whenever it opens a message's recipients or attachments, so damage to a template fails those tables for every message. PstReader doesn't use the templates, so it still reads the tables.
+- When one of an object's values can't be read, MSPST32's `GetProps` fails for the whole object, unless the value is too large for `GetProps` to return. PstReader returns every value it can still read, and `getAllProperties(unreadable:)` says which it couldn't. PstReader also still gives an object's calculated properties, such as its entry ID, when its stored ones can't be read.
+- MSPST32 leaves a message out of a folder's contents when a value in the message's row of the contents table can't be read. PstReader still lists the message; the value is an error when it's read.
+- MSPST32 itself crashes on a table whose row size (`rgib[TCI_bm]`) is 0, by dividing by it. PstReader throws `invalidRgib`. [OutlookBugs.md](OutlookBugs.md) has the details.
 
 To read a damaged file as it is, for example to recover what is left of it, open it with `.skipIntegrityChecks`. Damaged pages and blocks are then read without being checked, so values read from them may be wrong:
 

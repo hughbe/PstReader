@@ -257,7 +257,10 @@ internal extension LTP {
             var propertyFactories: [UInt16: () throws -> Any?] = [:]
             propertyFactories.reserveCapacity(btreeOnHeap.bthList.count)
             var objectNids: [UInt16: () throws -> NID?] = [:]
-            for property in btreeOnHeap.bthList {
+            // [MS-PST] 2.3.2: a BTH's records are sorted by key, and MSPST32 finds them by binary search, so a record
+            // out of order in a damaged one is left out when such a search wouldn't find it.
+            let reachable = binarySearchReachable(btreeOnHeap.bthList.map(\.wPropId))
+            for (property, isReachable) in zip(btreeOnHeap.bthList, reachable) where isReachable {
                 propertyFactories[property.wPropId] = { try readValue(property: property) }
                 if property.wPropType == .objectOrEmbeddedTable {
                     // The value is a HNID to {Nid, ulSize}.

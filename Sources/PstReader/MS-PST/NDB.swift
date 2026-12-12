@@ -270,14 +270,18 @@ internal class NDB {
         case 0x01 where !allowSIBLOCK:
             // [MS-PST] 2.2.2.8.3.3.2.1: an SIENTRY points to an SLBLOCK.
             throw PstReadError.invalidCLevel(cLevel: cLevel)
+        // [MS-PST] 2.2.2.8.3.3: entries are sorted by NID, and MSPST32 finds them by binary search, so an entry out
+        // of order in a damaged block is left out when such a search wouldn't find it.
         case 0x00:
             let slBlock = try SLBLOCK(dataStream: &blockDataStream, type: type)
-            for entry in slBlock.rgentries {
+            let reachable = binarySearchReachable(slBlock.rgentries.map(\.nid.rawValue))
+            for (entry, isReachable) in zip(slBlock.rgentries, reachable) where isReachable {
                 parent.children.append(Node(entry: entry))
             }
         case 0x01:
             let siBlock = try SIBLOCK(dataStream: &blockDataStream, type: type)
-            for entry in siBlock.rgentries {
+            let reachable = binarySearchReachable(siBlock.rgentries.map(\.nid.rawValue))
+            for (entry, isReachable) in zip(siBlock.rgentries, reachable) where isReachable {
                 let intermediate = TreeIntermediate(key: UInt64(entry.nid.rawValue))
                 parent.children.append(intermediate)
                 
@@ -326,22 +330,39 @@ internal class NDB {
             let lcbTotal: UInt32
             if cLevel == 0x01 {
                 let xBlock = try XBLOCK(dataStream: &blockDataStream, type: type)
+                // A data tree with no blocks holds nothing lcbTotal could describe: MSPST32 fails it.
+                guard xBlock.cEnt > 0 else {
+                    throw PstReadError.invalidCEnt(cEnt: xBlock.cEnt)
+                }
                 lcbTotal = xBlock.lcbTotal
                 for bid in xBlock.rgbid {
                     try readBlocks(dataBid: bid, blocks: &blocks, maxLevel: 0)
                 }
             } else {
                 let xxBlock = try XXBLOCK(dataStream: &blockDataStream, type: type)
+                guard xxBlock.cEnt > 0 else {
+                    throw PstReadError.invalidCEnt(cEnt: xxBlock.cEnt)
+                }
                 lcbTotal = xxBlock.lcbTotal
                 for bid in xxBlock.rgbid {
                     try readBlocks(dataBid: bid, blocks: &blocks, maxLevel: 1)
                 }
             }
 
-            // [MS-PST] 2.2.2.8.3.1, 2.2.2.8.3.2: lcbTotal is the size of all the data the tree refers to.
-            let readCount = blocks.reduce(0) { $0 + $1.count } - startCount
-            guard readCount == Int(lcbTotal) else {
-                throw PstReadError.invalidLcbTotal(lcbTotal: lcbTotal, actual: readCount)
+            // [MS-PST] 2.2.2.8.3.1, 2.2.2.8.3.2: lcbTotal is the size of all the data the tree refers to. When
+            // it isn't, MSPST32 trusts lcbTotal: it cuts the data short, or fills the rest with zeros.
+            var readCount = blocks.reduce(0) { $0 + $1.count } - startCount
+            while readCount > Int(lcbTotal) {
+                let excess = readCount - Int(lcbTotal)
+                if blocks[blocks.count - 1].count <= excess {
+                    readCount -= blocks.removeLast().count
+                } else {
+                    blocks[blocks.count - 1].removeLast(excess)
+                    readCount -= excess
+                }
+            }
+            if readCount < Int(lcbTotal) {
+                blocks.append([UInt8](repeating: 0, count: Int(lcbTotal) - readCount))
             }
         } else {
             var buffer = try blockDataStream.readBytes(count: Int(block.inflatedLength))

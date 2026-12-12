@@ -96,5 +96,12 @@
     "bytes": 196608,
     "sha256": "bb76a5bb7708dd4fe93cd29ae7eb83aff3d558ad1fc3bda836d1a04bda9e5c21",
     "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
+  "outlook97_zero_row_size.pst": {
+    "recipe": "zero_row_size",
+    "description": "outlook97_attachments.pst with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md.",
+    "bytes": 98304,
+    "sha256": "91a0dfbbf26ee738a8f23741822231d8d5d68d7acb018f48542dcc24d765cd27",
+    "writer": "generate.py, by changing outlook97_attachments.pst"
   }
 }

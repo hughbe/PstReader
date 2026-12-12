@@ -157,3 +157,29 @@ internal class Block: TreeNode {
         return s
     }
 }
+
+/// Which entries of a B-tree level a binary search finds, as MSPST32 finds them. In a sorted level that's all of
+/// them. In a damaged one, an entry out of order, or one repeating a key, may not be found, and so isn't read.
+/// The entries found are always in order, so a search of only those finds each of them.
+func binarySearchReachable<Key: Comparable>(_ keys: [Key]) -> [Bool] {
+    if zip(keys, keys.dropFirst()).allSatisfy({ $0 < $1 }) {
+        return [Bool](repeating: true, count: keys.count)
+    }
+
+    return keys.indices.map { index in
+        var low = 0
+        var high = keys.count - 1
+        while low <= high {
+            let middle = (low + high) / 2
+            if keys[middle] == keys[index] {
+                return middle == index
+            } else if keys[middle] < keys[index] {
+                low = middle + 1
+            } else {
+                high = middle - 1
+            }
+        }
+
+        return false
+    }
+}

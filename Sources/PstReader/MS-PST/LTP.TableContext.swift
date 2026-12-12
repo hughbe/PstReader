@@ -92,6 +92,17 @@ internal extension LTP {
             /// the primary key because of its uniqueness within a PST.
             /// The following is the layout of the BTH data record used in the RowIndex.
             self.bTreeOnHeap = try BTreeOnHeap<TCROWID>(heapOnNode: heapOnNode, hid: tcInfo.hidRowIndex, type: ndb.type)
+
+            // MSPST32 refuses to open a table with no columns, or whose row matrix can't be found, even when the
+            // table has no rows.
+            guard tcInfo.cCols > 0 else {
+                throw PstReadError.invalidColumnCount(cCols: Int(tcInfo.cCols))
+            }
+            if tcInfo.hnidRows.hidType == .hid {
+                _ = try heapOnNode.getSize(hid: try tcInfo.hnidRows.hid)
+            } else if tcInfo.hnidRows.nid.rawValue != 0 && subNodeTree?.lookup(key: UInt64(tcInfo.hnidRows.nid.rawValue)) == nil {
+                throw PstReadError.noSuchNode(nid: tcInfo.hnidRows.nid.rawValue)
+            }
         }
 
         /// Reads the table's rows.
@@ -110,7 +121,7 @@ internal extension LTP {
                 return try readTableData(dataBlocks: [dataBlock])
             } else if tcInfo.hnidRows.nid.rawValue != 0 {
                 guard let subNode = subNodeTree?.lookup(key: UInt64(tcInfo.hnidRows.nid.rawValue)) else {
-                    return []
+                    throw PstReadError.noSuchNode(nid: tcInfo.hnidRows.nid.rawValue)
                 }
                 
                 // The row matrix is the subnode's data at bidData; any bidSub it has holds nothing
@@ -447,6 +458,22 @@ internal extension LTP {
                 throw PstReadError.invalidRgib(b4: tcInfo.rgib.b4, b2: tcInfo.rgib.b2, b1: tcInfo.rgib.b1, bm: tcInfo.rgib.bm)
             }
             
+            // [MS-PST] 2.3.4.4: rows don't span blocks, so each block but the last holds rowsPerBlock rows (and is
+            // padded to the block's size), and the last holds the rest. MSPST32 refuses a table whose row matrix
+            // doesn't have the blocks its row count needs.
+            let rowSize = Int(tcInfo.rgib.bm)
+            let rowCount = bTreeOnHeap.bthList.count
+            let blockCapacity = Int(ndb.type.blockSize) - Int(ndb.type.blockTrailerSize)
+            let expectedBlocks = max(1, (rowCount + Int(rowsPerBlock) - 1) / Int(rowsPerBlock))
+            let lastRows = rowCount - (expectedBlocks - 1) * Int(rowsPerBlock)
+            let blocksFit = dataBlocks.count == expectedBlocks && dataBlocks.enumerated().allSatisfy { index, block in
+                let needed = index == expectedBlocks - 1 ? lastRows * rowSize : Int(rowsPerBlock) * rowSize
+                return block.count >= needed && block.count <= blockCapacity
+            }
+            guard blocksFit else {
+                throw PstReadError.invalidRowMatrixSize(expected: rowCount * rowSize, actual: dataBlocks.reduce(0) { $0 + $1.count })
+            }
+
             var rows: [TableRow] = []
             rows.reserveCapacity(bTreeOnHeap.bthList.count)
             for index in bTreeOnHeap.bthList {

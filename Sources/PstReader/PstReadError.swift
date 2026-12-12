@@ -53,6 +53,11 @@ public enum PstReadError: Error {
     case invalidRgib(b4: UInt16, b2: UInt16, b1: UInt16, bm: UInt16)
     /// An 0xAC table's column definitions subnode is shorter than its column count needs.
     case invalidColumnDefinitions(nid: UInt32, count: Int)
+    /// [MS-PST] 2.3.4.1: a table has no columns, though every table has at least PidTagLtpRowId and
+    /// PidTagLtpRowVer.
+    case invalidColumnCount(cCols: Int)
+    /// [MS-PST] 2.3.4.4: a table's row matrix isn't the size its rows need.
+    case invalidRowMatrixSize(expected: Int, actual: Int)
 
     /// [MS-PST] 2.4.3.3: the file is password-protected and no password was given.
     /// [MS-PST] 2.2.2.6: the header's CRC doesn't match its contents.
