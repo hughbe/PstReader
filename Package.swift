@@ -13,7 +13,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/hughbe/DataStream", from: "2.1.1"),
         .package(url: "https://github.com/hughbe/WindowsDataTypes", from: "1.1.0"),
-        .package(name: "MAPI", url: "https://github.com/hughbe/SwiftMAPI", from: "2.0.1"),
+        .package(name: "MAPI", url: "https://github.com/hughbe/SwiftMAPI", from: "2.0.2"),
         .package(url: "https://github.com/hughbe/CompressedRtf", from: "1.1.0"),
     ],
     targets: [
