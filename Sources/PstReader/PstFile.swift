@@ -47,16 +47,26 @@ public class PstFile {
     }
     
     public lazy var messageStore: MessageStore? = {
-        guard let propertyContext = try? LTP.PropertyContext(ndb: ndb, nid: NID.SpecialInternal.messageStore) else {
+        guard let storeProperties = storeProperties else {
             return nil
         }
 
-        return MessageStore(properties: propertyContext.properties, file: self)
+        return MessageStore(properties: CalculatedProperties.messageStore(storeProperties, store: calculationStore), file: self)
+    }()
+
+    /// The message store PC's stored properties.
+    private lazy var storeProperties: PropertiesReader? = {
+        return (try? LTP.PropertyContext(ndb: ndb, nid: NID.SpecialInternal.messageStore))?.properties
+    }()
+
+    /// [MS-PST] 2.5: what calculated properties take from the message store and node tree.
+    internal lazy var calculationStore: CalculatedProperties.Store = {
+        return CalculatedProperties.Store(properties: storeProperties ?? PropertiesReader(propertyFactories: [:]), ndb: ndb)
     }()
     
     public func getFolder(nid: NID) throws -> Folder {
         let propertyContext = try LTP.PropertyContext(ndb: ndb, nid: nid)
-        var folder = Folder(nid: nid, properties: propertyContext.properties, file: self)
+        var folder = Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: calculationStore, nid: nid), file: self)
 
         // [MS-PST] 2.4.8.6.1: a search folder has no hierarchy table.
         if folder.isSearchFolder {
@@ -132,7 +142,7 @@ public class PstFile {
 
             let table = try LTP.TableContext(ndb: file.ndb, nid: tableNid)
             return try table.getRows()
-                .map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, messageStatus: nil)) }
+                .map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, store: file.calculationStore, nid: $0.nid, isEmbedded: false, messageStatus: nil)) }
         }
         
         /// The folder's associated (FAI) messages. Search folders have none.
@@ -144,7 +154,7 @@ public class PstFile {
 
             let table = try LTP.TableContext(ndb: file.ndb, nid: tableNid)
             return try table.getRows()
-                .map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, messageStatus: nil)) }
+                .map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, store: file.calculationStore, nid: $0.nid, isEmbedded: false, messageStatus: nil)) }
         }
         
         public func getFolderDetails() throws -> Folder {
@@ -153,7 +163,7 @@ public class PstFile {
             }
 
             let propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid)
-            var folder = Folder(nid: nid, properties: propertyContext.properties, file: file)
+            var folder = Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: file.calculationStore, nid: nid), file: file)
             folder.hasDetails = true
             return folder
         }
@@ -248,7 +258,7 @@ public class PstFile {
 
             // SPGET_MSGSTATUS: PidTagMessageStatus comes from the contents table row, not the PC.
             let messageStatus = properties.factory(id: CalculatedProperties.messageStatus)
-            var message = Message(folder: folder, nid: nid, location: location, properties: CalculatedProperties.message(propertyContext.properties, messageStatus: messageStatus))
+            var message = Message(folder: folder, nid: nid, location: location, properties: CalculatedProperties.message(propertyContext.properties, store: file.calculationStore, nid: nid, isEmbedded: isEmbedded, messageStatus: messageStatus))
             message.hasDetails = true
 
             guard let subNodeTree = propertyContext.subNodeTree else {
@@ -316,7 +326,7 @@ public class PstFile {
                         /// Attachment Table uses the RowIndex in the TC to map rows to Attachment object subnodes. In
                         /// particular, each dwRowID value contains the subnode NID of the Attachment object subnode that
                         /// corresponds to the row specified by dwRowIndex.
-                        let attachment = Attachment(message: message, nid: row.nid, subNodeTree: subNodeTree, properties: row.properties)
+                        let attachment = Attachment(message: message, nid: row.nid, subNodeTree: subNodeTree, properties: CalculatedProperties.attachment(row.properties, store: file.calculationStore, nid: row.nid))
                         message.attachments.append(attachment)
                     }
                 }
@@ -397,7 +407,7 @@ public class PstFile {
             /// tree is used to store the binary content. The number of Attachment object subnodes in a Message
             /// object MUST equal the number of rows in the Attachment Table.
             let propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid, subNodeTree: subNodeTree)
-            var attachment = Attachment(message: message, nid: nid, subNodeTree: subNodeTree, properties: propertyContext.properties)
+            var attachment = Attachment(message: message, nid: nid, subNodeTree: subNodeTree, properties: CalculatedProperties.attachment(propertyContext.properties, store: file.calculationStore, nid: nid))
             attachment.hasDetails = true
             attachment.attachmentSubNodeTree = propertyContext.subNodeTree
             attachment.objectNids = propertyContext.objectNids
