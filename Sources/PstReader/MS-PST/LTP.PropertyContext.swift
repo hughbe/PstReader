@@ -191,7 +191,7 @@ internal extension LTP {
                     }
                 case .binary:
                     // A zero-length value is stored as a zero HID; the property still exists.
-                    if property.dwValueHnid.hidType == .hid && property.dwValueHnid.hid.hidIndex == 0 {
+                    if property.dwValueHnid.hidType == .hid, try property.dwValueHnid.hid.hidIndex == 0 {
                         return Data()
                     }
 

@@ -43,7 +43,7 @@ internal extension LTP {
 
                     var dataStream = try heapOnNode.getDataStream(hid: hid)
                     for i in 0..<recCount {
-                        dataStream.position = start + i * recordSize
+                        try dataStream.seek(to: start + i * recordSize)
                         let bth = try T(dataStream: &dataStream, type: heapOnNode.type)
                         bthList.append(bth)
                     }
@@ -56,7 +56,7 @@ internal extension LTP {
                     let recCount = allocationSize / recordSize
                     var dataStream = try heapOnNode.getDataStream(hid: hid)
                     for i in 0..<recCount {
-                        dataStream.position = start + i * recordSize
+                        try dataStream.seek(to: start + i * recordSize)
                         let intermediate = try IntermediateBTH(dataStream: &dataStream, cbKey: header.cbKey, type: heapOnNode.type)
                         try readBTHIndexHelper(hid: intermediate.hidNextLevel, level: level - 1, bthList: &bthList)
                     }

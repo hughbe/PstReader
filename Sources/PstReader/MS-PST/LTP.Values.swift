@@ -80,7 +80,7 @@ internal extension LTP {
                 throw PstReadError.invalidMultiValuedProperty
             }
 
-            dataStream.position = position + start
+            try dataStream.seek(to: position + start)
             items.append(try readFunc(&dataStream, end - start))
         }
 

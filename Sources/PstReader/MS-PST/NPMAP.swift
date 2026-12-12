@@ -46,7 +46,7 @@ internal struct NPMAP {
                 throw MAPIError.corrupted
             }
 
-            guidDataStream.position = position
+            try guidDataStream.seek(to: position)
             return try GUID(dataStream: &guidDataStream)
         }
 
@@ -101,7 +101,7 @@ internal struct NPMAP {
                     throw PstReadError.missingProperty(property: .tagNameidStreamString)
                 }
 
-                stringDataStream.position = Int(nameid.dwPropertyID)
+                try stringDataStream.seek(to: Int(nameid.dwPropertyID))
                 
                 /// Name Length (4 bytes): The length of the following Name field in bytes.
                 let nameLengthInBytes = try stringDataStream.read(endianess: .littleEndian) as UInt32

@@ -50,4 +50,5 @@ public enum PstReadError: Error {
     case invalidHid(hidBlockIndex: UInt16, hidIndex: UInt16)
     case invalidMultiValuedProperty
     case invalidCEBBit(iBit: UInt8)
+    case invalidRgib(b4: UInt16, b2: UInt16, b1: UInt16, bm: UInt16)
 }

@@ -60,7 +60,7 @@ internal extension LTP {
                 // First block contains a HNHDR
                 if entry.offset == 0 {
                     let header = try HNHDR(dataStream: &bufferDataStream, type: ndb.type)
-                    bufferDataStream.position = Int(header.ibHnpm)
+                    try bufferDataStream.seek(to: Int(header.ibHnpm))
                     let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
                     let block = HNDataBlock(index: entry.offset, buffer: entry.element, rgbidAlloc: pageMap.rgibAlloc, bClientSig: header.bClientSig, hidUserRoot: header.hidUserRoot)
@@ -69,7 +69,7 @@ internal extension LTP {
                 // Blocks 8, 136, then every 128th contains a HNBITMAPHDR
                 else if (entry.offset == 8 || (entry.offset >= 136 && (entry.offset - 8) % 128 == 0)) {
                     let header = try HNBITMAPHDR(dataStream: &bufferDataStream)
-                    bufferDataStream.position = Int(header.ibHnpm)
+                    try bufferDataStream.seek(to: Int(header.ibHnpm))
                     let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
                     let block = HNDataBlock(index: entry.offset, buffer: entry.element, rgbidAlloc: pageMap.rgibAlloc)
@@ -78,7 +78,7 @@ internal extension LTP {
                 // All other blocks contain a HNPAGEHDR
                 else {
                     let header = try HNPAGEHDR(dataStream: &bufferDataStream)
-                    bufferDataStream.position = Int(header.ibHnpm)
+                    try bufferDataStream.seek(to: Int(header.ibHnpm))
                     let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
                     let block = HNDataBlock(index: entry.offset, buffer: entry.element, rgbidAlloc: pageMap.rgibAlloc)
@@ -112,7 +112,7 @@ internal extension LTP {
         public func getDataStream(hid: HID) throws -> DataStream {
             let (block, start, _) = try allocation(hid: hid)
             var dataStream = DataStream(block.buffer)
-            dataStream.position = start
+            try dataStream.seek(to: start)
             return dataStream
         }
         
@@ -130,12 +130,13 @@ internal extension LTP {
             // [MS-PST] 2.3.3.2: an HNID whose NID type is NID_TYPE_HID is a HID; otherwise it is the
             // NID of a subnode.
             if hnid.wValue1 & 0x1F == NIDType.hid.rawValue {
-                if hnid.hid.hidIndex == 0 {
+                let hid = try hnid.hid
+                if hid.hidIndex == 0 {
                     return nil
                 }
                 
-                var dataStream = try getDataStream(hid: hnid.hid)
-                let size = try getSize(hid: hnid.hid)
+                var dataStream = try getDataStream(hid: hid)
+                let size = try getSize(hid: hid)
                 return try readFunc(&dataStream, Int(size))
             }
 

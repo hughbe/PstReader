@@ -101,7 +101,7 @@ internal extension LTP {
         }
         
         func readValue(column: TCOLDESC, blockDataStream: inout DataStream, rowOffset: Int, codePage: UInt32?) throws -> Any? {
-            blockDataStream.position = rowOffset + Int(column.ibData)
+            try blockDataStream.seek(to: rowOffset + Int(column.ibData))
             func readData<T>(hnid: HNID, readFunc: (inout DataStream, Int) throws -> T) throws -> T? {
                 return try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: hnid, readFunc: readFunc)
             }
@@ -425,6 +425,10 @@ internal extension LTP {
             let rgCEBSize = Int((Float(tcInfo.cCols) / 8).rounded(.up))
             
             let rowsPerBlock = (ndb.type.blockSize - UInt32(ndb.type.blockTrailerSize)) / UInt32(tcInfo.rgib.bm)
+            // A row wider than a block can't be stored.
+            if rowsPerBlock == 0 {
+                throw PstReadError.invalidRgib(b4: tcInfo.rgib.b4, b2: tcInfo.rgib.b2, b1: tcInfo.rgib.b1, bm: tcInfo.rgib.bm)
+            }
             
             var rows: [TableRow] = []
             rows.reserveCapacity(bTreeOnHeap.bthList.count)
@@ -443,7 +447,7 @@ internal extension LTP {
                 
                 // Read the column existence data
                 var blockDataStream = DataStream(dataBlock.buffer)
-                blockDataStream.position = readPosition
+                try blockDataStream.seek(to: readPosition)
                 
                 let rgCEB = try blockDataStream.readBytes(count: rgCEBSize)
                 // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
