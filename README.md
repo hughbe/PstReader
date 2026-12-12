@@ -8,7 +8,7 @@ The reader also handles the 4 KiB-page Unicode OST layout (`wVer == 36`). It rep
 
 Add the following line to your project's SwiftPM dependencies:
 ```swift
-.package(url: "https://github.com/hughbe/PstReader", from: "1.0.0"),
+.package(url: "https://github.com/hughbe/PstReader", from: "2.0.0"),
 ```
 
 ```swift
@@ -115,6 +115,31 @@ To read a damaged file as it is, for example to recover what is left of it, open
 let file = try PstFile(contentsOf: url, options: .skipIntegrityChecks)
 ```
 
+## Upgrading from 1.x
+
+2.0.0 reads files more correctly, as Outlook does, and only reads what you use. Some of that changes public API:
+
+- **Passwords:** a password-protected file throws `passwordRequired` or `incorrectPassword` unless you give its password. Open it with `password: .ignoreProtection` to read it anyway. See [Password-protected files](#password-protected-files).
+- **Damaged files:** pages and blocks are checked as Outlook checks them, so a damaged item is left out or reported instead of read as if it were intact. `.skipIntegrityChecks` reads them unchecked. See [Damaged files](#damaged-files).
+- **SwiftMAPI 2.1:** property values use SwiftMAPI 2.1's types, which fix many values 1.x read wrongly (dates, counters, flags). Integers are signed, as MS-OXCDATA defines them, so `emailCount`, `unreadCount` and `sizeInBytes` are `Int32?`. SwiftMAPI's README lists every change.
+- **Folders:** `Folder` is a class, and its `children` and `searchFolders` are read the first time they're used. `getRootFolder()` throws where `rootFolder` returns nil. `folder.messages()` reads messages one at a time; see [Large files](#large-files).
+- **Errors:** a folder, message or attachment that can't be fully read reports why, in `propertiesError`, `recipientsError`, `attachmentsError` or `subfoldersError`, rather than being dropped.
+- **Lower-level reading:** `readBlock(dataBid:)` and `readSubNodeBlock(subNodeTree:nid:)` are now `readData(dataBid:)` and `readSubNodeData(subNodeTree:nid:)`, which return `Data`. A table's rows are `rows()` or `getRows()`, and `getDataStream(hid:)`, `getSize(hid:)` and `decrypt` can throw.
+
+
+## Development
+
+- **Tests:** `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged and Outlook 97 samples.
+- **Outlook 97 samples:** [Tools/Outlook97](Tools/Outlook97/README.md) has Outlook 97's own Personal Folders provider write PSTs with known contents, and makes the damaged samples. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in that provider.
+- **Benchmarks:** `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:
+
+  ```bash
+  cd Benchmarks
+  swift build -c release -Xswiftc -enable-testing
+  .build/release/pstbench ../Tests/PstReaderTests/Resources
+  ```
+
+  Its `values` and `dump` modes print every value and every description, so two builds can be compared byte for byte before and after a change.
 
 ## Resources
 

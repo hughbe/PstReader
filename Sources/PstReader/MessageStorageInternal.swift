@@ -19,10 +19,13 @@ extension MessageStorageInternal {
         return propertiesString(properties: properties.describableProperties(), namedProperties: file.namedProperties?.properties)
     }
 
+    /// The property's value as `T`, or nil if the object doesn't have it, it can't be read, or it isn't a `T`.
     public func getProperty<T>(id: UInt16) -> T? {
         return try? properties.getProperty(id: id) as? T
     }
 
+    /// The named property's value as `T`, or nil if the file doesn't map the name to an ID, the object doesn't
+    /// have it, it can't be read, or it isn't a `T`.
     public func getProperty<T>(name: NamedProperty) -> T? {
         guard let id = file.namedProperties?.dictionary[name] else {
             return nil
