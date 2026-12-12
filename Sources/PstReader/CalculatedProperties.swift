@@ -277,12 +277,10 @@ internal enum CalculatedProperties {
         // SPGET_SUBJECT, SPGET_SUBJECTPREFIX and SPGET_NORMALIZESUBJECT are all derived from
         // PidTagSubject.
         if properties.hasProperty(id: subject) {
+            // Split once, for all three.
+            let split = Cached<SubjectParts?>()
             let parts = { () throws -> SubjectParts? in
-                guard let stored = try properties.getProperty(id: subject) as? String else {
-                    return nil
-                }
-
-                return SubjectParts(stored: stored)
+                try split.get { (try properties.getProperty(id: subject) as? String).map(SubjectParts.init(stored:)) }
             }
             builder.replace(subject) { try parts()?.subject }
             builder.replace(subjectPrefix) { try parts()?.prefix }
@@ -421,32 +419,36 @@ internal enum CalculatedProperties {
         }
 
         init(stored: String) {
-            let scalars = Array(stored.unicodeScalars)
+            let scalars = stored.unicodeScalars
+            let end = scalars.endIndex
 
             // 2.5.3.1.1.1: a first character of 1 means the second is the prefix length plus one,
             // and the prefix and normalized subject follow.
-            if scalars.count >= 2 && scalars[0].value == 1 {
-                let prefixLength = min(max(Int(scalars[1].value) - 1, 0), scalars.count - 2)
-                self.init(prefix: String(String.UnicodeScalarView(scalars[2..<2 + prefixLength])),
-                          normalizedSubject: String(String.UnicodeScalarView(scalars[(2 + prefixLength)...])))
+            if let first = scalars.first, first.value == 1, scalars.index(after: scalars.startIndex) != end {
+                let lengthIndex = scalars.index(after: scalars.startIndex)
+                let prefixStart = scalars.index(after: lengthIndex)
+                let prefixLength = max(Int(scalars[lengthIndex].value) - 1, 0)
+                let prefixEnd = scalars.index(prefixStart, offsetBy: prefixLength, limitedBy: end) ?? end
+                self.init(prefix: String(scalars[prefixStart..<prefixEnd]), normalizedSubject: String(scalars[prefixEnd...]))
                 return
             }
 
             // 2.5.3.1.1.2: otherwise the prefix is one to three non-space, non-numeric characters
             // followed by a colon and zero or more spaces.
-            var index = 0
-            while index < scalars.count && index < 3 && scalars[index] != " " && scalars[index] != ":" && !("0"..."9").contains(scalars[index]) {
-                index += 1
+            var index = scalars.startIndex
+            var count = 0
+            while index != end && count < 3 && scalars[index] != " " && scalars[index] != ":" && !("0"..."9").contains(scalars[index]) {
+                index = scalars.index(after: index)
+                count += 1
             }
 
-            if index >= 1 && index < scalars.count && scalars[index] == ":" {
-                var end = index + 1
-                while end < scalars.count && scalars[end] == " " {
-                    end += 1
+            if count >= 1 && index != end && scalars[index] == ":" {
+                var prefixEnd = scalars.index(after: index)
+                while prefixEnd != end && scalars[prefixEnd] == " " {
+                    prefixEnd = scalars.index(after: prefixEnd)
                 }
 
-                self.init(prefix: String(String.UnicodeScalarView(scalars[..<end])),
-                          normalizedSubject: String(String.UnicodeScalarView(scalars[end...])))
+                self.init(prefix: String(scalars[..<prefixEnd]), normalizedSubject: String(scalars[prefixEnd...]))
                 return
             }
 

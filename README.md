@@ -21,6 +21,35 @@ if let rootFolder = file.rootFolder {
 }
 ```
 
+### Large files
+
+PstReader reads only what you use, so opening a file of several gigabytes and reading one folder doesn't read the rest:
+- **Folders:** `getRootFolder()` reads only the root folder. A folder's `children` and `searchFolders` are read the first time they're used, and then kept.
+- **Messages:** `folder.messages()` is a collection over the folder's contents table. A message's properties are read when it's used, so `messages().count` or `messages()[1000]` don't read the others. `getMessages()` still returns an array of them all.
+- **Properties:** a value is decoded the first time it's read, and then kept. `properties.propertyIds` lists an object's property IDs without reading any value.
+- **Attachments:** `attachment.readData { piece in … }` reads an attachment's data a block at a time, and `attachment.writeData(to:)` writes it to a file the same way, so a large attachment never has to fit in memory. `attachDataBinary` still gives all of it as one `Data`.
+
+```swift
+guard let inbox = file.rootFolder?["Top of Personal Folders"]?["Inbox"] else {
+    return
+}
+
+for message in try inbox.messages() where message.hasAttachments == true {
+    for attachment in try message.getMessageDetails().attachments {
+        try attachment.writeData(to: folderURL.appendingPathComponent(attachment.filename ?? "attachment"))
+    }
+}
+```
+
+A `PstFile`, and the folders, messages and attachments read from it, can be used from several threads at once. For example, an app can process each folder on its own thread:
+
+```swift
+let folders = rootFolder.children
+DispatchQueue.concurrentPerform(iterations: folders.count) { index in
+    process(folders[index])
+}
+```
+
 ### Password-protected files
 
 MS-PST requires readers to check a PST's password (section 2.4.3.3), so a protected file only opens with its password. Without it, `PstFile` throws `PstReadError.passwordRequired`, and with the wrong one `PstReadError.incorrectPassword`:

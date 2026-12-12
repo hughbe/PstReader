@@ -33,6 +33,10 @@ public enum PstReadError: Error {
     case zlibNotSupported
     
     case invalidDeflateStreamSignature(signature: UInt16)
+    /// A compressed block of the 4 KiB layout isn't valid deflate data, or holds less than its `cbInflated` bytes.
+    case invalidDeflateStream(bid: UInt64)
+    /// Memory for a value of this many bytes couldn't be allocated.
+    case outOfMemory(count: Int)
     
     case invalidBlockNum(blockNum: Int)
     case invalidRowOffset(rowOffset: Int)

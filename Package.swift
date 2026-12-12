@@ -18,8 +18,11 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CPstReader",
+            linkerSettings: [.linkedLibrary("z")]),
+        .target(
             name: "PstReader",
-            dependencies: ["CompressedRtf", "DataStream", "MAPI", "WindowsDataTypes"]),
+            dependencies: ["CPstReader", "CompressedRtf", "DataStream", "MAPI", "WindowsDataTypes"]),
         .testTarget(
             name: "PstReaderTests",
             dependencies: ["PstReader", "DataStream", .product(name: "MAPITestSupport", package: "MAPI")],

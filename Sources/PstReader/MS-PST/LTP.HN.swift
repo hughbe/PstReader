@@ -144,9 +144,10 @@ internal extension LTP {
                 return nil
             }
 
-            let buffer = try ndb.readSubNodeBlock(subNodeTree: subNodeTree, nid: hnid.nid)
-            var dataStream = DataStream(buffer)
-            return try readFunc(&dataStream, buffer.count)
+            // A stream over 16 KiB or more of Data shares it, so a large value isn't copied again.
+            let data = try ndb.readSubNodeData(subNodeTree: subNodeTree, nid: hnid.nid)
+            var dataStream = DataStream(data)
+            return try readFunc(&dataStream, data.count)
         }
     }
 }

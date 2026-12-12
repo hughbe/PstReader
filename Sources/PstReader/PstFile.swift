@@ -150,38 +150,47 @@ public class PstFile {
         return crcs
     }
 
-    internal lazy var namedProperties: NPMAP? = {
-        return try? NPMAP(ndb: ndb)
-    }()
+    private let namedPropertiesCache = Cached<NPMAP?>()
+    private let rootFolderCache = Cached<Folder?>()
+    private let messageStoreCache = Cached<MessageStore?>()
+    private let storePropertiesCache = Cached<PropertiesReader?>()
+    private let calculationStoreCache = Cached<CalculatedProperties.Store>()
+
+    internal var namedProperties: NPMAP? {
+        return namedPropertiesCache.get { try? NPMAP(ndb: ndb) }
+    }
     
     /// The root folder, or nil if it can't be read. Use `getRootFolder()` to see why.
-    public lazy var rootFolder: Folder? = {
-        return try? getRootFolder()
-    }()
+    public var rootFolder: Folder? {
+        return rootFolderCache.get { try? getRootFolder() }
+    }
 
-    /// Reads the root folder and the folders below it.
+    /// Reads the root folder. The folders below it are read when they're first needed.
     public func getRootFolder() throws -> Folder {
         return try getFolder(nid: NID.SpecialInternal.rootFolder)
     }
     
-    public lazy var messageStore: MessageStore? = {
-        guard let storeProperties = storeProperties else {
-            return nil
-        }
+    public var messageStore: MessageStore? {
+        return messageStoreCache.get {
+            guard let storeProperties = storeProperties else {
+                return nil
+            }
 
-        return MessageStore(properties: CalculatedProperties.messageStore(storeProperties, store: calculationStore), file: self)
-    }()
+            return MessageStore(properties: CalculatedProperties.messageStore(storeProperties, store: calculationStore), file: self)
+        }
+    }
 
     /// The message store PC's stored properties.
-    private lazy var storeProperties: PropertiesReader? = {
-        return (try? LTP.PropertyContext(ndb: ndb, nid: NID.SpecialInternal.messageStore))?.properties
-    }()
+    private var storeProperties: PropertiesReader? {
+        return storePropertiesCache.get { (try? LTP.PropertyContext(ndb: ndb, nid: NID.SpecialInternal.messageStore))?.properties }
+    }
 
     /// [MS-PST] 2.5: what calculated properties take from the message store and node tree.
-    internal lazy var calculationStore: CalculatedProperties.Store = {
-        return CalculatedProperties.Store(properties: storeProperties ?? PropertiesReader(propertyFactories: [:]), ndb: ndb)
-    }()
+    internal var calculationStore: CalculatedProperties.Store {
+        return calculationStoreCache.get { CalculatedProperties.Store(properties: storeProperties ?? PropertiesReader(propertyFactories: [:]), ndb: ndb) }
+    }
     
+    /// Reads a folder. Its subfolders are read when they're first needed.
     public func getFolder(nid: NID) throws -> Folder {
         guard try ndb.lookupNode(nid: nid) != nil else {
             throw PstReadError.noSuchNode(nid: nid.rawValue)
@@ -199,24 +208,26 @@ public class PstFile {
             propertiesError = error
         }
 
-        var folder = Folder(nid: nid, properties: CalculatedProperties.folder(stored, store: calculationStore, nid: nid), file: self)
-        folder.propertiesError = propertiesError
+        return Folder(nid: nid, properties: CalculatedProperties.folder(stored, store: calculationStore, nid: nid), file: self, propertiesError: propertiesError)
+    }
 
+    /// [MS-PST] 2.4.4.4: the hierarchy table lists a folder's sub-Folder objects, which are normal folders and
+    /// search folders.
+    fileprivate func readSubfolders(of folder: Folder) -> Folder.Subfolders {
         // [MS-PST] 2.4.8.6.1: a search folder has no hierarchy table.
         if folder.isSearchFolder {
-            return folder
+            return Folder.Subfolders(children: [], searchFolders: [], error: nil)
         }
         
-        /// [MS-PST] 2.4.4.4: the hierarchy table lists the folder's sub-Folder objects, which are
-        /// normal folders and search folders.
         let table: LTP.TableContext
         do {
-            table = try LTP.TableContext(ndb: ndb, nid: NID(type: .hierachyTable, nid: nid))
+            table = try LTP.TableContext(ndb: ndb, nid: NID(type: .hierachyTable, nid: folder.nid))
         } catch {
-            folder.subfoldersError = error
-            return folder
+            return Folder.Subfolders(children: [], searchFolders: [], error: error)
         }
 
+        var children: [Folder] = []
+        var searchFolders: [Folder] = []
         for tableRow in table.bTreeOnHeap.bthList {
             let type = tableRow.dwRowID.type
             guard type == .normalFolder || type == .searchFolder else {
@@ -229,21 +240,18 @@ public class PstFile {
             do {
                 child = try getFolder(nid: tableRow.dwRowID)
             } catch {
-                var unreadable = Folder(nid: tableRow.dwRowID, properties: CalculatedProperties.folder(PropertiesReader(propertyFactories: [:]), store: calculationStore, nid: tableRow.dwRowID), file: self)
-                unreadable.propertiesError = error
-                unreadable.subfoldersError = error
-                child = unreadable
+                child = Folder(nid: tableRow.dwRowID, properties: CalculatedProperties.folder(PropertiesReader(propertyFactories: [:]), store: calculationStore, nid: tableRow.dwRowID), file: self, propertiesError: error, subfolders: Folder.Subfolders(children: [], searchFolders: [], error: error))
             }
             if type == .normalFolder {
-                folder.children.append(child)
+                children.append(child)
             } else {
-                folder.searchFolders.append(child)
+                searchFolders.append(child)
             }
         }
         
-        folder.children.sort { ($0.displayName ?? "") < ($1.displayName ?? "") }
-        folder.searchFolders.sort { ($0.displayName ?? "") < ($1.displayName ?? "") }
-        return folder
+        children.sort { ($0.displayName ?? "") < ($1.displayName ?? "") }
+        searchFolders.sort { ($0.displayName ?? "") < ($1.displayName ?? "") }
+        return Folder.Subfolders(children: children, searchFolders: searchFolders, error: nil)
     }
     
     public struct MessageStore: MessageStorageInternal, CustomStringConvertible {
@@ -260,41 +268,73 @@ public class PstFile {
         }
     }
     
-    public struct Folder: MessageStorageInternal, CustomStringConvertible {
+    /// A folder. Its subfolders and messages are read when they're first needed, and a folder can be used from
+    /// several threads at once.
+    public final class Folder: MessageStorageInternal, CustomStringConvertible {
         internal let nid: NID
         internal let properties: PropertiesReader
         internal let file: PstFile
         
-        public private(set) var hasDetails: Bool = false
-        /// The normal folders below this one.
-        public internal(set) var children: [Folder] = []
-        /// The search folders below this one. Their messages live in other folders.
-        public internal(set) var searchFolders: [Folder] = []
+        public let hasDetails: Bool
         /// Why the folder's properties couldn't all be read, if they couldn't. The folder is still listed, and its
         /// subfolders and messages are still read, as Outlook's MSPST32 does; its stored properties are missing.
-        public internal(set) var propertiesError: Error? = nil
+        public let propertiesError: Error?
+
+        /// A folder's subfolders, once its hierarchy table has been read.
+        struct Subfolders {
+            let children: [Folder]
+            let searchFolders: [Folder]
+            let error: Error?
+        }
+        private let subfolders = Cached<Subfolders>()
+
+        /// The normal folders below this one, in order of display name. They're read the first time they're needed.
+        public var children: [Folder] {
+            return readSubfolders().children
+        }
+        /// The search folders below this one. Their messages live in other folders.
+        public var searchFolders: [Folder] {
+            return readSubfolders().searchFolders
+        }
         /// Why the folder's hierarchy table couldn't be read, if it couldn't. The folder is still read,
         /// but `children` and `searchFolders` are then empty.
-        public internal(set) var subfoldersError: Error? = nil
+        public var subfoldersError: Error? {
+            return readSubfolders().error
+        }
+
+        private func readSubfolders() -> Subfolders {
+            return subfolders.get { file.readSubfolders(of: self) }
+        }
 
         /// Whether this is a search folder ([MS-PST] 2.4.8.6.1).
         public var isSearchFolder: Bool {
             return nid.type == .searchFolder
         }
         
-        internal init(nid: NID, properties: PropertiesReader, file: PstFile) {
+        internal init(nid: NID, properties: PropertiesReader, file: PstFile, hasDetails: Bool = false, propertiesError: Error? = nil, subfolders: Subfolders? = nil) {
             self.nid = nid
             self.properties = properties
             self.file = file
+            self.hasDetails = hasDetails
+            self.propertiesError = propertiesError
+            if let subfolders = subfolders {
+                _ = self.subfolders.get { subfolders }
+            }
         }
         
         /// The folder's messages, from its contents table (a search folder's search contents table).
         /// PidTagContentCount is a stored counter, so the table is read even when it is zero.
         public func getMessages() throws -> [Message] {
+            return Array(try messages())
+        }
+
+        /// The folder's messages, each read when it's used, from its contents table (a search folder's search
+        /// contents table). PidTagContentCount is a stored counter, so the table is read even when it is zero.
+        public func messages() throws -> Messages {
             let tableNid = NID(type: isSearchFolder ? .searchContentsTable : .contentsTable, nid: nid)
             guard try file.ndb.lookupNode(nid: tableNid) != nil else {
                 if (contentCount ?? 0) == 0 {
-                    return []
+                    return Messages(folder: self, rows: nil)
                 }
 
                 throw PstReadError.noSuchNode(nid: tableNid.rawValue)
@@ -303,15 +343,20 @@ public class PstFile {
             return try readTable(nid: tableNid)
         }
 
-        private func readTable(nid tableNid: NID) throws -> [Message] {
-            return try LTP.TableContext(ndb: file.ndb, nid: tableNid).getRows().map { Message(folder: self, nid: $0.nid, properties: CalculatedProperties.message($0.properties, store: file.calculationStore, nid: $0.nid, isEmbedded: false, messageStatus: nil)) }
+        private func readTable(nid tableNid: NID) throws -> Messages {
+            return Messages(folder: self, rows: try LTP.TableContext(ndb: file.ndb, nid: tableNid).rows())
         }
 
         /// The folder's associated (FAI) messages. Search folders have none.
         public func getAssociatedContents() throws -> [Message] {
+            return Array(try associatedContents())
+        }
+
+        /// The folder's associated (FAI) messages, each read when it's used. Search folders have none.
+        public func associatedContents() throws -> Messages {
             let tableNid = NID(type: .assocContentsTable, nid: nid)
             if isSearchFolder, try file.ndb.lookupNode(nid: tableNid) == nil {
-                return []
+                return Messages(folder: self, rows: nil)
             }
 
             return try readTable(nid: tableNid)
@@ -323,9 +368,7 @@ public class PstFile {
             }
 
             let propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid)
-            var folder = Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: file.calculationStore, nid: nid), file: file)
-            folder.hasDetails = true
-            return folder
+            return Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: file.calculationStore, nid: nid), file: file, hasDetails: true)
         }
         
         public subscript(child: String) -> Folder? {
@@ -360,6 +403,29 @@ public class PstFile {
             }
 
             return s
+        }
+    }
+    
+    /// A folder's messages, from one of its contents tables. Each message's properties are read when they're used.
+    public struct Messages: RandomAccessCollection {
+        public let folder: Folder
+        private let rows: LTP.TableContext.Rows?
+
+        fileprivate init(folder: Folder, rows: LTP.TableContext.Rows?) {
+            self.folder = folder
+            self.rows = rows
+        }
+
+        public var startIndex: Int { 0 }
+        public var endIndex: Int { rows?.count ?? 0 }
+
+        public subscript(position: Int) -> Message {
+            guard let rows = rows else {
+                preconditionFailure("Index out of range")
+            }
+
+            let row = rows[position]
+            return Message(folder: folder, nid: row.nid, properties: CalculatedProperties.message(row.properties, store: folder.file.calculationStore, nid: row.nid, isEmbedded: false, messageStatus: nil))
         }
     }
     
@@ -565,7 +631,7 @@ public class PstFile {
         public private(set) var hasDetails: Bool = false
         /// The attachment's own subnode tree and PtypObject references, once its PC has been read.
         private var attachmentSubNodeTree: BTree<Node>? = nil
-        private var objectNids: [UInt16: () throws -> NID?] = [:]
+        private var storedValues: LTP.PropertyContext.Values? = nil
         /// Why some of the attachment's properties couldn't be read, once its details have been read: values
         /// stored in its subnodes, such as its data or embedded message, are then missing.
         public private(set) var propertiesError: Error? = nil
@@ -594,8 +660,55 @@ public class PstFile {
             attachment.hasDetails = true
             attachment.propertiesError = propertyContext.subNodeTreeError
             attachment.attachmentSubNodeTree = propertyContext.subNodeTree
-            attachment.objectNids = propertyContext.objectNids
+            attachment.storedValues = propertyContext.values
             return attachment
+        }
+
+        /// Reads the attachment's data (PidTagAttachDataBinary) a piece at a time, in order, without holding all
+        /// of it in memory: each piece is at most one block, and is valid only during the call to `body`. The pieces
+        /// together are `attachDataBinary`. Returns false, without calling `body`, if the attachment has no data.
+        @discardableResult
+        public func readData(_ body: (UnsafeRawBufferPointer) throws -> Void) throws -> Bool {
+            let details = try getAttachmentDetails()
+            let id = PropertyId.tagAttachDataBinary.rawValue
+            if let storedValues = details.storedValues, details.properties.isStored(id: id) {
+                return try storedValues.readBinary(id: id, body)
+            }
+
+            // Not stored in the PC: whatever reading the property gives.
+            guard let data = details.attachDataBinary else {
+                return false
+            }
+
+            if !data.isEmpty {
+                try data.withUnsafeBytes(body)
+            }
+            return true
+        }
+
+        /// Writes the attachment's data (PidTagAttachDataBinary) to a file, a piece at a time, without holding all
+        /// of it in memory. Returns false, without creating the file, if the attachment has no data.
+        @discardableResult
+        public func writeData(to url: URL) throws -> Bool {
+            var handle: FileHandle? = nil
+            defer { try? handle?.close() }
+            let hasData = try readData { piece in
+                if handle == nil {
+                    guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+                        throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+                    }
+                    handle = try FileHandle(forWritingTo: url)
+                }
+                try handle!.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: piece.baseAddress!), count: piece.count, deallocator: .none))
+            }
+            if hasData && handle == nil {
+                // An empty value is still a file.
+                guard FileManager.default.createFile(atPath: url.path, contents: Data()) else {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+                }
+            }
+
+            return hasData
         }
 
         /// The attached message, with its details, recipients and attachments read, or nil if
@@ -608,8 +721,7 @@ public class PstFile {
             // PidTagAttachDataObject also holds OLE objects, which aren't messages. It shares ID
             // 0x3701 with PidTagAttachDataBinary; only its type (PtypObject) differs.
             guard details.attachMethod == .embeddedMessage,
-                  let objectNid = details.objectNids[PropertyId.tagAttachDataBinary.rawValue],
-                  let nid = try objectNid() else {
+                  let nid = try details.storedValues?.objectNid(id: PropertyId.tagAttachDataBinary.rawValue) else {
                 return nil
             }
 
