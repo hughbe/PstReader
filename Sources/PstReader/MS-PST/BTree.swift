@@ -74,7 +74,8 @@ internal class TreeNode: CustomDebugStringConvertible {
 /// Non-terminal tree nodes have children
 internal class TreeIntermediate: TreeNode {
     var children: [TreeNode] = []
-    var fileOffset: IB? = nil
+    /// The page holding this subtree's entries, when it hasn't been read yet.
+    var pageRef: BREF? = nil
     /// Number of BTree pages above this one.
     let depth: Int
 
@@ -83,7 +84,7 @@ internal class TreeIntermediate: TreeNode {
         super.init(key: key)
     }
     var readDeferred: Bool {
-        return fileOffset != nil
+        return pageRef != nil
     }
     
     public override var debugDescription: String {

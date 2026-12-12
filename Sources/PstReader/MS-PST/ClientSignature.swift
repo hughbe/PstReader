@@ -26,8 +26,9 @@ internal enum ClientSignature: UInt8 {
     /// Reserved
     case reserved4 = 0xA5
     
-    /// Reserved
-    case reserved5 = 0xAC
+    /// Reserved. Later versions of Outlook use it for a table context whose columns don't fit in a TCINFO:
+    /// libpff's "ac table". See `TCINFO.init(acDataStream:type:columnDefinitions:)`.
+    case ac = 0xAC
     
     /// BTree-on-Heap (BTH)
     case bth = 0xB5

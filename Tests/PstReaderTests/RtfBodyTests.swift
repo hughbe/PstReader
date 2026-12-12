@@ -51,7 +51,8 @@ final class RtfBodyTests: XCTestCase {
                     // This throws if the CRC doesn't match or the data is truncated.
                     let rtf = try XCTUnwrap(try message.getBodyRtf(), file)
                     XCTAssertEqual(Data("{\\rtf1".utf8), rtf.prefix(6), file)
-                    XCTAssertNotNil(message.bodyRtfString, file)
+                    // What bodyRtfString returns, without decompressing the body a second time.
+                    XCTAssertNotNil(RtfBody.string([UInt8](rtf)), file)
                     bodies += 1
                     files.insert(file)
                     if message.body == nil && message.bodyHtml == nil {

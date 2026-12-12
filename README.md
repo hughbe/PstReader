@@ -40,6 +40,42 @@ if file.isPasswordProtected && !file.isPassword(input) {
 
 OST files aren't checked: Outlook opens them without a password.
 
+### Damaged files
+
+PstReader checks a file as Outlook does. Its behaviour on damaged files was compared with the Personal Folders provider that ships with Outlook 97 (`MSPST32.DLL` 5.0.1457.3), run on 428 copies of two PSTs that each had one deliberate fault.
+
+**What is checked** ([MS-PST] sections 2.2.2.6–2.2.2.8):
+- The header's `dwCRCPartial` and, in Unicode files, `dwCRCFull`.
+- That the file is at least as long as the header's `ibFileEof`.
+- Each node and block BTree page's CRC.
+- Each block's trailer: its `cb` and `bid` must be the block's, and its `dwCRC` must match the block's data.
+
+**What a damaged part loses.** As with MSPST32, only what the damaged block holds is lost:
+
+| Damaged | Result |
+|---|---|
+| Header, or a root BTree page | `PstFile` throws (`invalidHeaderCRC`, `fileTruncated`, `invalidPage`) |
+| The message store, the root folder or the receive folder table | `PstFile` throws `invalidBlock`; MSPST32 reads these when it logs on |
+| A BTree page below the root | Only the nodes or blocks below it are lost; whatever needs one throws `invalidPage` |
+| A folder's properties | The folder is still listed and its subfolders and messages still read; its stored properties are missing and `propertiesError` says why |
+| A folder's hierarchy table | `subfoldersError`; `children` and `searchFolders` are empty |
+| A folder's contents table | `getMessages()` or `getAssociatedContents()` throws, even for an empty folder |
+| A message's or attachment's properties | `getMessageDetails()` or `getAttachmentDetails()` throws |
+| A value stored in blocks of its own, such as a large body or attachment data | Only that value is lost. `getAllProperties()` leaves it out and returns the rest, as MAPI's `GetProps` does; `getAllProperties(unreadable:)` also says which values were left out and why |
+| A message's or attachment's subnode BTree | The message or attachment is still read; values stored in subnodes are missing and `propertiesError` says why. A message's recipients and attachments are then unavailable too |
+| A message's recipient or attachment table | `recipientsError` or `attachmentsError`; the rest of the message is still read |
+
+**Where PstReader differs from MSPST32:**
+- MSPST32 also rejects a page whose trailer has a different BID from the header or parent page entry that points to it. PstReader only checks pages' CRCs, because Aspose.Email writes files like this: when it rewrites a page, it leaves the old BID in whatever points to it. The pages are otherwise intact.
+- MSPST32 reads some folders when it logs on, so in some files it rejects a damaged hierarchy table that PstReader only reports in `subfoldersError`.
+- MSPST32 reads the recipient and attachment table templates (nodes `0x692` and `0x671`) whenever it opens a message's recipients or attachments, so damage to a template fails those tables for every message. PstReader doesn't use the templates, so it still reads the tables.
+
+To read a damaged file as it is, for example to recover what is left of it, open it with `.skipIntegrityChecks`. Damaged pages and blocks are then read without being checked, so values read from them may be wrong:
+
+```swift
+let file = try PstFile(contentsOf: url, options: .skipIntegrityChecks)
+```
+
 
 ## Resources
 

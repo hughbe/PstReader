@@ -42,17 +42,52 @@ internal class NDB {
     private var nodeTree = BTree<Node>()
     private var blockTree = BTree<Block>()
     public var deferReadingNodes = false
-    
-    init(dataStream: inout DataStream) throws {
+    /// Whether to check the header's CRCs and the file's size, and each page and block trailer's BID, size
+    /// and CRC, as Outlook does. Off, damaged pages and blocks are read as they are.
+    private let checksIntegrity: Bool
+    /// Blocks whose trailers have been checked, so a block read again isn't checked again.
+    private var checkedBlocks = Set<UInt64>()
+
+    init(dataStream: inout DataStream, checksIntegrity: Bool = true) throws {
         self.dataStream = dataStream
+        self.checksIntegrity = checksIntegrity
         let header = try HEADER(dataStream: &dataStream)
         guard header.bCryptMethod != .windowsInformationProtection else {
             throw PstReadError.unsupportedWindowsInformationProtection
         }
         self.header = header
 
-        try readBTPage(dataStream: &dataStream, offset: header.root.BREFNBT.ib, ptype: .nodeBTree, parent: nodeTree.root)
-        try readBTPage(dataStream: &dataStream, offset: header.root.BREFBBT.ib, ptype: .blockBTree, parent: blockTree.root)
+        if checksIntegrity {
+            try checkHeader()
+        }
+
+        try readBTPage(dataStream: &dataStream, offset: header.root.BREFNBT.ib, bid: header.root.BREFNBT.bid, ptype: .nodeBTree, parent: nodeTree.root)
+        try readBTPage(dataStream: &dataStream, offset: header.root.BREFBBT.ib, bid: header.root.BREFBBT.bid, ptype: .blockBTree, parent: blockTree.root)
+    }
+
+    /// [MS-PST] 2.2.2.6: dwCRCPartial covers the 471 bytes from wMagicClient, and in Unicode files
+    /// dwCRCFull covers the 516 bytes from wMagicClient to bidNextB. ROOT's ibFileEof is the file's size.
+    private func checkHeader() throws {
+        func crc(count: Int) throws -> UInt32 {
+            var stream = dataStream
+            try stream.seek(to: 8)
+            return try stream.peekUnsafeBytes(count: count) { CRC32.compute($0) }
+        }
+
+        let partial = try crc(count: 471)
+        guard partial == header.dwCRCPartial else {
+            throw PstReadError.invalidHeaderCRC(expected: header.dwCRCPartial, actual: partial)
+        }
+        if let dwCRCFull = header.dwCRCFull {
+            let full = try crc(count: 516)
+            guard full == dwCRCFull else {
+                throw PstReadError.invalidHeaderCRC(expected: dwCRCFull, actual: full)
+            }
+        }
+
+        guard header.root.ibFileEof.rawValue <= UInt64(dataStream.count) else {
+            throw PstReadError.fileTruncated(expectedSize: header.root.ibFileEof.rawValue, actualSize: UInt64(dataStream.count))
+        }
     }
 
     /// Moves `dataStream` to `offset`, checking that `count` bytes from there lie inside the file.
@@ -66,16 +101,25 @@ internal class NDB {
 
     /// [MS-PST] 2.2.2.7.7: a BTree has at most 8 levels, each page sits one level below its parent,
     /// and every page belongs to the tree being read (2.2.2.7.7.1).
-    func readBTPage(dataStream: inout DataStream, offset: IB, ptype: PageType, parent: TreeIntermediate) throws {
+    func readBTPage(dataStream: inout DataStream, offset: IB, bid: BID, ptype: PageType, parent: TreeIntermediate) throws {
         guard parent.depth < 8 else {
             throw PstReadError.bTreeTooDeep
         }
 
         try seek(dataStream: &dataStream, offset: offset, count: Int(type.pageSize))
-        
+
+        // [MS-PST] 2.2.2.7.1: dwCRC covers the page up to its trailer. The trailer's bid isn't compared with the
+        // BREF that points to the page, although Outlook's MSPST32 does: when Aspose.Email rewrites a page, it
+        // leaves the old BID in the header or parent page that points to it, and the page is otherwise intact.
+        let pageCRC = checksIntegrity ? try dataStream.peekUnsafeBytes(count: Int(type.pageSize - type.pageTrailerSize)) { CRC32.compute($0) } : 0
         let page = try BTPAGE(dataStream: &dataStream, type: type)
         guard page.pageTrailer.ptype == ptype else {
             throw PstReadError.invalidPageEntryType(pageEntryType: page.pageTrailer.ptype.rawValue)
+        }
+        if checksIntegrity {
+            guard page.pageTrailer.dwCRC == pageCRC else {
+                throw PstReadError.invalidPage(bid: bid.rawValue, offset: offset.rawValue)
+            }
         }
         
         // [MS-PST] 2.2.2.7.7.1: entries can be padded, so implementations MUST advance by cbEnt.
@@ -91,10 +135,16 @@ internal class NDB {
                 let intermediate = TreeIntermediate(key: entry.btkey, depth: parent.depth + 1)
                 parent.children.append(intermediate)
                 if deferReadingNodes {
-                    intermediate.fileOffset = entry.BREF.ib
+                    intermediate.pageRef = entry.BREF
                 } else {
-                    try readBTPage(dataStream: &dataStream, offset: entry.BREF.ib, ptype: ptype, parent: intermediate)
-                    intermediate.fileOffset = nil
+                    do {
+                        try readBTPage(dataStream: &dataStream, offset: entry.BREF.ib, bid: entry.BREF.bid, ptype: ptype, parent: intermediate)
+                    } catch {
+                        // As with Outlook's MSPST32, a damaged page below the root only loses what is below it:
+                        // the page is read again, and throws again, when a lookup needs it.
+                        intermediate.children = []
+                        intermediate.pageRef = entry.BREF
+                    }
                 }
             } else if page.pageTrailer.ptype == .nodeBTree {
                 let entry = try NBTENTRY(dataStream: &entriesDataStream, type: type)
@@ -109,13 +159,13 @@ internal class NDB {
     }
     
     private func readDeferred(intermediate: TreeIntermediate, ptype: PageType) throws {
-        guard let offset = intermediate.fileOffset else {
+        guard let pageRef = intermediate.pageRef else {
             return
         }
 
         var dataStream = self.dataStream
-        try self.readBTPage(dataStream: &dataStream, offset: offset, ptype: ptype, parent: intermediate)
-        intermediate.fileOffset = nil
+        try self.readBTPage(dataStream: &dataStream, offset: pageRef.ib, bid: pageRef.bid, ptype: ptype, parent: intermediate)
+        intermediate.pageRef = nil
     }
     
     /// Look up a node in the main node b-tree
@@ -136,6 +186,11 @@ internal class NDB {
     /// Returns a stream over exactly the block's data (inflated for compressed 4K blocks), so a
     /// structure whose counts overrun the block throws instead of reading the bytes after it.
     private func readAndDecompress(block: Block) throws -> DataStream {
+        if checksIntegrity && !checkedBlocks.contains(block.key) {
+            try checkTrailer(block: block)
+            checkedBlocks.insert(block.key)
+        }
+
         try seek(dataStream: &dataStream, offset: block.offset, count: Int(block.length))
         
         if type == .unicode4K && block.length != block.inflatedLength {
@@ -156,6 +211,40 @@ internal class NDB {
         }
     }
     
+    /// Reads a node's data and subnode BTree blocks, so their trailers are checked. A node that doesn't exist
+    /// is left alone.
+    func checkBlocks(nid: NID) throws {
+        guard let node = try lookupNode(nid: nid) else {
+            return
+        }
+
+        _ = try readBlocks(dataBid: node.dataBid)
+        _ = try readSubNodeBTree(bid: node.subDataBid)
+    }
+
+    /// [MS-PST] 2.2.2.8.1: a block's trailer ends its allocation, which is its data and trailer rounded up
+    /// to a multiple of 64 bytes (512 in the 4 KiB layout). The trailer's cb and bid are the block's, and
+    /// dwCRC covers the cb bytes of stored data.
+    private func checkTrailer(block: Block) throws {
+        let alignment = type.blockAlignment
+        let trailerSize = Int(type.blockTrailerSize)
+        let allocation = (Int(block.length) + trailerSize + alignment - 1) / alignment * alignment
+        let trailerOffset = Int(block.offset.rawValue) + allocation - trailerSize
+        guard block.offset.rawValue <= UInt64(Int.max - allocation), trailerOffset + trailerSize <= dataStream.count else {
+            throw PstReadError.invalidBlock(bid: block.key, offset: block.offset.rawValue)
+        }
+
+        var stream = dataStream
+        try stream.seek(to: trailerOffset)
+        let trailer = try BLOCKTRAILER(dataStream: &stream, type: type)
+        try stream.seek(to: Int(block.offset.rawValue))
+        let crc = try stream.peekUnsafeBytes(count: Int(block.length)) { CRC32.compute($0) }
+        // [MS-PST] 2.2.2.2: the r bit (bit 0) is reserved, so it isn't compared.
+        guard trailer.bb == block.length, (trailer.bid.rawValue ^ block.key) & ~1 == 0, trailer.dwCRC == crc else {
+            throw PstReadError.invalidBlock(bid: block.key, offset: block.offset.rawValue)
+        }
+    }
+
     /// When a data block has a subnode, it can be a simple node, or a two-level tree
     /// This reads a sub node and builds suitable data structures, so that we can later access data held in it
     private func readSubNodeBTree(bid: BID, parent: TreeIntermediate, allowSIBLOCK: Bool) throws {

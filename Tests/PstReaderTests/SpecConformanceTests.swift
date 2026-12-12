@@ -112,7 +112,8 @@ final class SpecConformanceTests: XCTestCase {
         XCTAssertEqual(plain, buffer)
     }
 
-    /// Builds an ANSI NBT leaf page whose entries are padded from 16 to `cbEnt` bytes.
+    /// Builds an ANSI NBT leaf page whose entries are padded from 16 to `cbEnt` bytes. Its trailer has
+    /// BID 0 and the page's CRC ([MS-PST] 2.2.2.7.1).
     private func ansiNodePage(nids: [UInt32], cEnt: UInt8? = nil, cbEnt: UInt8) -> [UInt8] {
         var page = [UInt8](repeating: 0, count: 512)
         for (i, nid) in nids.enumerated() {
@@ -131,6 +132,7 @@ final class SpecConformanceTests: XCTestCase {
         page[499] = 0
         page[500] = PageType.nodeBTree.rawValue
         page[501] = PageType.nodeBTree.rawValue
+        withUnsafeBytes(of: CRC32.compute(page[0..<500]).littleEndian) { page.replaceSubrange(508..<512, with: $0) }
         return page
     }
 
@@ -142,11 +144,12 @@ final class SpecConformanceTests: XCTestCase {
         XCTAssertEqual(.ansi, ndb.type)
         var zero = DataStream([UInt8](repeating: 0, count: 4))
         let offset = try IB(dataStream: &zero, type: .ansi)
+        var zeroBid = DataStream([UInt8](repeating: 0, count: 4))
 
         let nids: [UInt32] = [0x21, 0x61, 0x122]
         var page = DataStream(ansiNodePage(nids: nids, cbEnt: 20))
         let parent = TreeIntermediate(key: 0)
-        try ndb.readBTPage(dataStream: &page, offset: offset, ptype: .nodeBTree, parent: parent)
+        try ndb.readBTPage(dataStream: &page, offset: offset, bid: try BID(dataStream: &zeroBid, type: .ansi), ptype: .nodeBTree, parent: parent)
 
         let nodes = parent.children.compactMap { $0 as? Node }
         XCTAssertEqual(nids.map(UInt64.init), nodes.map(\.key))
@@ -154,7 +157,8 @@ final class SpecConformanceTests: XCTestCase {
 
         // 25 entries of 20 bytes need 500 bytes, but an ANSI page has 496 bytes of rgentries.
         var overflowing = DataStream(ansiNodePage(nids: [], cEnt: 25, cbEnt: 20))
-        XCTAssertThrowsError(try ndb.readBTPage(dataStream: &overflowing, offset: offset, ptype: .nodeBTree, parent: TreeIntermediate(key: 0)))
+        zeroBid = DataStream([UInt8](repeating: 0, count: 4))
+        XCTAssertThrowsError(try ndb.readBTPage(dataStream: &overflowing, offset: offset, bid: try BID(dataStream: &zeroBid, type: .ansi), ptype: .nodeBTree, parent: TreeIntermediate(key: 0)))
     }
 
     /// [MS-PST] 2.3.2.2: intermediate BTH records are a cbKey-byte key and a 4-byte HID. The only
