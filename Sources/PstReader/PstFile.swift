@@ -690,25 +690,47 @@ public class PstFile {
         /// of it in memory. Returns false, without creating the file, if the attachment has no data.
         @discardableResult
         public func writeData(to url: URL) throws -> Bool {
-            var handle: FileHandle? = nil
-            defer { try? handle?.close() }
-            let hasData = try readData { piece in
-                if handle == nil {
-                    guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
-                        throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
-                    }
-                    handle = try FileHandle(forWritingTo: url)
-                }
-                try handle!.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: piece.baseAddress!), count: piece.count, deallocator: .none))
-            }
-            if hasData && handle == nil {
-                // An empty value is still a file.
-                guard FileManager.default.createFile(atPath: url.path, contents: Data()) else {
-                    throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
-                }
+            // C's file functions, since FileHandle's throwing ones need macOS 10.15.
+            func error() -> CocoaError {
+                return CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path, NSUnderlyingErrorKey: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)])
             }
 
-            return hasData
+            var file: UnsafeMutablePointer<FILE>? = nil
+            func open() throws -> UnsafeMutablePointer<FILE> {
+                if let file = file {
+                    return file
+                }
+                guard let opened = fopen(url.path, "wb") else {
+                    throw error()
+                }
+
+                file = opened
+                return opened
+            }
+
+            do {
+                let hasData = try readData { piece in
+                    guard fwrite(piece.baseAddress!, 1, piece.count, try open()) == piece.count else {
+                        throw error()
+                    }
+                }
+                if hasData {
+                    // An empty value is still a file.
+                    _ = try open()
+                }
+                if let opened = file {
+                    file = nil
+                    guard fclose(opened) == 0 else {
+                        throw error()
+                    }
+                }
+                return hasData
+            } catch {
+                if let opened = file {
+                    fclose(opened)
+                }
+                throw error
+            }
         }
 
         /// The attached message, with its details, recipients and attachments read, or nil if
