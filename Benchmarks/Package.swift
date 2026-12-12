@@ -7,7 +7,7 @@ let package = Package(
     dependencies: [
         .package(path: ".."),
         // As PstReader requires it.
-        .package(name: "MAPI", url: "https://github.com/hughbe/SwiftMAPI", .branch("signed-integers")),
+        .package(name: "MAPI", url: "https://github.com/hughbe/SwiftMAPI", from: "2.1.0"),
     ],
     targets: [
         .executableTarget(

@@ -9,6 +9,11 @@ import DataStream
 import Foundation
 import MAPI
 
+/// An Outlook Personal Folders (.pst) or Offline Folders (.ost) file, ANSI or Unicode ([MS-PST]).
+///
+/// Opening a file reads its header and checks its password; folders, messages and values are read the first time
+/// they're used, so opening a large file is quick. A `PstFile`, and the objects read from it, can be used from
+/// several threads at once.
 public class PstFile {
     private var ndb: NDB
     
@@ -86,6 +91,10 @@ public class PstFile {
         try self.init(dataStream: &dataStream, password: .password(password), options: options)
     }
 
+    /// Reads a file from a stream.
+    ///
+    /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is password-protected and
+    /// `password` isn't `.ignoreProtection` or its password.
     public init(dataStream: inout DataStream, password: PasswordOption, options: ReadingOptions = []) throws {
         self.ndb = try NDB(dataStream: &dataStream, checksIntegrity: !options.contains(.skipIntegrityChecks))
 
@@ -170,6 +179,8 @@ public class PstFile {
         return try getFolder(nid: NID.SpecialInternal.rootFolder)
     }
     
+    /// The message store: the file's own properties, such as its display name and the entry IDs of its special
+    /// folders ([MS-PST] 2.4.3). Nil if they can't be read.
     public var messageStore: MessageStore? {
         return messageStoreCache.get {
             guard let storeProperties = storeProperties else {
@@ -199,16 +210,18 @@ public class PstFile {
         // As Outlook's MSPST32 does, a folder whose PC is damaged is still read, without its stored properties.
         let stored: PropertiesReader
         var propertiesError: Error? = nil
+        var hasDetails = false
         do {
             let propertyContext = try LTP.PropertyContext.read(ndb: ndb, nid: nid)
             stored = propertyContext.properties
             propertiesError = propertyContext.subNodeTreeError
+            hasDetails = true
         } catch {
             stored = PropertiesReader(propertyFactories: [:])
             propertiesError = error
         }
 
-        return Folder(nid: nid, properties: CalculatedProperties.folder(stored, store: calculationStore, nid: nid), file: self, propertiesError: propertiesError)
+        return Folder(nid: nid, properties: CalculatedProperties.folder(stored, store: calculationStore, nid: nid), file: self, hasDetails: hasDetails, propertiesError: propertiesError)
     }
 
     /// [MS-PST] 2.4.4.4: the hierarchy table lists a folder's sub-Folder objects, which are normal folders and
@@ -254,8 +267,11 @@ public class PstFile {
         return Folder.Subfolders(children: children, searchFolders: searchFolders, error: nil)
     }
     
+    /// The message store's properties ([MS-PST] 2.4.3), including the ones MS-PST says a reader calculates.
     public struct MessageStore: MessageStorageInternal, CustomStringConvertible {
-        internal let properties: PropertiesReader
+        /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
+        /// reads every value that can be read and says which couldn't.
+        public let properties: PropertiesReader
         internal let file: PstFile
         
         internal init(properties: PropertiesReader, file: PstFile) {
@@ -272,9 +288,13 @@ public class PstFile {
     /// several threads at once.
     public final class Folder: MessageStorageInternal, CustomStringConvertible {
         internal let nid: NID
-        internal let properties: PropertiesReader
+        /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
+        /// reads every value that can be read and says which couldn't.
+        public let properties: PropertiesReader
         internal let file: PstFile
         
+        /// Whether the folder's properties have been read. They have for every folder PstReader returns, unless
+        /// they couldn't be read, when `propertiesError` says why.
         public let hasDetails: Bool
         /// Why the folder's properties couldn't all be read, if they couldn't. The folder is still listed, and its
         /// subfolders and messages are still read, as Outlook's MSPST32 does; its stored properties are missing.
@@ -362,15 +382,18 @@ public class PstFile {
             return try readTable(nid: tableNid)
         }
 
+        /// The folder with its properties read: the folder itself if `hasDetails` is true. Throws if they can't be
+        /// read.
         public func getFolderDetails() throws -> Folder {
             if hasDetails {
                 return self
             }
 
-            let propertyContext = try LTP.PropertyContext(ndb: file.ndb, nid: nid)
-            return Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: file.calculationStore, nid: nid), file: file, hasDetails: true)
+            let propertyContext = try LTP.PropertyContext.read(ndb: file.ndb, nid: nid)
+            return Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: file.calculationStore, nid: nid), file: file, hasDetails: true, propertiesError: propertyContext.subNodeTreeError)
         }
         
+        /// The first subfolder with this display name, or nil if there's none.
         public subscript(child: String) -> Folder? {
             return children.first { $0.displayName == child }
         }
@@ -429,6 +452,10 @@ public class PstFile {
         }
     }
     
+    /// A message, or another item in a folder, such as a contact or appointment ([MS-PST] 2.4.5).
+    ///
+    /// A message listed by a folder has only the values in the folder's contents table: its subject, sender,
+    /// dates, size and so on. `getMessageDetails()` reads all of its properties, recipients and attachments.
     public struct Message: MessageStorageInternal, CustomStringConvertible {
         /// Where a message's node is.
         internal enum Location {
@@ -443,14 +470,21 @@ public class PstFile {
         public let folder: Folder
         internal let nid: NID
         internal let location: Location
-        internal let properties: PropertiesReader
+        /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
+        /// reads every value that can be read and says which couldn't.
+        public let properties: PropertiesReader
         internal var file: PstFile {
             return folder.file
         }
         
+        /// Whether all of the message's properties, recipients and attachments have been read, by
+        /// `getMessageDetails()`.
         public private(set) var hasDetails: Bool = false
         
+        /// The message's recipients, once `getMessageDetails()` has read them.
         public private(set) var recipients: [Recipient] = []
+        /// The message's attachments, once `getMessageDetails()` has read them. Each has only the values in the
+        /// message's attachment table until `getAttachmentDetails()` reads the rest.
         public private(set) var attachments: [Attachment] = []
         /// Why some of the message's properties couldn't be read, if they couldn't: values stored in its
         /// subnodes are then missing. As Outlook's MSPST32 does, the rest of the message is still read.
@@ -476,6 +510,9 @@ public class PstFile {
             return false
         }
         
+        /// The message with all of its properties, recipients and attachments read: the message itself if
+        /// `hasDetails` is true. Throws if its properties can't be read. A recipient or attachment table that
+        /// can't be read sets `recipientsError` or `attachmentsError` instead.
         public func getMessageDetails() throws -> Message {
             if hasDetails {
                 return self
@@ -602,9 +639,13 @@ public class PstFile {
         }
     }
     
+    /// A recipient of a message, from the message's recipient table ([MS-PST] 2.4.5.3).
     public struct Recipient: MessageStorageInternal, CustomStringConvertible {
+        /// The message the recipient belongs to.
         public let message: Message
-        internal let properties: PropertiesReader
+        /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
+        /// reads every value that can be read and says which couldn't.
+        public let properties: PropertiesReader
         internal var file: PstFile {
             return message.folder.file
         }
@@ -619,15 +660,24 @@ public class PstFile {
         }
     }
     
+    /// An attachment of a message ([MS-PST] 2.4.6).
+    ///
+    /// An attachment listed by a message has only the values in the message's attachment table: its size, file
+    /// name, method and so on. `getAttachmentDetails()` reads the rest; `readData(_:)` and `writeData(to:)` read
+    /// its data a piece at a time.
     public struct Attachment: MessageStorageInternal, CustomStringConvertible {
+        /// The message the attachment belongs to.
         public let message: Message
         internal let nid: NID
         internal let subNodeTree: BTree<Node>
-        internal let properties: PropertiesReader
+        /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
+        /// reads every value that can be read and says which couldn't.
+        public let properties: PropertiesReader
         internal var file: PstFile {
             return message.folder.file
         }
         
+        /// Whether all of the attachment's properties have been read, by `getAttachmentDetails()`.
         public private(set) var hasDetails: Bool = false
         /// The attachment's own subnode tree and PtypObject references, once its PC has been read.
         private var attachmentSubNodeTree: BTree<Node>? = nil
@@ -643,6 +693,8 @@ public class PstFile {
             self.properties = properties
         }
         
+        /// The attachment with all of its properties read: the attachment itself if `hasDetails` is true. Throws if
+        /// its properties can't be read.
         public func getAttachmentDetails() throws -> Attachment {
             if hasDetails {
                 return self

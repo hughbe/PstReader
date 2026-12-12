@@ -39,6 +39,8 @@ private final class FactorySource: PropertySource {
 /// An object's properties. Each value is decoded the first time it's read, and kept. A reader can be used from
 /// several threads at once.
 public final class PropertiesReader {
+    /// A reader whose values come from these closures, keyed by property ID. Each is called the first time its
+    /// value is read.
     public convenience init(propertyFactories: [UInt16: () throws -> Any?]) {
         self.init(source: FactorySource(propertyFactories))
     }
@@ -151,6 +153,7 @@ public final class PropertiesReader {
         return unlistedFactories[id]
     }
 
+    /// The property's value, or nil if the object doesn't have it. Throws if the value can't be read.
     public func getProperty(id: UInt16) throws -> Any? {
         if let cachedProperty = lock.withLock({ cachedProperties[id] }) {
             return cachedProperty
