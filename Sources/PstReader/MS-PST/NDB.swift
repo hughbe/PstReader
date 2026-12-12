@@ -5,6 +5,7 @@
 //  Created by Hugh Bellamy on 25/09/2020.
 //
 
+import CPstReader
 import DataStream
 import Foundation
 import MAPI
@@ -37,16 +38,22 @@ internal class NDB {
         return header.wMagicClient == 0x4F53
     }
 
-    private var dataStream: DataStream
+    /// The whole file. Each read takes its own copy to move through, so reads can run on several threads.
+    private let dataStream: DataStream
     private var header: HEADER
     private var nodeTree = BTree<Node>()
     private var blockTree = BTree<Block>()
-    public var deferReadingNodes = false
+    /// Whether a BTree page below the root is read only when a lookup first needs it, rather than when the file is
+    /// opened. Opening then takes the same time however large the file is, and only the pages that are needed are
+    /// ever read. A damaged page is reported when a lookup needs it, either way.
+    public var deferReadingNodes = true
     /// Whether to check the header's CRCs and the file's size, and each page and block trailer's BID, size
     /// and CRC, as Outlook does. Off, damaged pages and blocks are read as they are.
     private let checksIntegrity: Bool
     /// Blocks whose trailers have been checked, so a block read again isn't checked again.
     private var checkedBlocks = Set<UInt64>()
+    /// Guards `checkedBlocks` and the BTrees, whose pages are read the first time a lookup needs them.
+    private let lock = Lock()
 
     init(dataStream: inout DataStream, checksIntegrity: Bool = true) throws {
         self.dataStream = dataStream
@@ -170,7 +177,9 @@ internal class NDB {
     
     /// Look up a node in the main node b-tree
     public func lookupNode(nid: NID) throws -> Node? {
-        return try nodeTree.lookup(key: UInt64(nid.rawValue)) { try self.readDeferred(intermediate: $0, ptype: .nodeBTree) }
+        return try lock.withLock {
+            try nodeTree.lookup(key: UInt64(nid.rawValue)) { try self.readDeferred(intermediate: $0, ptype: .nodeBTree) }
+        }
     }
     
     public func readSubNodeBTree(bid: BID) throws -> BTree<Node>? {
@@ -186,29 +195,29 @@ internal class NDB {
     /// Returns a stream over exactly the block's data (inflated for compressed 4K blocks), so a
     /// structure whose counts overrun the block throws instead of reading the bytes after it.
     private func readAndDecompress(block: Block) throws -> DataStream {
-        if checksIntegrity && !checkedBlocks.contains(block.key) {
-            try checkTrailer(block: block)
-            checkedBlocks.insert(block.key)
-        }
-
-        try seek(dataStream: &dataStream, offset: block.offset, count: Int(block.length))
+        try checkTrailerOnce(block: block)
+        var stream = dataStream
+        try seek(dataStream: &stream, offset: block.offset, count: Int(block.length))
         
         if type == .unicode4K && block.length != block.inflatedLength {
-            let signature: UInt16 = try dataStream.read(endianess: .bigEndian)
-            if signature != 0x789C {
-                throw PstReadError.invalidDeflateStreamSignature(signature: signature)
+            let inflated = try [UInt8](unsafeUninitializedCapacity: Int(block.inflatedLength)) { buffer, count in
+                try inflate(block: block, from: stream, into: UnsafeMutableRawPointer(buffer.baseAddress!))
+                count = Int(block.inflatedLength)
             }
-            
-            let data = Data(try dataStream.readBytes(count: Int(block.length)))
-            if #available(OSX 10.15, *) {
-                let nsData = try (data as NSData).decompressed(using: .zlib)
-                return DataStream(nsData as Data)
-            } else {
-                throw PstReadError.zlibNotSupported
-            }
+            return DataStream(inflated)
         } else {
             return DataStream(slicing: dataStream, startIndex: Int(block.offset.rawValue), count: Int(block.length))
         }
+    }
+
+    /// Checks a block's trailer the first time the block is read, if integrity is being checked.
+    private func checkTrailerOnce(block: Block) throws {
+        guard checksIntegrity, !lock.withLock({ checkedBlocks.contains(block.key) }) else {
+            return
+        }
+
+        try checkTrailer(block: block)
+        lock.withLock { _ = checkedBlocks.insert(block.key) }
     }
     
     /// Reads a node's data and subnode BTree blocks, so their trailers are checked. A node that doesn't exist
@@ -296,106 +305,220 @@ internal class NDB {
     // Look up a block in the main data block b-tree
     public func lookupBlock(bid: BID) throws -> Block? {
         // [MS-PST] 2.2.2.2: clear only the r bit (bit 0), which is reserved but sometimes set.
-        return try blockTree.lookup(key: bid.rawValue & ~1) { try self.readDeferred(intermediate: $0, ptype: .blockBTree) }
+        return try lock.withLock {
+            try blockTree.lookup(key: bid.rawValue & ~1) { try self.readDeferred(intermediate: $0, ptype: .blockBTree) }
+        }
     }
     
+    /// The data a data tree refers to ([MS-PST] 2.2.2.8.3), one array for each data block, as a heap or a table's
+    /// row matrix is read.
     public func readBlocks(dataBid: BID) throws -> [[UInt8]] {
-        var blocks: [[UInt8]] = []
-        try readBlocks(dataBid: dataBid, blocks: &blocks, maxLevel: 2)
-        return blocks
+        var segments: [Segment] = []
+        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2)
+        return try segments.map { segment in
+            try [UInt8](unsafeUninitializedCapacity: segment.count) { buffer, count in
+                if let block = segment.block {
+                    try readLeaf(block, count: segment.count, into: buffer.baseAddress.map(UnsafeMutableRawPointer.init))
+                } else {
+                    buffer.initialize(repeating: 0)
+                }
+                count = segment.count
+            }
+        }
+    }
+
+    /// The data a data tree refers to ([MS-PST] 2.2.2.8.3), in one piece: each block is decoded straight from the
+    /// file into it, so a value as large as an attachment is copied once.
+    public func readData(dataBid: BID) throws -> Data {
+        var segments: [Segment] = []
+        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2)
+        let count = segments.reduce(0) { $0 + $1.count }
+        guard count > 0 else {
+            return Data()
+        }
+
+        // Every byte is written below, so the buffer isn't zeroed first.
+        guard let destination = malloc(count) else {
+            throw PstReadError.outOfMemory(count: count)
+        }
+
+        do {
+            var offset = 0
+            for segment in segments {
+                if let block = segment.block {
+                    try readLeaf(block, count: segment.count, into: destination + offset)
+                } else {
+                    // Where lcbTotal says there's more data than the blocks hold, the rest is zeros.
+                    memset(destination + offset, 0, segment.count)
+                }
+                offset += segment.count
+            }
+        } catch {
+            free(destination)
+            throw error
+        }
+
+        return Data(bytesNoCopy: destination, count: count, deallocator: .free)
+    }
+
+    /// Calls `body` with a data tree's data a piece at a time, in order, so a large value never has to be held in
+    /// memory at once. Each piece is at most one block's data, and is valid only during the call.
+    public func readData(dataBid: BID, _ body: (UnsafeRawBufferPointer) throws -> Void) throws {
+        var segments: [Segment] = []
+        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2)
+        guard let largest = segments.map(\.count).max(), largest > 0 else {
+            return
+        }
+
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: largest, alignment: 16)
+        defer { buffer.deallocate() }
+        for segment in segments where segment.count > 0 {
+            if let block = segment.block {
+                try readLeaf(block, count: segment.count, into: buffer.baseAddress!)
+            } else {
+                // Where lcbTotal says there's more data than the blocks hold, the rest is zeros.
+                memset(buffer.baseAddress!, 0, segment.count)
+            }
+            try body(UnsafeRawBufferPointer(start: buffer.baseAddress!, count: segment.count))
+        }
+    }
+
+    /// Part of a data tree's data: the first `count` bytes of a data block or, with no block, `count` zeros.
+    private struct Segment {
+        let block: Block?
+        var count: Int
     }
 
     /// [MS-PST] 2.2.2.8.3: an XXBLOCK (cLevel 2) points to XBLOCKs, and an XBLOCK (cLevel 1) points
     /// to data blocks. `maxLevel` is the highest level allowed at this point in the tree.
-    private func readBlocks(dataBid: BID, blocks: inout [[UInt8]], maxLevel: UInt8) throws {
+    private func collectSegments(dataBid: BID, segments: inout [Segment], maxLevel: UInt8) throws {
         guard let block = try lookupBlock(bid: dataBid) else {
             throw PstReadError.noSuchBlock(bid: dataBid.rawValue)
         }
-        
+
+        guard block.isInternal else {
+            segments.append(Segment(block: block, count: Int(block.inflatedLength)))
+            return
+        }
+
         var blockDataStream = try readAndDecompress(block: block)
-        if block.isInternal {
-            let position = blockDataStream.position
-            let btype: UInt8 = try blockDataStream.read()
-            if btype != 0x01 {
-                throw PstReadError.invalidBtype(btype: btype)
-            }
-            
-            let cLevel: UInt8 = try blockDataStream.read()
-            try blockDataStream.seek(to: position)
-            guard cLevel >= 1 && cLevel <= maxLevel else {
-                throw PstReadError.invalidCLevel(cLevel: cLevel)
-            }
+        let position = blockDataStream.position
+        let btype: UInt8 = try blockDataStream.read()
+        if btype != 0x01 {
+            throw PstReadError.invalidBtype(btype: btype)
+        }
 
-            let startCount = blocks.reduce(0) { $0 + $1.count }
-            let lcbTotal: UInt32
-            if cLevel == 0x01 {
-                let xBlock = try XBLOCK(dataStream: &blockDataStream, type: type)
-                // A data tree with no blocks holds nothing lcbTotal could describe: MSPST32 fails it.
-                guard xBlock.cEnt > 0 else {
-                    throw PstReadError.invalidCEnt(cEnt: xBlock.cEnt)
-                }
-                lcbTotal = xBlock.lcbTotal
-                for bid in xBlock.rgbid {
-                    try readBlocks(dataBid: bid, blocks: &blocks, maxLevel: 0)
-                }
-            } else {
-                let xxBlock = try XXBLOCK(dataStream: &blockDataStream, type: type)
-                guard xxBlock.cEnt > 0 else {
-                    throw PstReadError.invalidCEnt(cEnt: xxBlock.cEnt)
-                }
-                lcbTotal = xxBlock.lcbTotal
-                for bid in xxBlock.rgbid {
-                    try readBlocks(dataBid: bid, blocks: &blocks, maxLevel: 1)
-                }
-            }
+        let cLevel: UInt8 = try blockDataStream.read()
+        try blockDataStream.seek(to: position)
+        guard cLevel >= 1 && cLevel <= maxLevel else {
+            throw PstReadError.invalidCLevel(cLevel: cLevel)
+        }
 
-            // [MS-PST] 2.2.2.8.3.1, 2.2.2.8.3.2: lcbTotal is the size of all the data the tree refers to. When
-            // it isn't, MSPST32 trusts lcbTotal: it cuts the data short, or fills the rest with zeros.
-            var readCount = blocks.reduce(0) { $0 + $1.count } - startCount
-            while readCount > Int(lcbTotal) {
-                let excess = readCount - Int(lcbTotal)
-                if blocks[blocks.count - 1].count <= excess {
-                    readCount -= blocks.removeLast().count
-                } else {
-                    blocks[blocks.count - 1].removeLast(excess)
-                    readCount -= excess
-                }
+        let start = segments.count
+        let lcbTotal: UInt32
+        if cLevel == 0x01 {
+            let xBlock = try XBLOCK(dataStream: &blockDataStream, type: type)
+            // A data tree with no blocks holds nothing lcbTotal could describe: MSPST32 fails it.
+            guard xBlock.cEnt > 0 else {
+                throw PstReadError.invalidCEnt(cEnt: xBlock.cEnt)
             }
-            if readCount < Int(lcbTotal) {
-                blocks.append([UInt8](repeating: 0, count: Int(lcbTotal) - readCount))
+            lcbTotal = xBlock.lcbTotal
+            for bid in xBlock.rgbid {
+                try collectSegments(dataBid: bid, segments: &segments, maxLevel: 0)
             }
         } else {
-            var buffer = try blockDataStream.readBytes(count: Int(block.inflatedLength))
-            // [MS-PST] 5.2: the cyclic key is the lower DWORD of the block's BID.
-            try Crypto.decrypt(buffer: &buffer, method: header.bCryptMethod, key: UInt32(truncatingIfNeeded: block.key), offset: 0, count: buffer.count)
-            blocks.append(buffer)
+            let xxBlock = try XXBLOCK(dataStream: &blockDataStream, type: type)
+            guard xxBlock.cEnt > 0 else {
+                throw PstReadError.invalidCEnt(cEnt: xxBlock.cEnt)
+            }
+            lcbTotal = xxBlock.lcbTotal
+            for bid in xxBlock.rgbid {
+                try collectSegments(dataBid: bid, segments: &segments, maxLevel: 1)
+            }
+        }
+
+        // [MS-PST] 2.2.2.8.3.1, 2.2.2.8.3.2: lcbTotal is the size of all the data the tree refers to. When
+        // it isn't, MSPST32 trusts lcbTotal: it cuts the data short, or fills the rest with zeros. A block
+        // that's cut off entirely isn't read, as MSPST32 doesn't read it.
+        var readCount = segments[start...].reduce(0) { $0 + $1.count }
+        while readCount > Int(lcbTotal) {
+            let excess = readCount - Int(lcbTotal)
+            if segments[segments.count - 1].count <= excess {
+                readCount -= segments.removeLast().count
+            } else {
+                segments[segments.count - 1].count -= excess
+                readCount -= excess
+            }
+        }
+        if readCount < Int(lcbTotal) {
+            segments.append(Segment(block: nil, count: Int(lcbTotal) - readCount))
         }
     }
-    
-    public func readSubNodeBlock(subNodeTree: BTree<Node>, nid: NID) throws -> [UInt8] {
+
+    /// Decodes the first `count` bytes of a data block's data into `destination`, checking the block's trailer
+    /// first. Its bytes go straight from the file to `destination`, decrypted ([MS-PST] 5.1, 5.2) as they're
+    /// copied, or inflated there first if the block is compressed.
+    private func readLeaf(_ block: Block, count: Int, into destination: UnsafeMutableRawPointer?) throws {
+        try checkTrailerOnce(block: block)
+        var stream = dataStream
+        try seek(dataStream: &stream, offset: block.offset, count: Int(block.length))
+        guard count > 0, let destination = destination else {
+            return
+        }
+
+        // [MS-PST] 5.2: the cyclic key is the lower DWORD of the block's BID.
+        let key = UInt32(truncatingIfNeeded: block.key)
+        if type == .unicode4K && block.length != block.inflatedLength {
+            if count == Int(block.inflatedLength) {
+                try inflate(block: block, from: stream, into: destination)
+            } else {
+                let inflated = try [UInt8](unsafeUninitializedCapacity: Int(block.inflatedLength)) { buffer, inflatedCount in
+                    try inflate(block: block, from: stream, into: UnsafeMutableRawPointer(buffer.baseAddress!))
+                    inflatedCount = Int(block.inflatedLength)
+                }
+                inflated.withUnsafeBytes { destination.copyMemory(from: $0.baseAddress!, byteCount: count) }
+            }
+            try Crypto.decrypt(from: UnsafeRawPointer(destination), to: destination, count: count, method: header.bCryptMethod, key: key)
+        } else {
+            guard count <= Int(block.length) else {
+                throw PstReadError.invalidBlock(bid: block.key, offset: block.offset.rawValue)
+            }
+            try stream.peekUnsafeBytes(count: count) { source in
+                try Crypto.decrypt(from: source.baseAddress!, to: destination, count: count, method: header.bCryptMethod, key: key)
+            }
+        }
+    }
+
+    /// Inflates a compressed block of the 4 KiB layout, which `stream` is at, into exactly its `cbInflated` bytes
+    /// at `destination`. Its data is a zlib stream: a 2-byte header, then deflate data.
+    private func inflate(block: Block, from stream: DataStream, into destination: UnsafeMutableRawPointer) throws {
+        var stream = stream
+        let signature: UInt16 = try stream.read(endianess: .bigEndian)
+        if signature != 0x789C {
+            throw PstReadError.invalidDeflateStreamSignature(signature: signature)
+        }
+
+        let inflatedCount = Int(block.inflatedLength)
+        let written = try stream.peekUnsafeBytes(count: Int(block.length) - 2) { source in
+            cpstreader_inflate(source.baseAddress, source.count, destination, inflatedCount)
+        }
+        guard written == inflatedCount else {
+            throw PstReadError.invalidDeflateStream(bid: block.key)
+        }
+    }
+
+    public func readSubNodeData(subNodeTree: BTree<Node>, nid: NID) throws -> Data {
         if nid.rawValue == 0 {
-            return []
+            return Data()
         }
         
         guard let node = subNodeTree.lookup(key: UInt64(nid.rawValue)) else {
-            return []
+            return Data()
         }
 
         // A subnode's data is always at bidData. bidSub, when set, holds that subnode's own
         // children (for example an embedded message's recipient and attachment tables) and
         // does not replace the data. [MS-PST] 2.2.2.8.3.3.1.1, 2.4.6.2.2
-        return try readBlock(dataBid: node.dataBid)
-    }
-    
-    public func readBlock(dataBid: BID) throws -> [UInt8] {
-        let blocks = try readBlocks(dataBid: dataBid)
-        let totalSize = blocks.map { $0.count }.reduce(0, +)
-        var result: [UInt8] = []
-        result.reserveCapacity(totalSize)
-        for block in blocks {
-            result.append(contentsOf: block)
-        }
-        
-        return result
+        return try readData(dataBid: node.dataBid)
     }
 }

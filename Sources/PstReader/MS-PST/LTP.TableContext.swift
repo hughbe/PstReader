@@ -69,7 +69,7 @@ internal extension LTP {
                 }
 
                 let tcInfo = try TCINFO(acDataStream: &dataStream, type: ndb.type) { nid in
-                    return Array(try ndb.readBlocks(dataBid: try subNode(nid).dataBid).joined())
+                    return Array(try ndb.readData(dataBid: try subNode(nid).dataBid))
                 }
                 var valueHeaps: [UInt32: HN] = [:]
                 for nid in Set(tcInfo.rgTCOLDESC.compactMap { $0.valuesNid?.rawValue }) {
@@ -107,6 +107,13 @@ internal extension LTP {
 
         /// Reads the table's rows.
         public func getRows() throws -> [TableRow] {
+            let rows = try self.rows()
+            return rows.indices.map { rows[$0] }
+        }
+
+        /// The table's rows, each one's values decoded when they're read. Every row is checked here, so reading
+        /// a value can only fail on the value itself.
+        public func rows() throws -> Rows {
             // The data rows may be held in line, or in a sub node
             if tcInfo.hnidRows.hidType == .hid {
                 // Data is in line
@@ -114,11 +121,10 @@ internal extension LTP {
                     return try dataStream.readBytes(count: count)
                 }
                 guard let dataForBlock = data else {
-                    return []
+                    return Rows(table: self, blocks: [], entries: [])
                 }
                 
-                let dataBlock = RowDataBlock(buffer: dataForBlock)
-                return try readTableData(dataBlocks: [dataBlock])
+                return try readTableData(dataBlocks: [RowDataBlock(buffer: dataForBlock)])
             } else if tcInfo.hnidRows.nid.rawValue != 0 {
                 guard let subNode = subNodeTree?.lookup(key: UInt64(tcInfo.hnidRows.nid.rawValue)) else {
                     throw PstReadError.noSuchNode(nid: tcInfo.hnidRows.nid.rawValue)
@@ -130,7 +136,7 @@ internal extension LTP {
                 let dataBlocks = try ndb.readBlocks(dataBid: subNode.dataBid).map(RowDataBlock.init)
                 return try readTableData(dataBlocks: dataBlocks)
             } else {
-                return []
+                return Rows(table: self, blocks: [], entries: [])
             }
         }
         
@@ -264,7 +270,7 @@ internal extension LTP {
                         return nil
                     }
 
-                    return Data(try ndb.readSubNodeBlock(subNodeTree: subNodeTree, nid: nid))
+                    return try ndb.readSubNodeData(subNodeTree: subNodeTree, nid: nid)
                 }
             case .integer64:
                 if column.cbData != 8 {
@@ -359,7 +365,7 @@ internal extension LTP {
                     return Data()
                 }
                 
-                return try readData(hnid: hnid) { Data(try $0.readBytes(count: $1)) }
+                return try readData(hnid: hnid) { try LTP.readBinary(&$0, count: $1) }
             case .multipleInteger16:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -443,13 +449,13 @@ internal extension LTP {
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-                return try readMultiValuedPropertiesWithVariableSizeBaseType(hnid: hnid) { Data(try $0.readBytes(count: $1)) }
+                return try readMultiValuedPropertiesWithVariableSizeBaseType(hnid: hnid) { try LTP.readBinary(&$0, count: $1) }
             case .unknown:
                 return nil
             }
         }
         
-        private func readTableData(dataBlocks: [RowDataBlock]) throws -> [TableRow] {
+        private func readTableData(dataBlocks: [RowDataBlock]) throws -> Rows {
             let rgCEBSize = Int((Float(tcInfo.cCols) / 8).rounded(.up))
             
             let rowsPerBlock = (ndb.type.blockSize - UInt32(ndb.type.blockTrailerSize)) / UInt32(tcInfo.rgib.bm)
@@ -474,8 +480,15 @@ internal extension LTP {
                 throw PstReadError.invalidRowMatrixSize(expected: rowCount * rowSize, actual: dataBlocks.reduce(0) { $0 + $1.count })
             }
 
-            var rows: [TableRow] = []
-            rows.reserveCapacity(bTreeOnHeap.bthList.count)
+            // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
+            func exists(_ column: TCOLDESC, in buffer: [UInt8], at cebOffset: Int) -> Bool {
+                return buffer[cebOffset + Int(column.iBit) / 8] & (0x01 << (7 - (Int(column.iBit) % 8))) != 0
+            }
+
+            let codePageColumn = tcInfo.rgTCOLDESC.first(where: { $0.tag.id == LTP.messageCodepagePropertyId && $0.tag.type == .integer32 })
+            let blocks = dataBlocks.map { DataStream($0.buffer) }
+            var entries: [Rows.Entry] = []
+            entries.reserveCapacity(bTreeOnHeap.bthList.count)
             for index in bTreeOnHeap.bthList {
                 let blockNum = Int(index.dwRowIndex / rowsPerBlock)
                 if blockNum >= dataBlocks.count {
@@ -488,42 +501,124 @@ internal extension LTP {
                 if readPosition > dataBlock.offset + dataBlock.count {
                     throw PstReadError.invalidRowOffset(rowOffset: rowOffset)
                 }
-                
-                // Read the column existence data
-                var blockDataStream = DataStream(dataBlock.buffer)
-                try blockDataStream.seek(to: readPosition)
-                
-                let rgCEB = try blockDataStream.readBytes(count: rgCEBSize)
-                // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
-                func exists(_ column: TCOLDESC) throws -> Bool {
-                    guard Int(column.iBit) / 8 < rgCEB.count else {
+                if readPosition + rgCEBSize > dataBlock.buffer.count {
+                    // Reading the CEB fails as reading past the block does.
+                    var blockDataStream = blocks[blockNum]
+                    try blockDataStream.seek(to: readPosition)
+                    _ = try blockDataStream.readBytes(count: rgCEBSize)
+                }
+                if entries.isEmpty {
+                    for column in tcInfo.rgTCOLDESC where Int(column.iBit) / 8 >= rgCEBSize {
                         throw PstReadError.invalidCEBBit(iBit: column.iBit)
                     }
-
-                    return rgCEB[Int(column.iBit) / 8] & (0x01 << (7 - (Int(column.iBit) % 8))) != 0
                 }
 
                 var codePage: UInt32? = nil
-                if let column = tcInfo.rgTCOLDESC.first(where: { $0.tag.id == LTP.messageCodepagePropertyId && $0.tag.type == .integer32 }), try exists(column) {
+                if let column = codePageColumn, exists(column, in: dataBlock.buffer, at: readPosition) {
+                    var blockDataStream = blocks[blockNum]
                     codePage = (try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: nil) as? Int32).map(UInt32.init(bitPattern:))
                 }
 
-                var propertyFactories: [UInt16: () throws -> Any?] = [:]
-                propertyFactories.reserveCapacity(tcInfo.rgTCOLDESC.count)
-
-                for column in tcInfo.rgTCOLDESC {
-                    if try !exists(column) {
+                // As with a dictionary built column by column, the last column with an ID that exists in the row
+                // gives the ID's value.
+                var columns: [TCOLDESC] = []
+                columns.reserveCapacity(columnOrder.count)
+                for position in columnOrder.indices {
+                    let column = tcInfo.rgTCOLDESC[columnOrder[position]]
+                    guard exists(column, in: dataBlock.buffer, at: readPosition) else {
                         continue
                     }
-                    
-                    let value = { try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: codePage) }
-                    propertyFactories[column.tag.id] = value
+                    if let last = columns.last, last.tag.id == column.tag.id {
+                        columns[columns.count - 1] = column
+                    } else {
+                        columns.append(column)
+                    }
                 }
-                
-                rows.append(TableRow(nid: index.dwRowID, properties: PropertiesReader(propertyFactories: propertyFactories)))
+
+                entries.append(Rows.Entry(nid: index.dwRowID, block: blockNum, rowOffset: rowOffset, codePage: codePage, columns: columns))
             }
             
-            return rows
+            return Rows(table: self, blocks: blocks, entries: entries)
+        }
+
+        /// The columns' indexes, in ascending order of property ID and, for the same ID, in their own order.
+        private var columnOrder: [Int] {
+            return tcInfo.rgTCOLDESC.indices.sorted {
+                let left = tcInfo.rgTCOLDESC[$0].tag.id
+                let right = tcInfo.rgTCOLDESC[$1].tag.id
+                return left != right ? left < right : $0 < $1
+            }
+        }
+
+        /// A table's rows. A row's values are decoded when they're read.
+        public struct Rows: RandomAccessCollection {
+            struct Entry {
+                let nid: NID
+                let block: Int
+                let rowOffset: Int
+                let codePage: UInt32?
+                /// The columns the row has, in ascending order of property ID.
+                let columns: [TCOLDESC]
+            }
+
+            let table: TableContext
+            let blocks: [DataStream]
+            let entries: [Entry]
+
+            public var startIndex: Int { entries.startIndex }
+            public var endIndex: Int { entries.endIndex }
+
+            public subscript(position: Int) -> TableRow {
+                let entry = entries[position]
+                return TableRow(nid: entry.nid, properties: PropertiesReader(source: RowValues(table: table, stream: blocks[entry.block], entry: entry)))
+            }
+        }
+
+        /// One row's values.
+        final class RowValues: PropertySource {
+            let table: TableContext
+            let stream: DataStream
+            let entry: Rows.Entry
+            let ids: [UInt16]
+
+            init(table: TableContext, stream: DataStream, entry: Rows.Entry) {
+                self.table = table
+                self.stream = stream
+                self.entry = entry
+                self.ids = entry.columns.map(\.tag.id)
+            }
+
+            private func column(id: UInt16) -> TCOLDESC? {
+                var low = 0
+                var high = entry.columns.count - 1
+                while low <= high {
+                    let middle = (low + high) / 2
+                    let middleId = entry.columns[middle].tag.id
+                    if middleId == id {
+                        return entry.columns[middle]
+                    } else if middleId < id {
+                        low = middle + 1
+                    } else {
+                        high = middle - 1
+                    }
+                }
+
+                return nil
+            }
+
+            func contains(id: UInt16) -> Bool {
+                return column(id: id) != nil
+            }
+
+            func value(id: UInt16) throws -> Any? {
+                guard let column = column(id: id) else {
+                    return nil
+                }
+
+                // Each read moves its own copy of the stream, so values can be read on several threads at once.
+                var stream = self.stream
+                return try table.readValue(column: column, blockDataStream: &stream, rowOffset: entry.rowOffset, codePage: entry.codePage)
+            }
         }
         
         public struct TableRow {

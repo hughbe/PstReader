@@ -10,6 +10,13 @@ import Foundation
 internal extension LTP {
     /// PidTagMessageCodepage: the code page of a message's PtypString8 values.
     static let messageCodepagePropertyId: UInt16 = 0x3FFD
+    /// Reads `count` bytes as a binary value. A whole value that a stream shares with large `Data` isn't copied;
+    /// anything else is copied into `Data` of its own that starts at index 0.
+    static func readBinary(_ dataStream: inout DataStream, count: Int) throws -> Data {
+        let data = try dataStream.readData(count: count)
+        return data.startIndex == 0 ? data : Data(data)
+    }
+
 
     /// Decodes a PtypString8 value. [MS-PST] 2.5: in an ANSI PST, string properties are stored in the
     /// ANSI code page. That is the message's PidTagMessageCodepage when it has one; otherwise the

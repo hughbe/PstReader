@@ -1,29 +1,83 @@
 //
 //  PropertiesReader.swift
-//  
+//
 //
 //  Created by Hugh Bellamy on 09/10/2020.
 //
 
 import Foundation
 
-public class PropertiesReader {
-    public init(propertyFactories: [UInt16: () throws -> Any?]) {
-        self.propertyFactories = propertyFactories
-        self.unlistedFactories = [:]
+/// Where an object's stored properties come from: a property context, a table row, or a dictionary of factories.
+/// A value is decoded only when it's read.
+internal protocol PropertySource: AnyObject {
+    /// The IDs of the stored properties, in ascending order.
+    var ids: [UInt16] { get }
+    func contains(id: UInt16) -> Bool
+    /// The value of a stored property, or nil if the property isn't stored.
+    func value(id: UInt16) throws -> Any?
+}
+
+/// Stored properties given as one factory each.
+private final class FactorySource: PropertySource {
+    let factories: [UInt16: () throws -> Any?]
+    let ids: [UInt16]
+
+    init(_ factories: [UInt16: () throws -> Any?]) {
+        self.factories = factories
+        self.ids = factories.keys.sorted()
     }
 
-    internal init(propertyFactories: [UInt16: () throws -> Any?], unlistedFactories: [UInt16: () throws -> Any?]) {
-        self.propertyFactories = propertyFactories
-        self.unlistedFactories = unlistedFactories
+    func contains(id: UInt16) -> Bool {
+        return factories[id] != nil
     }
-    
-    private var propertyFactories: [UInt16: () throws -> Any?]
+
+    func value(id: UInt16) throws -> Any? {
+        return try factories[id]?()
+    }
+}
+
+/// An object's properties. Each value is decoded the first time it's read, and kept. A reader can be used from
+/// several threads at once.
+public final class PropertiesReader {
+    public convenience init(propertyFactories: [UInt16: () throws -> Any?]) {
+        self.init(source: FactorySource(propertyFactories))
+    }
+
+    internal init(source: PropertySource, overrides: [UInt16: () throws -> Any?] = [:], unlisted: [UInt16: () throws -> Any?] = [:]) {
+        self.source = source
+        self.overrides = overrides
+        self.unlistedFactories = unlisted
+    }
+
+    private let source: PropertySource
+    /// [MS-PST] 2.5.3: calculated properties that are listed. One with the ID of a stored property replaces it.
+    private let overrides: [UInt16: () throws -> Any?]
     /// [MS-PST] 2.5.3.4: calculated properties whose List behavior is NEVER. They can be read with
     /// getProperty, but getAllProperties and descriptions leave them out.
-    private var unlistedFactories: [UInt16: () throws -> Any?]
+    private let unlistedFactories: [UInt16: () throws -> Any?]
+    private let lock = Lock()
     private var cachedProperties: [UInt16: Any?] = [:]
-    
+
+    /// The IDs of every property `getAllProperties` returns, in ascending order, without reading any of them.
+    public var propertyIds: [UInt16] {
+        if overrides.isEmpty {
+            return source.ids
+        }
+
+        return source.ids.filter { overrides[$0] == nil }.merged(with: overrides.keys.sorted())
+    }
+
+    /// Calls `body` with each listed property and what reads it.
+    private func forEachListed(_ body: (UInt16, () throws -> Any?) -> Void) {
+        let source = self.source
+        for id in source.ids where overrides[id] == nil {
+            body(id) { try source.value(id: id) }
+        }
+        for (id, factory) in overrides {
+            body(id, factory)
+        }
+    }
+
     /// Every property that can be read. As with MAPI's GetProps, a value that can't be read, for example
     /// because the block holding it is damaged, is left out and the rest are still returned:
     /// `getAllProperties(unreadable:)` says which were left out and why.
@@ -36,11 +90,11 @@ public class PropertiesReader {
     /// error reading it gave.
     public func getAllProperties(unreadable: inout [UInt16: Error]) -> [UInt16: Any?] {
         var properties: [UInt16: Any] = [:]
-        properties.reserveCapacity(propertyFactories.count)
+        properties.reserveCapacity(source.ids.count + overrides.count)
 
-        for (id, factory) in propertyFactories {
+        forEachListed { id, read in
             do {
-                properties[id] = try factory()
+                properties[id] = try read()
             } catch {
                 unreadable[id] = error
             }
@@ -53,11 +107,11 @@ public class PropertiesReader {
     /// rather than failing the whole read.
     internal func describableProperties() -> [UInt16: Any?] {
         var properties: [UInt16: Any] = [:]
-        properties.reserveCapacity(propertyFactories.count)
+        properties.reserveCapacity(source.ids.count + overrides.count)
 
-        for (id, factory) in propertyFactories {
+        forEachListed { id, read in
             do {
-                properties[id] = try factory()
+                properties[id] = try read()
             } catch {
                 properties[id] = "<unreadable: \(error)>"
             }
@@ -68,32 +122,76 @@ public class PropertiesReader {
 
     /// Whether the property is present, without reading it.
     public func hasProperty(id: UInt16) -> Bool {
-        return propertyFactories[id] != nil || unlistedFactories[id] != nil
+        return overrides[id] != nil || source.contains(id: id) || unlistedFactories[id] != nil
     }
 
     /// Returns a reader with these properties plus `overrides`, which replace any property with the
-    /// same ID, and `unlisted`, which can be read but aren't listed.
+    /// same ID, and `unlisted`, which can be read but aren't listed. The stored properties are shared, not copied.
     internal func adding(_ overrides: [UInt16: () throws -> Any?], unlisted: [UInt16: () throws -> Any?] = [:]) -> PropertiesReader {
-        return PropertiesReader(propertyFactories: propertyFactories.merging(overrides) { $1 },
-                                unlistedFactories: unlistedFactories.merging(unlisted) { $1 })
+        return PropertiesReader(source: source,
+                                overrides: self.overrides.merging(overrides) { $1 },
+                                unlisted: unlistedFactories.merging(unlisted) { $1 })
     }
 
+    /// Whether the property's value is the stored one, rather than calculated or missing.
+    internal func isStored(id: UInt16) -> Bool {
+        return overrides[id] == nil && source.contains(id: id)
+    }
+
+    /// What reads the property, if it's present.
     internal func factory(id: UInt16) -> (() throws -> Any?)? {
-        return propertyFactories[id] ?? unlistedFactories[id]
+        if let factory = overrides[id] {
+            return factory
+        }
+        if source.contains(id: id) {
+            let source = self.source
+            return { try source.value(id: id) }
+        }
+
+        return unlistedFactories[id]
     }
 
     public func getProperty(id: UInt16) throws -> Any? {
-        if let cachedProperty = cachedProperties[id] {
+        if let cachedProperty = lock.withLock({ cachedProperties[id] }) {
             return cachedProperty
         }
-        
-        guard let propertyFactory = propertyFactories[id] ?? unlistedFactories[id] else {
-            cachedProperties[id] = nil
-            return nil
+
+        // Read outside the lock, since reading one property can read others. Two threads reading the same
+        // property at once both read it, and get equal values.
+        let value: Any?
+        if let factory = overrides[id] {
+            value = try factory()
+        } else if source.contains(id: id) {
+            value = try source.value(id: id)
+        } else if let factory = unlistedFactories[id] {
+            value = try factory()
+        } else {
+            value = nil
         }
-        
-        let value = try propertyFactory()
-        cachedProperties[id] = value
+
+        lock.withLock { cachedProperties[id] = value }
         return value
+    }
+}
+
+private extension Array where Element == UInt16 {
+    /// Merges two ascending arrays that have no ID in common.
+    func merged(with other: [UInt16]) -> [UInt16] {
+        var result: [UInt16] = []
+        result.reserveCapacity(count + other.count)
+        var i = 0
+        var j = 0
+        while i < count && j < other.count {
+            if self[i] < other[j] {
+                result.append(self[i])
+                i += 1
+            } else {
+                result.append(other[j])
+                j += 1
+            }
+        }
+        result.append(contentsOf: self[i...])
+        result.append(contentsOf: other[j...])
+        return result
     }
 }

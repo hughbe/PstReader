@@ -1,0 +1,52 @@
+{
+  "object": {
+    "pins": [
+      {
+        "package": "CompressedRtf",
+        "repositoryURL": "https://github.com/hughbe/CompressedRtf",
+        "state": {
+          "branch": null,
+          "revision": "dfc58dfb5a2aa1a2ae39215ac3f68a4f1df5ae8f",
+          "version": "1.1.0"
+        }
+      },
+      {
+        "package": "DataStream",
+        "repositoryURL": "https://github.com/hughbe/DataStream",
+        "state": {
+          "branch": null,
+          "revision": "74a6e1590c246d250af5857e79fd1186f49116ba",
+          "version": "2.1.2"
+        }
+      },
+      {
+        "package": "BitField",
+        "repositoryURL": "https://github.com/hughbe/SwiftBitField",
+        "state": {
+          "branch": null,
+          "revision": "58adee709619b00175ad660cf0755fd2cd0d7af1",
+          "version": "1.0.1"
+        }
+      },
+      {
+        "package": "MAPI",
+        "repositoryURL": "https://github.com/hughbe/SwiftMAPI",
+        "state": {
+          "branch": "signed-integers",
+          "revision": "e9418453636ad09400cde1fb44c4603d2ef9c1bf",
+          "version": null
+        }
+      },
+      {
+        "package": "WindowsDataTypes",
+        "repositoryURL": "https://github.com/hughbe/WindowsDataTypes",
+        "state": {
+          "branch": null,
+          "revision": "495a7269e3638e6d50f4879d8f682815a48e3f27",
+          "version": "1.1.0"
+        }
+      }
+    ]
+  },
+  "version": 1
+}

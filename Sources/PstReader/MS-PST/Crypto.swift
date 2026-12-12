@@ -5,6 +5,7 @@
 //  Created by Hugh Bellamy on 27/09/2020.
 //
 
+import CPstReader
 import Foundation
 
 internal struct Crypto {
@@ -65,50 +66,62 @@ internal struct Crypto {
         0x61, 0xE0, 0xC6, 0xC1, 0x59, 0xAB, 0xBB, 0x58, 0xDE, 0x5F, 0xDF, 0x60, 0x79, 0x7E, 0xB2, 0x8A
     ]
     
-    /// Decodes `count` bytes of `buffer` from `offset`, in place ([MS-PST] 5.1, 5.2). The loops walk the bytes
-    /// through pointers: they run for every byte of every block read, and indexing the arrays would check
-    /// bounds on each byte, which in a debug build is most of the time spent reading a file.
+    /// Decodes `count` bytes of `buffer` from `offset`, in place ([MS-PST] 5.1, 5.2).
     public static func decrypt(buffer: inout [UInt8], method: CryptMethod, key: UInt32, offset: Int, count: Int) throws {
         guard offset >= 0, count >= 0, offset <= buffer.count - count else {
             throw PstReadError.offsetOutOfRange(offset: UInt64(clamping: offset))
         }
+        guard count > 0, method != .none else {
+            if method == .windowsInformationProtection {
+                throw PstReadError.unsupportedWindowsInformationProtection
+            }
+            return
+        }
 
+        try buffer.withUnsafeMutableBytes { bytes in
+            try decrypt(from: UnsafeRawPointer(bytes.baseAddress! + offset), to: bytes.baseAddress! + offset, count: count, method: method, key: key)
+        }
+    }
+
+    /// Decodes `count` bytes from `source` into `destination` ([MS-PST] 5.1, 5.2), which may be the same bytes,
+    /// so that a block is decoded as it's copied out of the file. The loops walk the bytes through pointers: they
+    /// run for every byte of every block read, and indexing the arrays would check bounds on each byte, which in a
+    /// debug build is most of the time spent reading a file.
+    static func decrypt(from source: UnsafeRawPointer, to destination: UnsafeMutableRawPointer, count: Int, method: CryptMethod, key: UInt32) throws {
+        guard count > 0 else {
+            return
+        }
+
+        var source = source.assumingMemoryBound(to: UInt8.self)
+        var p = destination.assumingMemoryBound(to: UInt8.self)
+        let end = p + count
         switch method {
         case .none:
-            return
+            if UnsafeRawPointer(p) != UnsafeRawPointer(source) {
+                destination.copyMemory(from: source, byteCount: count)
+            }
         case .permute:
-            guard count > 0 else { return }
-            buffer.withUnsafeMutableBufferPointer { bytes in
-                mpbbI.withUnsafeBufferPointer { i in
-                    var p = bytes.baseAddress! + offset
-                    let end = p + count
-                    while p < end {
-                        p.pointee = i[Int(p.pointee)]
-                        p += 1
-                    }
-                }
+            mpbbI.withUnsafeBufferPointer { i in
+                cpstreader_substitute(i.baseAddress!, source, p, count)
             }
         case .cyclic:
-            guard count > 0 else { return }
             // [MS-PST] 5.2: w = (WORD)(dwKey ^ (dwKey >> 16)), a truncating cast.
             var salt = UInt16(truncatingIfNeeded: key ^ (key >> 16))
-            buffer.withUnsafeMutableBufferPointer { bytes in
-                mpbbR.withUnsafeBufferPointer { r in
-                    mpbbS.withUnsafeBufferPointer { s in
-                        mpbbI.withUnsafeBufferPointer { i in
-                            var p = bytes.baseAddress! + offset
-                            let end = p + count
-                            while p < end {
-                                let lowerSalt = UInt8(truncatingIfNeeded: salt)
-                                let upperSalt = UInt8(truncatingIfNeeded: salt >> 8)
-                                var b = p.pointee &+ lowerSalt
-                                b = r[Int(b)] &+ upperSalt
-                                b = s[Int(b)] &- upperSalt
-                                b = i[Int(b)] &- lowerSalt
-                                p.pointee = b
-                                salt &+= 1
-                                p += 1
-                            }
+            mpbbR.withUnsafeBufferPointer { r in
+                mpbbS.withUnsafeBufferPointer { s in
+                    mpbbI.withUnsafeBufferPointer { i in
+                        let r = r.baseAddress!, s = s.baseAddress!, i = i.baseAddress!
+                        while p < end {
+                            let lowerSalt = UInt8(truncatingIfNeeded: salt)
+                            let upperSalt = UInt8(truncatingIfNeeded: salt >> 8)
+                            var b = source.pointee &+ lowerSalt
+                            b = r[Int(b)] &+ upperSalt
+                            b = s[Int(b)] &- upperSalt
+                            b = i[Int(b)] &- lowerSalt
+                            p.pointee = b
+                            salt &+= 1
+                            p += 1
+                            source += 1
                         }
                     }
                 }
