@@ -101,7 +101,7 @@ internal extension LTP {
         }
         
         func readValue(column: TCOLDESC, blockDataStream: inout DataStream, rowOffset: Int, codePage: UInt32?) throws -> Any? {
-            blockDataStream.position = rowOffset + Int(column.ibData)
+            try blockDataStream.seek(to: rowOffset + Int(column.ibData))
             func readData<T>(hnid: HNID, readFunc: (inout DataStream, Int) throws -> T) throws -> T? {
                 return try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: hnid, readFunc: readFunc)
             }
@@ -266,7 +266,7 @@ internal extension LTP {
                 return try FILETIME(dataStream: &blockDataStream).date
             case .guid:
                 if column.cbData != 4 {
-                    throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
@@ -277,7 +277,7 @@ internal extension LTP {
                 return try readData(hnid: hnid) { (dataStream, count) in try GUID(dataStream: &dataStream) }
             case .serverId:
                 if column.cbData != 4 {
-                    throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
@@ -291,7 +291,7 @@ internal extension LTP {
                 }
             case .restriction:
                 if column.cbData != 4 {
-                    throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
@@ -299,10 +299,10 @@ internal extension LTP {
                     return nil
                 }
 
-                return try readData(hnid: hnid) { (dataStream, count) in try Restriction(dataStream: &dataStream, standard: false) }
+                return try readData(hnid: hnid) { (dataStream, count) in try Restriction(dataStream: &dataStream, standard: true) }
             case .ruleAction:
                 if column.cbData != 4 {
-                    throw PstReadError.invalidPropertySize(expected: 8, actual: column.cbData)
+                    throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
                 }
                 
                 let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
@@ -310,17 +310,9 @@ internal extension LTP {
                     return nil
                 }
 
-                return try readData(hnid: hnid) { (dataStream, count) in
-                    let count: UInt16 = try dataStream.read(endianess: .littleEndian)
-                    var actions: [RuleAction] = []
-                    actions.reserveCapacity(Int(count))
-                    for _ in 0..<count {
-                    	let action = try RuleAction(dataStream: &dataStream, standard: true)
-                        actions.append(action)
-                    }
-                    
-                    return actions
-                }
+                // [MS-OXCDATA] 2.11.1: a PtypRuleAction value is one RuleAction structure ([MS-OXORULE] 2.2.5),
+                // whose NoOfActions field counts the action blocks that follow.
+                return try readData(hnid: hnid) { (dataStream, count) in try RuleAction(dataStream: &dataStream, standard: true) }
             case .binary:
                 if column.cbData != 4 {
                     throw PstReadError.invalidPropertySize(expected: 4, actual: column.cbData)
@@ -425,6 +417,10 @@ internal extension LTP {
             let rgCEBSize = Int((Float(tcInfo.cCols) / 8).rounded(.up))
             
             let rowsPerBlock = (ndb.type.blockSize - UInt32(ndb.type.blockTrailerSize)) / UInt32(tcInfo.rgib.bm)
+            // A row wider than a block can't be stored.
+            if rowsPerBlock == 0 {
+                throw PstReadError.invalidRgib(b4: tcInfo.rgib.b4, b2: tcInfo.rgib.b2, b1: tcInfo.rgib.b1, bm: tcInfo.rgib.bm)
+            }
             
             var rows: [TableRow] = []
             rows.reserveCapacity(bTreeOnHeap.bthList.count)
@@ -443,7 +439,7 @@ internal extension LTP {
                 
                 // Read the column existence data
                 var blockDataStream = DataStream(dataBlock.buffer)
-                blockDataStream.position = readPosition
+                try blockDataStream.seek(to: readPosition)
                 
                 let rgCEB = try blockDataStream.readBytes(count: rgCEBSize)
                 // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.

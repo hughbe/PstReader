@@ -92,7 +92,7 @@ public class PstFile {
         }
         
         public var description: String {
-            return propertiesString(properties: try! properties.getAllProperties(), namedProperties: file.namedProperties?.properties)
+            return propertiesDescription
         }
     }
     
@@ -162,26 +162,34 @@ public class PstFile {
             return children.first { $0.displayName == child }
         }
 
+        /// The folder, its subfolders and their messages. Parts that can't be read are described
+        /// by their error instead.
         public var description: String {
-            func dumpFolder(folder: Folder, level: Int) -> String {
-                var s = propertiesString(properties: try! properties.getAllProperties(), namedProperties: file.namedProperties?.properties) + "\n"
-                
-                for child in folder.children {
-                    s += dumpFolder(folder: child, level: level + 1)
-                }
-                
-                for message in try! folder.getMessages() {
-                    s += try! message.getMessageDetails().description
-                }
-                
-                for content in try! folder.getAssociatedContents() {
-                    s += try! content.getMessageDetails().description
+            var s = propertiesDescription + "\n"
+
+            for child in children {
+                s += child.description
+            }
+
+            for (name, readMessages) in [("messages", getMessages), ("associated contents", getAssociatedContents)] {
+                let messages: [Message]
+                do {
+                    messages = try readMessages()
+                } catch {
+                    s += "<unreadable \(name): \(error)>\n"
+                    continue
                 }
 
-                return s
+                for message in messages {
+                    do {
+                        s += try message.getMessageDetails().description
+                    } catch {
+                        s += message.description + "<unreadable message: \(error)>\n"
+                    }
+                }
             }
-            
-            return dumpFolder(folder: self, level: 0)
+
+            return s
         }
     }
     
@@ -319,7 +327,7 @@ public class PstFile {
         
         public var description: String {
             var s = "--- Message ---\n"
-            s += propertiesString(properties: try! properties.getAllProperties(), namedProperties: file.namedProperties?.properties)
+            s += propertiesDescription
             for (offset, recipient) in recipients.enumerated() {
                 s += "\n--- Recipient[\(offset)] ---\n"
                 s += recipient.description
@@ -327,7 +335,11 @@ public class PstFile {
             
             for (offset, attachment) in attachments.enumerated() {
                 s += "\n--- Attachment[\(offset)] ---\n"
-                s += try! attachment.getAttachmentDetails().description
+                do {
+                    s += try attachment.getAttachmentDetails().description
+                } catch {
+                    s += attachment.description + "\n<unreadable attachment: \(error)>"
+                }
             }
             
             return s + "\n"
@@ -347,7 +359,7 @@ public class PstFile {
         }
         
         public var description: String {
-            return propertiesString(properties: try! properties.getAllProperties(), namedProperties: file.namedProperties?.properties)
+            return propertiesDescription
         }
     }
     
@@ -416,7 +428,7 @@ public class PstFile {
         }
         
         public var description: String {
-            return propertiesString(properties: try! properties.getAllProperties(), namedProperties: file.namedProperties?.properties)
+            return propertiesDescription
         }
     }
 }

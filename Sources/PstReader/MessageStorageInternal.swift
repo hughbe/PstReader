@@ -13,6 +13,12 @@ internal protocol MessageStorageInternal: MessageStorage {
 }
 
 extension MessageStorageInternal {
+    /// Every property as text, for `description`. A property that can't be read is shown as its
+    /// error, so describing damaged data never traps.
+    internal var propertiesDescription: String {
+        return propertiesString(properties: properties.describableProperties(), namedProperties: file.namedProperties?.properties)
+    }
+
     public func getProperty<T>(id: UInt16) -> T? {
         return try? properties.getProperty(id: id) as? T
     }

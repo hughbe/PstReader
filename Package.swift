@@ -11,11 +11,10 @@ let package = Package(
             targets: ["PstReader"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/hughbe/DataStream", from: "2.0.0"),
-        .package(url: "https://github.com/hughbe/WindowsDataTypes", from: "1.0.0"),
-        .package(name: "MAPI", url: "https://github.com/hughbe/SwiftMAPI", from: "1.3.1"),
+        .package(url: "https://github.com/hughbe/DataStream", from: "2.1.1"),
+        .package(url: "https://github.com/hughbe/WindowsDataTypes", from: "1.1.0"),
+        .package(name: "MAPI", url: "https://github.com/hughbe/SwiftMAPI", from: "2.0.1"),
         .package(url: "https://github.com/hughbe/CompressedRtf", from: "1.1.0"),
-        //.package(name: "MAPI", path: "../SwiftMAPI"),
     ],
     targets: [
         .target(
@@ -23,7 +22,7 @@ let package = Package(
             dependencies: ["CompressedRtf", "DataStream", "MAPI", "WindowsDataTypes"]),
         .testTarget(
             name: "PstReaderTests",
-            dependencies: ["PstReader", "DataStream"],
+            dependencies: ["PstReader", "DataStream", .product(name: "MAPITestSupport", package: "MAPI")],
             resources: [.process("Resources")]),
     ]
 )

@@ -71,7 +71,7 @@ internal struct SLBLOCK: CustomDebugStringConvertible {
         let totalSize = (dataStream.position - position) + type.blockTrailerSize
         if (totalSize % 64) != 0 {
             let paddingSize =
-            dataStream.position += paddingSize
+            try dataStream.seek(to: dataStream.position + paddingSize)
         }
         
         /// blockTrailer (ANSI: 12 bytes; Unicode: 16 bytes): A BLOCKTRAILER structure (section

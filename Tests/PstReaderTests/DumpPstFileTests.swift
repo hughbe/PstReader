@@ -8,6 +8,7 @@
 import DataStream
 import MAPI
 import XCTest
+import MAPITestSupport
 @testable import PstReader
 
 final class DumpPstFileTests: XCTestCase {

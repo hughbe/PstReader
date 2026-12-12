@@ -26,6 +26,23 @@ public class PropertiesReader {
         return properties
     }
 
+    /// Every property, for describing: one that throws is replaced by a string naming the error
+    /// rather than failing the whole read.
+    internal func describableProperties() -> [UInt16: Any?] {
+        var properties: [UInt16: Any] = [:]
+        properties.reserveCapacity(propertyFactories.count)
+
+        for (id, factory) in propertyFactories {
+            do {
+                properties[id] = try factory()
+            } catch {
+                properties[id] = "<unreadable: \(error)>"
+            }
+        }
+
+        return properties
+    }
+
     /// Whether the property is present, without reading it.
     public func hasProperty(id: UInt16) -> Bool {
         return propertyFactories[id] != nil

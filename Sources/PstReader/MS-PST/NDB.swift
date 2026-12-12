@@ -56,7 +56,7 @@ internal class NDB {
             throw PstReadError.offsetOutOfRange(offset: offset.rawValue)
         }
 
-        dataStream.position = Int(offset.rawValue)
+        try dataStream.seek(to: Int(offset.rawValue))
     }
 
     /// [MS-PST] 2.2.2.7.7: a BTree has at most 8 levels, each page sits one level below its parent,
@@ -80,7 +80,7 @@ internal class NDB {
 
         var entriesDataStream = DataStream(page.rgentries)
         for i in 0..<Int(page.cEnt) {
-            entriesDataStream.position = i * Int(page.cbEnt)
+            try entriesDataStream.seek(to: i * Int(page.cbEnt))
             if page.cLevel > 0 {
                 let entry = try BTENTRY(dataStream: &entriesDataStream, type: type)
                 let intermediate = TreeIntermediate(key: entry.btkey, depth: parent.depth + 1)
@@ -171,7 +171,7 @@ internal class NDB {
         }
         
         let cLevel: UInt8 = try blockDataStream.read()
-        blockDataStream.position = position
+        try blockDataStream.seek(to: position)
         switch cLevel {
         case 0x01 where !allowSIBLOCK:
             // [MS-PST] 2.2.2.8.3.3.2.1: an SIENTRY points to an SLBLOCK.
@@ -223,7 +223,7 @@ internal class NDB {
             }
             
             let cLevel: UInt8 = try blockDataStream.read()
-            blockDataStream.position = position
+            try blockDataStream.seek(to: position)
             guard cLevel >= 1 && cLevel <= maxLevel else {
                 throw PstReadError.invalidCLevel(cLevel: cLevel)
             }

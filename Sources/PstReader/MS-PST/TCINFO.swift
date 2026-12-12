@@ -47,6 +47,12 @@ internal struct TCINFO: CustomDebugStringConvertible {
             b1: try dataStream.read(endianess: .littleEndian),
             bm: try dataStream.read(endianess: .littleEndian)
         )
+
+        // The groups are laid out in this order, so their ending offsets can't decrease, and TCI_bm is
+        // the row size, which can't be zero.
+        guard rgib.b4 <= rgib.b2, rgib.b2 <= rgib.b1, rgib.b1 <= rgib.bm, rgib.bm > 0 else {
+            throw PstReadError.invalidRgib(b4: rgib.b4, b2: rgib.b2, b1: rgib.b1, bm: rgib.bm)
+        }
         
         // hidRowIndex (4 bytes): HID to the Row ID BTH. The Row ID BTH contains (RowID, RowIndex)
         // value pairs that correspond to each row of the TC. The RowID is a value that is associated with the
