@@ -55,7 +55,7 @@ final class RobustnessAndMessagingTests: XCTestCase {
         XCTAssertNoThrow(try NDB(dataStream: &good).readBlocks(dataBid: try bid(250)))
 
         var bad = DataStream(patched(data, at: 52104, withUnsafeBytes(of: UInt64(250).littleEndian) { [UInt8]($0) }))
-        let ndb = try NDB(dataStream: &bad)
+        let ndb = try NDB(dataStream: &bad, checksIntegrity: false)
         XCTAssertThrowsError(try ndb.readBlocks(dataBid: try bid(250)))
     }
 
@@ -68,7 +68,7 @@ final class RobustnessAndMessagingTests: XCTestCase {
         XCTAssertEqual([0x02, 0x00], [UInt8](data[32128..<32130]))
         let selfReference = withUnsafeBytes(of: UInt64(1398).littleEndian) { [UInt8]($0) }
         var bad = DataStream(patched(patched(data, at: 32129, [0x01]), at: 32144, selfReference))
-        let ndb = try NDB(dataStream: &bad)
+        let ndb = try NDB(dataStream: &bad, checksIntegrity: false)
         XCTAssertThrowsError(try ndb.readSubNodeBTree(bid: try bid(1398)))
     }
 
@@ -173,6 +173,81 @@ final class RobustnessAndMessagingTests: XCTestCase {
         XCTAssertGreaterThan(withAttachments, 0)
     }
 
+    /// A folder whose property context is damaged is still listed, without its stored properties, and its
+    /// messages are still read, as Outlook 97's MSPST32 does. Here a byte of the Inbox PC's page map is changed,
+    /// so one of its allocations ends past the map.
+    func testFolderWithDamagedPropertiesIsStillRead() throws {
+        // getData maps the file read-only, so change a copy.
+        var bytes = [UInt8](try getData(name: "outlook97_attachments"))
+        // Block 0x1A8 (the Inbox's PC, NID 0x8082) is at 24704; byte 86 is rgibAlloc[2] of its HNPAGEMAP.
+        bytes[24704 + 86] ^= 0x5A
+        // Checked, the block's CRC already rejects it; this tests the heap's own checks.
+        let pst = try PstFile(data: Data(bytes), options: .skipIntegrityChecks)
+        let top = try XCTUnwrap(pst.rootFolder?.children.first { $0.displayName == "Top of Personal Folders" })
+        let inbox = try XCTUnwrap(top.children.first { $0.nid.rawValue == 0x8082 })
+        XCTAssertNil(inbox.displayName)
+        guard case PstReadError.invalidHid = try XCTUnwrap(inbox.propertiesError) else {
+            return XCTFail("Unexpected error: \(String(describing: inbox.propertiesError))")
+        }
+        XCTAssertFalse(try inbox.getMessages().isEmpty)
+    }
+
+    /// A folder whose hierarchy table is damaged is still read, without subfolders, and its parent and
+    /// siblings are unaffected. Block 0x1AC, at 56128, is the hierarchy table of "Top of Personal Folders".
+    func testFolderWithDamagedHierarchyTableIsStillRead() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_attachments"))
+        bytes[56128 + 10] ^= 0x01
+        let pst = try PstFile(data: Data(bytes))
+        let root = try XCTUnwrap(pst.rootFolder)
+        XCTAssertNil(root.subfoldersError)
+        XCTAssertTrue(root.children.contains { $0.displayName == "Search Root" })
+        let top = try XCTUnwrap(root.children.first { $0.displayName == "Top of Personal Folders" })
+        guard case PstReadError.invalidBlock(bid: 0x1AC, offset: UInt64(56128)) = try XCTUnwrap(top.subfoldersError) else {
+            return XCTFail("Unexpected error: \(String(describing: top.subfoldersError))")
+        }
+        XCTAssertEqual([], top.children.map(\.displayName))
+    }
+
+    /// A damaged hierarchy table is an error even for a folder that says it has no subfolders, as with
+    /// Outlook 97's MSPST32. In this file the leaf folders' empty hierarchy tables share block 0x4, at 22528;
+    /// byte 17 is in its HN's page map.
+    func testDamagedHierarchyTableOfFolderWithoutSubfoldersIsAnError() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_attachments"))
+        bytes[22528 + 17] ^= 0x5A
+        let pst = try PstFile(data: Data(bytes))
+        let top = try XCTUnwrap(pst.rootFolder?.children.first { $0.displayName == "Top of Personal Folders" })
+        let inbox = try XCTUnwrap(top.children.first { $0.displayName == "Inbox" })
+        XCTAssertEqual(false, inbox.subfolders)
+        guard case PstReadError.invalidBlock(bid: 0x4, offset: 22528) = try XCTUnwrap(inbox.subfoldersError) else {
+            return XCTFail("Unexpected error: \(String(describing: inbox.subfoldersError))")
+        }
+        XCTAssertEqual([], inbox.children.map(\.displayName))
+        XCTAssertFalse(try inbox.getMessages().isEmpty)
+    }
+
+    /// Later versions of Outlook write some search folders' contents tables as 0xAC tables, which MS-PST
+    /// reserves but doesn't describe (libpff's "ac table"). Outlook 97's MSPST32 can't read them either.
+    /// The rows must agree with the messages' own properties.
+    func testSearchContentsTableWithMoreColumnsThanTCINFOHolds() throws {
+        let pst = try PstFile(data: try getData(name: "aspose_Outlook"))
+        let folder = try pst.getFolder(nid: NID(rawValue: 0x723))
+        XCTAssertTrue(folder.isSearchFolder)
+        let messages = try folder.getMessages()
+        XCTAssertEqual(17, messages.count)
+        XCTAssertEqual(17, folder.contentCount)
+        for message in messages {
+            let details = try message.getMessageDetails()
+            XCTAssertEqual(details.subject, message.subject)
+            XCTAssertEqual(details.messageClass, message.messageClass)
+            XCTAssertEqual(details.messageDeliveryTime, message.messageDeliveryTime)
+        }
+        XCTAssertEqual(["LocalFreebusy", "message 1", "message 2"], messages.prefix(3).map { $0.subject ?? "" })
+
+        // An empty one.
+        let empty = try PstFile(data: try getData(name: "Personal Folders")).getFolder(nid: NID(rawValue: 0x723))
+        XCTAssertEqual(0, try empty.getMessages().count)
+    }
+
     /// [MS-PST] 2.5.3 SPGET_MSGSTATUS: PidTagMessageStatus comes from the contents table, so the
     /// detailed message must keep it.
     func testMessageStatusSurvivesGetMessageDetails() throws {
@@ -182,7 +257,7 @@ final class RobustnessAndMessagingTests: XCTestCase {
         var checked = 0
         for folder in allFolders(root) where !folder.isSearchFolder {
             for message in try folder.getMessages() {
-                guard let status: UInt32 = message.getProperty(id: .tagMessageStatus) else {
+                guard let status: Int32 = message.getProperty(id: .tagMessageStatus) else {
                     continue
                 }
 

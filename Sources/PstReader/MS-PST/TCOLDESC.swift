@@ -16,7 +16,18 @@ internal struct TCOLDESC: CustomDebugStringConvertible {
     public let tag: PropertyTag
     public let ibData: UInt16
     public let cbData: UInt8
-    public let iBit: UInt8
+    public let iBit: UInt16
+    /// The subnode holding the heap this column's variable-size values point into, for a column of an
+    /// 0xAC table that has one (libpff's "a5 table"). Otherwise they point into the table's own heap.
+    public let valuesNid: NID?
+
+    init(tag: PropertyTag, ibData: UInt16, cbData: UInt8, iBit: UInt16, valuesNid: NID?) {
+        self.tag = tag
+        self.ibData = ibData
+        self.cbData = cbData
+        self.iBit = iBit
+        self.valuesNid = valuesNid
+    }
 
     public init(dataStream: inout DataStream) throws {
         /// tag (4 bytes): This field specifies that 32-bit tag that is associated with the column.
@@ -36,7 +47,8 @@ internal struct TCOLDESC: CustomDebugStringConvertible {
         /// iBit (1 byte): Cell Existence Bitmap Index. This value is the 0-based index into the CEB bit that
         /// corresponds to this Column. A detailed explanation of the mapping mechanism will be discussed in
         /// section 2.3.4.4.1.
-        self.iBit = try dataStream.read()
+        self.iBit = UInt16(try dataStream.read() as UInt8)
+        self.valuesNid = nil
     }
     
     public var debugDescription: String {

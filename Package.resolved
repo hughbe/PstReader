@@ -15,8 +15,8 @@
         "repositoryURL": "https://github.com/hughbe/DataStream",
         "state": {
           "branch": null,
-          "revision": "7e222b4c11940549154db309d93398be2161636b",
-          "version": "2.1.1"
+          "revision": "74a6e1590c246d250af5857e79fd1186f49116ba",
+          "version": "2.1.2"
         }
       },
       {
@@ -32,9 +32,9 @@
         "package": "MAPI",
         "repositoryURL": "https://github.com/hughbe/SwiftMAPI",
         "state": {
-          "branch": null,
-          "revision": "0a22f2df77c92c270756eb1e8774044cd3132bab",
-          "version": "2.0.2"
+          "branch": "signed-integers",
+          "revision": "e9418453636ad09400cde1fb44c4603d2ef9c1bf",
+          "version": null
         }
       },
       {

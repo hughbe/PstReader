@@ -9,8 +9,10 @@ each recipe wrote.
 import hashlib
 import json
 import os
+import struct
 import sys
 import time
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mspst  # noqa: E402
@@ -233,6 +235,45 @@ def password() -> bytes:
     return store.close(password="café")
 
 
+def ms_pst_crc(data: bytes) -> int:
+    """[MS-PST] 5.3's CRC-32: zlib's polynomial, seeded with 0 and with no final XOR."""
+    return zlib.crc32(data, 0xFFFFFFFF) ^ 0xFFFFFFFF
+
+
+def ansi_block(data: bytes, bid: int):
+    """The offset and size of an ANSI PST's block, found through the BBT ([MS-PST] 2.2.2.7)."""
+    def walk(ib: int):
+        c_ent, cb_ent, level = data[ib + 496], data[ib + 498], data[ib + 499]
+        entries = [struct.unpack_from("<III", data, ib + i * cb_ent) for i in range(c_ent)]
+        if level == 0:
+            return next(((e[1], e[2] & 0xFFFF) for e in entries if e[0] & ~1 == bid), None)
+        below = [e for e in entries if e[0] <= bid]
+        return walk(below[-1][2]) if below else None
+    return walk(struct.unpack_from("<I", data, 0xA4 + 32)[0])
+
+
+def zero_row_size() -> bytes:
+    """outlook97_attachments.pst with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its
+    empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the
+    table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md."""
+    data = bytearray(open(os.path.join(OUT, "outlook97_attachments.pst"), "rb").read())
+    assert data[461] == 0, "the block is changed as stored, so the file mustn't be encrypted"
+    ib, cb = ansi_block(data, 0x4)
+    ib_hnpm, signature, client_signature, hid_user_root = struct.unpack_from("<HBBI", data, ib)
+    assert (signature, client_signature) == (0xEC, 0x7C), "block 0x4 is a table context's heap"
+    # The heap item hid_user_root points at is the TCINFO: bType, cCols, then rgib[TCI_4b, TCI_2b, TCI_1b, TCI_bm].
+    index = (hid_user_root >> 5) - 1
+    tcinfo = ib + struct.unpack_from("<H", data, ib + ib_hnpm + 4 + 2 * index)[0]
+    assert data[tcinfo] == 0x7C and struct.unpack_from("<H", data, tcinfo + 8)[0] != 0
+    struct.pack_into("<H", data, tcinfo + 8, 0)
+    trailer = ib + (cb + 12 + 63) // 64 * 64 - 12
+    struct.pack_into("<I", data, trailer + 8, ms_pst_crc(bytes(data[ib:ib + cb])))
+    return bytes(data)
+
+
+zero_row_size.writer = "generate.py, by changing outlook97_attachments.pst"
+
+
 RECIPES = {
     "empty": empty,
     "encryption_none": encryption_none,
@@ -248,6 +289,8 @@ RECIPES = {
     "named_properties": named_properties,
     "deleted": deleted,
     "password": password,
+    # Made from outlook97_attachments.pst, so it comes after it.
+    "zero_row_size": zero_row_size,
 }
 
 
@@ -263,7 +306,8 @@ def main(names) -> None:
             f.write(data)
         manifest[file] = {"recipe": name, "description": " ".join((RECIPES[name].__doc__ or "").split()),
                           "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                          "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"}
+                          "writer": getattr(RECIPES[name], "writer",
+                                            "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness")}
         print(f"{file}: {len(data):,} bytes in {time.time() - start:.1f} s")
     with open(manifest_path, "w") as f:
         json.dump(dict(sorted(manifest.items())), f, indent=2)

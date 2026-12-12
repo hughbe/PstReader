@@ -50,10 +50,10 @@ internal enum CalculatedProperties {
     static let mfHasAttach: UInt32 = 0x10
 
     /// [MS-OXCSTOR] 2.2.1.5.2 STORE_HAS_SEARCHES.
-    static let storeHasSearches: UInt32 = 0x01000000
+    static let storeHasSearches: Int32 = 0x01000000
 
     /// PidTagObjectType values ([MS-OXCPRPT] 2.2.1.7).
-    enum ObjectType: UInt32 {
+    enum ObjectType: Int32 {
         case store = 0x00000001
         case folder = 0x00000003
         case message = 0x00000005
@@ -61,7 +61,7 @@ internal enum CalculatedProperties {
     }
 
     /// PidTagFolderType values ([MS-OXCFOLD] 2.2.2.2.1.2).
-    enum FolderType: UInt32 {
+    enum FolderType: Int32 {
         case root = 0
         case generic = 1
         case search = 2
@@ -224,7 +224,7 @@ internal enum CalculatedProperties {
             builder.always(entryId) { storeEntryId }
         }
         let hasSearches = store.hasSearches
-        builder.always(storeState) { hasSearches ? storeHasSearches : UInt32(0) }
+        builder.always(storeState) { hasSearches ? storeHasSearches : Int32(0) }
         if let providerUid = store.providerUid {
             builder.always(storeProvider) { providerUid }
         }
@@ -246,10 +246,10 @@ internal enum CalculatedProperties {
         // or PidTagPstHiddenUnread.
         for (count, hidden) in [(contentCount, pstHiddenCount), (contentUnreadCount, pstHiddenUnread)] where properties.hasProperty(id: count) && properties.hasProperty(id: hidden) {
             builder.replace(count) {
-                guard let total = try properties.getProperty(id: count) as? UInt32 else {
+                guard let total = try properties.getProperty(id: count) as? Int32 else {
                     return try properties.getProperty(id: count)
                 }
-                guard let hiddenCount = try properties.getProperty(id: hidden) as? UInt32 else {
+                guard let hiddenCount = try properties.getProperty(id: hidden) as? Int32, hiddenCount > 0 else {
                     return total
                 }
 
@@ -297,16 +297,22 @@ internal enum CalculatedProperties {
         // SPGET_HASATTACH: true if PidTagMessageFlags contains mfHasAttach.
         if properties.hasProperty(id: messageFlags) {
             builder.replace(hasAttachments) {
-                guard let flags = try properties.getProperty(id: messageFlags) as? UInt32 else {
+                guard let flags = try properties.getProperty(id: messageFlags) as? Int32 else {
                     return nil
                 }
 
-                return flags & mfHasAttach != 0
+                return UInt32(bitPattern: flags) & mfHasAttach != 0
             }
         }
 
+        // SPGET_MSGSTATUS, List behavior ALLOW: the contents table's value, listed only if the
+        // message's PC stores the property too.
         if let messageStatus = messageStatus {
-            builder.replace(CalculatedProperties.messageStatus, messageStatus)
+            if properties.hasProperty(id: CalculatedProperties.messageStatus) {
+                builder.replace(CalculatedProperties.messageStatus, messageStatus)
+            } else {
+                builder.unlisted[CalculatedProperties.messageStatus] = messageStatus
+            }
         }
 
         // SPGET_RTF_IN_SYNC: true only if there is an RTF body and PidTagRtfInSync says it's in sync.
@@ -327,25 +333,29 @@ internal enum CalculatedProperties {
         }
 
         // SPGET_CONTENT_FILTER_SCL and SPGET_SECURE_SUBMIT_FLAGS return zero.
-        builder.never(contentFilterSpamConfidenceLevel) { UInt32(0) }
-        builder.never(secureSubmitFlags) { UInt32(0) }
+        builder.never(contentFilterSpamConfidenceLevel) { Int32(0) }
+        builder.never(secureSubmitFlags) { Int32(0) }
 
         // SPGET_BB_PROPTAG: the tag of the best body, RTF (if in sync), then HTML, then plain text.
         let hasHtml = properties.hasProperty(id: html)
         let hasBody = properties.hasProperty(id: body)
         let bodyType: UInt32 = store.isUnicode ? 0x001F : 0x001E
-        builder.never(pstBestBodyProptag) {
+        builder.never(pstBestBodyProptag) { () -> Any? in
+            let tag: UInt32
             if hasRtf, try properties.getProperty(id: rtfInSync) as? Bool == true {
-                return UInt32(rtfCompressed) << 16 | 0x0102
+                tag = UInt32(rtfCompressed) << 16 | 0x0102
             } else if hasHtml {
-                return UInt32(html) << 16 | 0x0102
+                tag = UInt32(html) << 16 | 0x0102
             } else if hasBody {
-                return UInt32(body) << 16 | bodyType
+                tag = UInt32(body) << 16 | bodyType
             } else if hasRtf {
-                return UInt32(rtfCompressed) << 16 | 0x0102
+                tag = UInt32(rtfCompressed) << 16 | 0x0102
+            } else {
+                return nil
             }
 
-            return nil
+            // PidTagPstBestBodyProptag is a PtypInteger32: the tag's bits, signed.
+            return Int32(bitPattern: tag)
         }
 
         return builder.build()
@@ -356,8 +366,8 @@ internal enum CalculatedProperties {
         var builder = Builder(properties)
         addCommon(&builder, store: store, objectType: .attachment, nid: nid, parent: nil)
         // SPGET_LONGNID
-        builder.always(attachNumber) { nid.rawValue }
-        builder.never(secureSubmitFlags) { UInt32(0) }
+        builder.always(attachNumber) { Int32(bitPattern: nid.rawValue) }
+        builder.never(secureSubmitFlags) { Int32(0) }
         return builder.build()
     }
 

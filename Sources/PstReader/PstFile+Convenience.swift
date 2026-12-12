@@ -48,7 +48,7 @@ extension PstFile.Message {
     /// accepts any bytes).
     public var bodyHtmlString: String? {
         guard let data = bodyHtml else { return nil }
-        if let codePage = internetCodepage, let encoding = LTP.encoding(codePage: codePage),
+        if let codePage = internetCodepage, let encoding = LTP.encoding(codePage: UInt32(bitPattern: codePage)),
            let string = String(data: data, encoding: encoding) {
             return string
         }
@@ -99,7 +99,7 @@ extension PstFile.Message {
     public var bccRecipients: String? { displayBcc }
 
     /// Message size in bytes.
-    public var sizeInBytes: UInt32? { messageSize }
+    public var sizeInBytes: Int32? { messageSize }
 }
 
 // MARK: - Folder Convenience
@@ -109,10 +109,10 @@ extension PstFile.Folder {
     public var name: String? { displayName }
 
     /// Number of emails in this folder.
-    public var emailCount: UInt32? { contentCount }
+    public var emailCount: Int32? { contentCount }
 
     /// Number of unread emails.
-    public var unreadCount: UInt32? { contentUnreadCount }
+    public var unreadCount: Int32? { contentUnreadCount }
 
     /// Whether this folder has subfolders.
     public var hasSubfolders: Bool { subfolders ?? false }
@@ -128,7 +128,7 @@ extension PstFile.Attachment {
     public var fileData: Data? { attachDataBinary }
 
     /// The attachment size in bytes.
-    public var sizeInBytes: UInt32? { attachSize }
+    public var sizeInBytes: Int32? { attachSize }
 
     /// The MIME type of the attachment (e.g. "application/pdf").
     public var mimeType: String? { attachMimeTag }

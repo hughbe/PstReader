@@ -6,6 +6,7 @@
 //
 
 import DataStream
+import MAPI
 
 /// [MS-PST] 2.3.4.1 TCINFO
 /// TCINFO is the header structure for the TC. The TCINFO is accessed using the hidUserRoot field in the
@@ -13,7 +14,7 @@ import DataStream
 /// data.
 internal struct TCINFO: CustomDebugStringConvertible {
     public let bType: ClientSignature
-    public let cCols: UInt8
+    public let cCols: UInt16
     public let rgib: (b4: UInt16, b2: UInt16, b1: UInt16, bm: UInt16)
     public let hidRowIndex: HID
     public let hnidRows: HNID
@@ -30,7 +31,7 @@ internal struct TCINFO: CustomDebugStringConvertible {
         self.bType = bType
         
         /// cCols (1 byte): Column count. This specifies the number of columns in the TC.
-        self.cCols = try dataStream.read()
+        self.cCols = UInt16(try dataStream.read() as UInt8)
         
         /// rgib (8 bytes): This is an array of 4 16-bit values that specify the offsets of various groups of data in
         /// the actual row data. The application of this array is specified in section 2.3.4.4, which covers the
@@ -78,6 +79,75 @@ internal struct TCINFO: CustomDebugStringConvertible {
             rgTCOLDESC.append(coldesc)
         }
         
+        self.rgTCOLDESC = rgTCOLDESC
+    }
+
+    /// The header of an 0xAC table, which later versions of Outlook write for tables, such as some search
+    /// folders' contents tables, with more columns than a TCINFO can describe. MS-PST reserves 0xAC and
+    /// doesn't describe it; this layout is libpff's ("The ac table" in its PFF format notes), checked against
+    /// the test files. The header is 40 bytes:
+    /// Offset | Size | Field
+    /// 0      | 1    | bType, 0xAC
+    /// 1      | 1    | unknown, zero
+    /// 2      | 8    | rgib, as in TCINFO
+    /// 10     | 4    | hidRowIndex, as in TCINFO
+    /// 14     | 4    | hnidRows, as in TCINFO
+    /// 18     | 4    | unknown, zero (hidIndex in TCINFO)
+    /// 22     | 2    | column count
+    /// 24     | 4    | NID of the subnode holding the column definitions
+    /// 28     | 12   | unknown
+    /// Each column definition is 16 bytes: the property tag (4), ibData (2), cbData (2), iBit (2), 2 unknown
+    /// bytes, and the NID of a subnode whose heap holds the column's variable-size values, or zero.
+    /// - Parameter columnDefinitions: reads the data of a subnode of the table's node.
+    init(acDataStream dataStream: inout DataStream, type: PstFileType, columnDefinitions: (NID) throws -> [UInt8]) throws {
+        let bTypeRaw: UInt8 = try dataStream.read()
+        guard let bType = ClientSignature(rawValue: bTypeRaw), bType == .ac else {
+            throw PstReadError.invalidBtype(btype: bTypeRaw)
+        }
+
+        self.bType = bType
+        _ = try dataStream.read() as UInt8
+        self.rgib = (
+            b4: try dataStream.read(endianess: .littleEndian),
+            b2: try dataStream.read(endianess: .littleEndian),
+            b1: try dataStream.read(endianess: .littleEndian),
+            bm: try dataStream.read(endianess: .littleEndian)
+        )
+        guard rgib.b4 <= rgib.b2, rgib.b2 <= rgib.b1, rgib.b1 <= rgib.bm, rgib.bm > 0 else {
+            throw PstReadError.invalidRgib(b4: rgib.b4, b2: rgib.b2, b1: rgib.b1, bm: rgib.bm)
+        }
+
+        self.hidRowIndex = try HID(dataStream: &dataStream, type: type)
+        self.hnidRows = try HNID(dataStream: &dataStream, type: type)
+        self.hidIndex = try HID(dataStream: &dataStream, type: type)
+        self.cCols = try dataStream.read(endianess: .littleEndian)
+        let columnsNid = NID(rawValue: try dataStream.read(endianess: .littleEndian))
+
+        var rgTCOLDESC: [TCOLDESC] = []
+        if cCols > 0 {
+            let data = try columnDefinitions(columnsNid)
+            guard data.count >= Int(cCols) * 16 else {
+                throw PstReadError.invalidColumnDefinitions(nid: columnsNid.rawValue, count: data.count)
+            }
+
+            var columnStream = DataStream(data)
+            rgTCOLDESC.reserveCapacity(Int(cCols))
+            for _ in 0..<cCols {
+                let tag = try PropertyTag(dataStream: &columnStream)
+                let ibData: UInt16 = try columnStream.read(endianess: .littleEndian)
+                let cbData: UInt16 = try columnStream.read(endianess: .littleEndian)
+                let iBit: UInt16 = try columnStream.read(endianess: .littleEndian)
+                _ = try columnStream.read(endianess: .littleEndian) as UInt16
+                let valuesNid: UInt32 = try columnStream.read(endianess: .littleEndian)
+                // Values are at most 8 bytes wide in a row; wider ones are stored by reference.
+                guard cbData <= 8 else {
+                    throw PstReadError.invalidPropertySize(expected: 8, actual: UInt8(truncatingIfNeeded: cbData))
+                }
+
+                rgTCOLDESC.append(TCOLDESC(tag: tag, ibData: ibData, cbData: UInt8(cbData), iBit: iBit, valuesNid: valuesNid == 0 ? nil : NID(rawValue: valuesNid)))
+            }
+        }
+
         self.rgTCOLDESC = rgTCOLDESC
     }
     

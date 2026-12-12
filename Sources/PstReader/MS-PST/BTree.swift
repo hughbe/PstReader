@@ -74,7 +74,8 @@ internal class TreeNode: CustomDebugStringConvertible {
 /// Non-terminal tree nodes have children
 internal class TreeIntermediate: TreeNode {
     var children: [TreeNode] = []
-    var fileOffset: IB? = nil
+    /// The page holding this subtree's entries, when it hasn't been read yet.
+    var pageRef: BREF? = nil
     /// Number of BTree pages above this one.
     let depth: Int
 
@@ -83,7 +84,7 @@ internal class TreeIntermediate: TreeNode {
         super.init(key: key)
     }
     var readDeferred: Bool {
-        return fileOffset != nil
+        return pageRef != nil
     }
     
     public override var debugDescription: String {
@@ -154,5 +155,31 @@ internal class Block: TreeNode {
         s += "- length: \(length)\n"
         s += "- inflatedLength: \(inflatedLength)\n"
         return s
+    }
+}
+
+/// Which entries of a B-tree level a binary search finds, as MSPST32 finds them. In a sorted level that's all of
+/// them. In a damaged one, an entry out of order, or one repeating a key, may not be found, and so isn't read.
+/// The entries found are always in order, so a search of only those finds each of them.
+func binarySearchReachable<Key: Comparable>(_ keys: [Key]) -> [Bool] {
+    if zip(keys, keys.dropFirst()).allSatisfy({ $0 < $1 }) {
+        return [Bool](repeating: true, count: keys.count)
+    }
+
+    return keys.indices.map { index in
+        var low = 0
+        var high = keys.count - 1
+        while low <= high {
+            let middle = (low + high) / 2
+            if keys[middle] == keys[index] {
+                return middle == index
+            } else if keys[middle] < keys[index] {
+                low = middle + 1
+            } else {
+                high = middle - 1
+            }
+        }
+
+        return false
     }
 }
