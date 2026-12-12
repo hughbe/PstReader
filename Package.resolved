@@ -15,8 +15,8 @@
         "repositoryURL": "https://github.com/hughbe/DataStream",
         "state": {
           "branch": null,
-          "revision": "36347be43d95e15263a37883ffc341019fdb733b",
-          "version": "2.0.5"
+          "revision": "7e222b4c11940549154db309d93398be2161636b",
+          "version": "2.1.1"
         }
       },
       {
@@ -33,8 +33,8 @@
         "repositoryURL": "https://github.com/hughbe/SwiftMAPI",
         "state": {
           "branch": null,
-          "revision": "7f5c9f0bc9183defb8546e1ca902a07da93f51d2",
-          "version": "1.3.1"
+          "revision": "0330726691212ed1597e154fe62d831bbaf686a6",
+          "version": "2.0.0"
         }
       },
       {
@@ -42,8 +42,8 @@
         "repositoryURL": "https://github.com/hughbe/WindowsDataTypes",
         "state": {
           "branch": null,
-          "revision": "470932b721d9f2590aca2ed5850e58cf5b4f0492",
-          "version": "1.0.13"
+          "revision": "495a7269e3638e6d50f4879d8f682815a48e3f27",
+          "version": "1.1.0"
         }
       }
     ]
