@@ -54,8 +54,4 @@ final class RuleValueTests: XCTestCase {
         XCTAssertEqual(2, actions.noOfActions)
         XCTAssertEqual([.delete, .markAsRead], actions.actionBlocks.map(\.actionType))
     }
-
-    static var allTests = [
-        ("testRuleConditionAndActionsAreReadAsSwiftMAPIExpects", testRuleConditionAndActionsAreReadAsSwiftMAPIExpects),
-    ]
 }

@@ -1709,10 +1709,4 @@ final class OutlookPstFileTests: XCTestCase {
             }
         }
     }
-
-    static var allTests = [
-        ("testExample", testExample),
-        ("testAnsi", testAnsi),
-        ("testOst", testOst),
-    ]
 }
