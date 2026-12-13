@@ -68,6 +68,10 @@ public struct FileCheck {
         case allocatedButUnused(size: UInt64, runs: Int, firstOffset: UInt64)
         /// Reading a structure failed with an error from outside PstReader, such as the data ending too soon.
         case unreadable(String)
+        /// The Name-to-ID-Map breaks a rule of [MS-PST] 2.4.7. The problem's property is the named property's ID,
+        /// or the map's own property: 0x0001 for the bucket count, 0x0002 or 0x0003 for a stream, and 0x1000 and up
+        /// for a hash bucket.
+        case namedPropertyMap(NamedPropertyProblem)
         /// A BTree entry's key isn't more than the one before it, or isn't in the range its parent gives it
         /// ([MS-PST] 2.2.2.7.7.1, 2.2.2.7.7.2). At a node or subnode, a key of a BTH: a PC's property ID, or a row
         /// index's row ID ([MS-PST] 2.3.2).
@@ -206,6 +210,17 @@ public struct FileCheck {
             switch kind {
             case .invalid, .unreadable:
                 return nil
+            case let .namedPropertyMap(problem):
+                switch problem {
+                case .guidNotInStream, .numericNameWithoutGuid, .wPropIdxNotPosition:
+                    return "2.4.7.1"
+                case .stringNotInStream, .stringNotAligned, .oddStringLength:
+                    return "2.4.7.4"
+                case .partialRecord:
+                    return "2.4.7.2, 2.4.7.3"
+                case .invalidBucketCount, .duplicateName, .notInHashTable, .hashRecordWithoutEntry:
+                    return "2.4.7.5"
+                }
             case .invalidMapPage(.nonzeroPadding):
                 return "2.2.2.7.2.1"
             case .invalidMapPage:
@@ -401,6 +416,11 @@ private final class Checker {
             let error = found[attributed].error
             if case .invalidPageMap = error {
                 // checkAllocationMaps lists what's wrong with the page in detail.
+                attributed += 1
+                continue
+            }
+            if case .invalidNamedProperty = error {
+                // checkNamedPropertyMap lists what's wrong with the map, entry by entry.
                 attributed += 1
                 continue
             }
@@ -1033,6 +1053,7 @@ private final class Checker {
         }
 
         checkMessageStore()
+        checkNamedPropertyMap()
 
         for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue }) {
             switch node.nid.type {
@@ -1060,6 +1081,64 @@ private final class Checker {
     }
 
     /// [MS-PST] 2.4.3.1, 2.4.3.2: the message store's required properties, and the folders its entry IDs name.
+    /// [MS-PST] 2.4.7: the Name-to-ID-Map's streams, each entry, and the hash table.
+    func checkNamedPropertyMap() {
+        let location = FileCheck.Location.node(NamedPropertyMap.nid)
+        guard nodes[NamedPropertyMap.nid.rawValue] != nil, let map = reading(location, { try NamedPropertyMap(ndb: ndb) }) else {
+            return
+        }
+        if map.entryStreamSize % 8 != 0 {
+            add(.namedPropertyMap(.partialRecord(stream: 0x0003, size: map.entryStreamSize)), at: location, property: 0x0003)
+        }
+        if map.guidStreamSize % 16 != 0 {
+            add(.namedPropertyMap(.partialRecord(stream: 0x0002, size: map.guidStreamSize)), at: location, property: 0x0002)
+        }
+        if map.buckets.isEmpty {
+            add(.namedPropertyMap(.invalidBucketCount(map.bucketCount)), at: location, property: 0x0001)
+        }
+
+        var first: [NamedProperty: UInt16] = [:]
+        var expected = Set<NAMEID>()
+        for (position, entry) in map.entries.enumerated() {
+            if case let .invalidNamedProperty(problem)? = entry.nameError as? PstReadError {
+                add(.namedPropertyMap(problem), at: location, property: entry.id)
+            } else if let error = entry.nameError as? PstReadError {
+                add(.invalid(error), at: location, property: entry.id)
+            }
+            // Reading with recovery reads an odd-length string, so look for one.
+            if entry.nameid.propertyKind == .stringNamed, entry.name != nil, let strings = map.stringStream {
+                let offset = Int(entry.nameid.dwPropertyID)
+                let start = strings.startIndex + offset
+                let length = UInt32(strings[start]) | UInt32(strings[start + 1]) << 8 | UInt32(strings[start + 2]) << 16 | UInt32(strings[start + 3]) << 24
+                if length % 2 != 0 {
+                    add(.namedPropertyMap(.oddStringLength(offset: entry.nameid.dwPropertyID, length: length)), at: location, property: entry.id)
+                }
+            }
+            if Int(entry.nameid.wPropIdx) != position {
+                add(.namedPropertyMap(.wPropIdxNotPosition(wPropIdx: entry.nameid.wPropIdx)), at: location, property: entry.id)
+            }
+            if let name = entry.name {
+                if let other = first[name] {
+                    add(.namedPropertyMap(.duplicateName(of: other)), at: location, property: entry.id)
+                } else {
+                    first[name] = entry.id
+                }
+            }
+            if let record = entry.hashRecord, let count = map.bucketCount, !map.buckets.isEmpty {
+                expected.insert(record)
+                let bucket = NamedPropertyMap.bucket(of: record, count: count)
+                if !map.buckets[bucket].contains(record) {
+                    add(.namedPropertyMap(.notInHashTable(bucket: bucket, foundIn: map.buckets.firstIndex { $0.contains(record) })), at: location, property: entry.id)
+                }
+            }
+        }
+        for (bucket, records) in map.buckets.enumerated() {
+            for record in records where !expected.contains(record) {
+                add(.namedPropertyMap(.hashRecordWithoutEntry(record)), at: location, property: UInt16(0x1000 + bucket))
+            }
+        }
+    }
+
     func checkMessageStore() {
         let location = FileCheck.Location.node(NID.SpecialInternal.messageStore)
         guard nodes[NID.SpecialInternal.messageStore.rawValue] != nil, let store = storedProperties(NID.SpecialInternal.messageStore) else {

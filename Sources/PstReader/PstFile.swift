@@ -188,14 +188,21 @@ public class PstFile {
         return crcs
     }
 
-    private let namedPropertiesCache = Cached<NPMAP?>()
+    private let namedPropertiesCache = Cached<Result<NamedPropertyMap, Error>>()
     private let rootFolderCache = Cached<Folder?>()
     private let messageStoreCache = Cached<MessageStore?>()
     private let storePropertiesCache = Cached<PropertiesReader?>()
     private let calculationStoreCache = Cached<CalculatedProperties.Store>()
 
-    internal var namedProperties: NPMAP? {
-        return namedPropertiesCache.get { try? NPMAP(ndb: ndb) }
+    /// [MS-PST] 2.4.7: the Name-to-ID-Map, which gives each named property's name. Throws if the map's node, or
+    /// its GUID or Entry Stream, can't be read.
+    public func namedPropertyMap() throws -> NamedPropertyMap {
+        return try namedPropertiesCache.get { Result { try NamedPropertyMap(ndb: ndb) } }.get()
+    }
+
+    /// The map, or nil if it can't be read, for descriptions and lookups by name.
+    internal var namedProperties: NamedPropertyMap? {
+        return try? namedPropertyMap()
     }
     
     /// The root folder, or nil if it can't be read. Use `getRootFolder()` to see why.

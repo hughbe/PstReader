@@ -16,7 +16,7 @@ final class DumpPstFileTests: XCTestCase {
     static func dumpAttachment(accessor: String, attachment: PstFile.Attachment) -> String {
         var s = ""
 
-        s += propertiesTestString(accessor: accessor, properties: try! attachment.properties.getAllProperties(), namedProperties: attachment.file.namedProperties?.properties)
+        s += propertiesTestString(accessor: accessor, properties: try! attachment.properties.getAllProperties(), namedProperties: attachment.file.namedProperties?.namesByIndex)
         
         if !attachment.hasDetails {
             s += "do {\n"
@@ -31,7 +31,7 @@ final class DumpPstFileTests: XCTestCase {
     static func dumpRecipient(accessor: String, recipient: PstFile.Recipient) -> String {
         var s = ""
 
-        s += propertiesTestString(accessor: accessor, properties: try! recipient.properties.getAllProperties(), namedProperties: recipient.file.namedProperties?.properties)
+        s += propertiesTestString(accessor: accessor, properties: try! recipient.properties.getAllProperties(), namedProperties: recipient.file.namedProperties?.namesByIndex)
 
         return s
     }
@@ -39,7 +39,7 @@ final class DumpPstFileTests: XCTestCase {
     static func dumpMessage(accessor: String, message: PstFile.Message) -> String {
         var s = ""
 
-        s += propertiesTestString(accessor: accessor, properties: try! message.properties.getAllProperties(), namedProperties: message.file.namedProperties?.properties)
+        s += propertiesTestString(accessor: accessor, properties: try! message.properties.getAllProperties(), namedProperties: message.file.namedProperties?.namesByIndex)
 
         s += "XCTAssertEqual(\(message.attachments.count), \(accessor).attachments.count)\n"
         for (offset, attachment) in message.attachments.enumerated() {
@@ -68,7 +68,7 @@ final class DumpPstFileTests: XCTestCase {
     static func dumpFolder(accessor: String, folder: PstFile.Folder) -> String {
         var s = ""
 
-        s += propertiesTestString(accessor: accessor, properties: try! folder.properties.getAllProperties(), namedProperties: folder.file.namedProperties?.properties)
+        s += propertiesTestString(accessor: accessor, properties: try! folder.properties.getAllProperties(), namedProperties: folder.file.namedProperties?.namesByIndex)
 
         s += "do {\n"
         let associatedContents = try! folder.getAssociatedContents()

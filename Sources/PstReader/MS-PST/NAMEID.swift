@@ -11,13 +11,21 @@ import MAPI
 /// [MS-PST] 2.4.7.1 NAMEID
 /// Each NAMEID record corresponds to a named property. The contents of the NAMEID record can be
 /// interpreted in two ways, depending on the value of the N bit.
-internal struct NAMEID: CustomDebugStringConvertible {
-    public var dwPropertyID: UInt32
-    public var wGuid: UInt16
-    public var propertyKind: NamedProperty.Kind
-    public var wPropIdx: UInt16
+public struct NAMEID: Hashable, CustomDebugStringConvertible {
+    public internal(set) var dwPropertyID: UInt32
+    public internal(set) var wGuid: UInt16
+    public internal(set) var propertyKind: NamedProperty.Kind
+    public internal(set) var wPropIdx: UInt16
     
-    public init(dataStream: inout DataStream) throws {
+    /// A record with these fields.
+    public init(dwPropertyID: UInt32, wGuid: UInt16, propertyKind: NamedProperty.Kind, wPropIdx: UInt16) {
+        self.dwPropertyID = dwPropertyID
+        self.wGuid = wGuid
+        self.propertyKind = propertyKind
+        self.wPropIdx = wPropIdx
+    }
+
+    init(dataStream: inout DataStream) throws {
         /// dwPropertyID (4 bytes): If the N field is 1, this value is the byte offset into the String stream in which the string name of the
         /// property is stored. If the N field is 0, this value contains the value of numerical name.
         self.dwPropertyID = try dataStream.read(endianess: .littleEndian)
@@ -35,8 +43,6 @@ internal struct NAMEID: CustomDebugStringConvertible {
     }
 
     public var debugDescription: String {
-        var s = "NAMEID\n"
-        s += "- dwPropertyID: \(dwPropertyID.hexString)\n"
-        return s
+        return "NAMEID(dwPropertyID: \(dwPropertyID.hexString), N: \(propertyKind == .stringNamed ? 1 : 0), wGuid: \(wGuid), wPropIdx: \(wPropIdx))"
     }
 }
