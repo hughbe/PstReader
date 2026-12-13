@@ -152,19 +152,32 @@ internal class Node: TreeNode {
 }
 
 internal class Block: TreeNode {
+    var bid: BID
     var offset: IB
     var length: UInt16
     var inflatedLength: UInt16
+    var cRef: UInt16
 
     var isInternal: Bool {
         return (key & 0x02) != 0
     }
     
     public init(entry: BBTENTRY) {
+        self.bid = entry.BREF.bid
         self.offset = entry.BREF.ib
         self.length = entry.cb
         self.inflatedLength = entry.type == .unicode4K ? entry.cbInflated! : entry.cb
+        self.cRef = entry.cRef
         super.init(key: entry.BREF.bid.rawValue)
+    }
+
+    init(_ entry: BlockEntry) {
+        self.bid = entry.bid
+        self.offset = IB(rawValue: entry.offset, type: entry.bid.type)
+        self.length = UInt16(entry.size)
+        self.inflatedLength = UInt16(entry.inflatedSize)
+        self.cRef = entry.referenceCount
+        super.init(key: entry.bid.rawValue)
     }
     
     public override var debugDescription: String {

@@ -17,14 +17,23 @@ import DataStream
 /// result these increment by 4 each time a new one is assigned.
 /// Shown as used by Blocks (section 2.2.2.8): r is the least significant bit, i is the next bit,
 /// and bidIndex occupies the remaining high bits.
-internal struct BID: CustomDebugStringConvertible {
+public struct BID: Hashable, CustomDebugStringConvertible {
     public let rawValue: UInt64
     public let type: PstFileType
     public let reserved: Bool
     public let `internal`: Bool
     public let bidIndex: UInt64
 
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    /// A BID of a file of the given layout. An ANSI file's BIDs are 32 bits; a Unicode file's are 64.
+    public init(rawValue: UInt64, type: PstFileType) {
+        self.type = type
+        self.rawValue = type.isUnicode ? rawValue : UInt64(UInt32(truncatingIfNeeded: rawValue))
+        self.reserved = (rawValue & 0b01) != 0
+        self.`internal` = (rawValue & 0b10) != 0
+        self.bidIndex = self.rawValue >> 2
+    }
+
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         self.type = type
 
         if type.isUnicode {

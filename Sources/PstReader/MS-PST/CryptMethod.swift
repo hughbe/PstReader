@@ -6,7 +6,7 @@
 //
 
 /// [MS-PST] 2.2.2.6 HEADER, bCryptMethod: Encoding method for external data blocks.
-internal enum CryptMethod: UInt8 {
+public enum CryptMethod: UInt8 {
     /// NDB_CRYPT_NONE: Unencoded blocks.
     case none = 0x00
     

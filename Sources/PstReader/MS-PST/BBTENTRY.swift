@@ -12,7 +12,7 @@ import DataStream
 /// 0, with the ptype of "ptypeBBT". These are the leaf entries of the BBT. As noted in section
 /// 2.2.2.7.7.1, these structures might not be tightly packed and the cbEnt field of the BTPAGE SHOULD
 /// be used to iterate over the entries.
-internal struct BBTENTRY: CustomDebugStringConvertible {
+public struct BBTENTRY: CustomDebugStringConvertible {
     public let type: PstFileType
     public let BREF: BREF
     public let cb: UInt16
@@ -20,7 +20,7 @@ internal struct BBTENTRY: CustomDebugStringConvertible {
     public let cRef: UInt16
     public let dwPadding: UInt32?
 
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         self.type = type
 
         /// BREF (Unicode: 16 bytes; ANSI: 8 bytes): BREF structure (section 2.2.2.4) that contains the BID and IB of

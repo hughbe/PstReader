@@ -26,12 +26,12 @@ import DataStream
 /// The HNPAGEMAP structure contains the information about the allocations in the page. The
 /// HNPAGEMAP is located using the ibHnpm field in the HNHDR, HNPAGEHDR and HNBITMAPHDR
 /// records.
-internal struct HNPAGEMAP: CustomDebugStringConvertible {
+public struct HNPAGEMAP: CustomDebugStringConvertible {
     public let cAlloc: UInt16
     public let cFree: UInt16
     public let rgibAlloc: [UInt16]
     
-    public init(dataStream: inout DataStream) throws {
+    init(dataStream: inout DataStream) throws {
         /// cAlloc (2 bytes): Allocation count. This represents the number of items (allocations) in the HN.
         self.cAlloc = try dataStream.read(endianess: .littleEndian)
         

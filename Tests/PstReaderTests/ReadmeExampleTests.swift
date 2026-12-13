@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import MAPI
 import XCTest
 // Not @testable: the README's examples must work with only the public API.
 import PstReader
@@ -52,6 +53,50 @@ final class ReadmeExampleTests: XCTestCase {
         for problem in recovered.problems {
             print(problem.error, problem.recovery)
         }
+    }
+
+    /// "Reading the file's structure", as written.
+    private func structureExample(url: URL) throws {
+        let file = try PstFile(contentsOf: url)
+        let nodeDatabase = file.nodeDatabase
+
+        // Every node, and where its data is.
+        for node in try nodeDatabase.nodes() {
+            print(node)
+        }
+        let store = try nodeDatabase.node(NID.SpecialInternal.messageStore)!
+        let block = try nodeDatabase.block(store.dataBid)!
+        print(block.offset, block.size, block.referenceCount)
+        let stored = try nodeDatabase.storedData(of: block)  // as it is in the file
+        let decoded = try nodeDatabase.data(store.dataBid)   // decoded
+
+        // Entries left in the unused slots of the NBT's pages: they can name nodes that have since been removed.
+        for page in try nodeDatabase.nodeBTreePages() {
+            if case let .nodes(entries) = page.unusedEntries {
+                for entry in entries {
+                    print(entry.nid, entry.bidData)
+                }
+            }
+        }
+
+        // A node's property context: each record's property ID, type, and value or where its value is.
+        let storeProperties = try PropertyContext.read(nodeDatabase, nid: store.nid)
+        for record in storeProperties.records {
+            print(record.wPropId, record.wPropType, record.dwValueHnid)
+        }
+
+        // A folder's hierarchy table: one row for each subfolder.
+        let root = try file.getRootFolder()
+        let hierarchy = try TableContext(nodeDatabase, nid: NID(type: .hierachyTable, nid: root.nid))
+        for row in try hierarchy.rows() {
+            print(row.nid, try row.properties.getProperty(id: 0x3001) ?? "")
+        }
+        _ = (stored, decoded)
+    }
+
+    func testStructureExampleRuns() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "outlook97_attachments", withExtension: "pst", subdirectory: "outlook97") ?? Bundle.module.url(forResource: "outlook97_attachments", withExtension: "pst"))
+        try structureExample(url: url)
     }
 
     /// The other APIs the README names, by the names it gives them.

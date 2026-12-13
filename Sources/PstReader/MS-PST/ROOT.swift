@@ -9,7 +9,7 @@ import DataStream
 
 /// [MS-PST] 2.2.2.5 ROOT
 /// The ROOT structure contains current file state.
-internal struct ROOT: CustomDebugStringConvertible {
+public struct ROOT: CustomDebugStringConvertible {
     public let type: PstFileType
     public let dwReserved: UInt32
     public let ibFileEof: IB
@@ -22,7 +22,7 @@ internal struct ROOT: CustomDebugStringConvertible {
     public let bReserved: UInt8
     public let wReserved: UInt16
 
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         self.type = type
 
         /// dwReserved (4 bytes): Implementations SHOULD ignore this value and SHOULD NOT modify it.

@@ -17,7 +17,7 @@ import MAPI
 /// searching the BTH for a key that matches the property identifier of the desired property, as the
 /// following data structure illustrates.
 /// [MS-PST] 2.3.3.3 PC BTH Record
-internal struct PCBTH: BTH, CustomDebugStringConvertible {
+public struct PCBTH: BTH, CustomDebugStringConvertible {
     /// [MS-PST] 2.3.3: "the PC is simply a BTH with cbKey set to 2 and cbEnt set to 6".
     static func sizes(type: PstFileType) -> (cbKey: UInt8, cbEnt: UInt8) {
         return (2, 6)
@@ -27,7 +27,7 @@ internal struct PCBTH: BTH, CustomDebugStringConvertible {
     public let wPropType: PropertyType
     public let dwValueHnid: HNID
 
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         /// wPropId (2 bytes): Property ID, as specified in [MS-OXCDATA] section 2.9. This is the upper 16
         /// bits of the property tag value. This is a manifestation of the BTH record (section 2.3.2.3) and
         /// constitutes the key of this record.

@@ -17,13 +17,13 @@ import MAPI
 /// subnodes that a node can reference by chaining SLBLOCKS.
 /// [MS-PST] 2.2.2.8.3.3.2.1 SIENTRY (Intermediate Block Entry)
 /// SIENTRY are intermediate records that point to SLBLOCKs.
-internal struct SIENTRY: CustomDebugStringConvertible {
+public struct SIENTRY: CustomDebugStringConvertible {
     public let type: PstFileType
     public let nid: NID
     public let dwNidPadding: UInt32?
     public let bid: BID
 
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         self.type = type
 
         /// nid (Unicode: 8 bytes; ANSI: 4 bytes): The key NID value to the next-level child block. This NID is

@@ -11,7 +11,7 @@ import MAPI
 /// [MS-PST] 2.2.2.7.7.4 NBTENTRY (Leaf NBT Entry)
 /// NBTENTRY records contain information about nodes and are found in BTPAGES with cLevel equal to 0,
 /// with the ptype of ptypeNBT. These are the leaf entries of the NBT.
-internal struct NBTENTRY: CustomDebugStringConvertible {
+public struct NBTENTRY: CustomDebugStringConvertible {
     public let type: PstFileType
     public let nid: NID
     public let dwNidExtended: UInt32?
@@ -20,7 +20,7 @@ internal struct NBTENTRY: CustomDebugStringConvertible {
     public let nidParent: NID
     public let dwPadding: UInt32?
 
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         self.type = type
 
         /// nid (Unicode: 8 bytes; ANSI: 4 bytes): The NID (section 2.2.2.1) of the entry. Note that the NID is

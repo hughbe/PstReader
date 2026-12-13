@@ -18,7 +18,7 @@ import DataStream
 /// XBLOCK expands the data that is associated with a node by using an array of BIDs that reference data
 /// blocks that contain the data stream associated with the node. A BLOCKTRAILER is present at the end
 /// of an XBLOCK, and the end of the BLOCKTRAILER MUST be aligned on a 64-byte boundary.
-internal struct XBLOCK: CustomDebugStringConvertible {
+public struct XBLOCK: CustomDebugStringConvertible {
     public let type: PstFileType
     public let btype: UInt8
     public let cLevel: UInt8
@@ -27,7 +27,7 @@ internal struct XBLOCK: CustomDebugStringConvertible {
     public let rgbid: [BID]
     //public let blockTrailer: BLOCKTRAILER
     
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         self.type = type
 
         /// btype (1 byte): Block type; MUST be set to 0x01 to indicate an XBLOCK or XXBLOCK.

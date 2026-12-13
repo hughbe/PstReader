@@ -142,6 +142,59 @@ for problem in file.problems {
 }
 ```
 
+### Reading the file's structure
+
+PstReader reads a file in the three layers MS-PST describes, and each is public. The messaging layer (`PstFile`, `Folder`, `Message`, `Attachment`) is built on the other two, so anything it reads can also be read, and checked, a level down. This is meant for forensics, and for checking files a PST writer makes.
+
+- **The node database** ([MS-PST] 2.2), `file.nodeDatabase`:
+  - the `header`;
+  - every BTree page of the NBT and BBT, with its entries, and the entries left in its unused slots;
+  - every node, with its data block, subnode block and parent;
+  - every block, with its offset, size and reference count, its data as stored and decoded, and its trailer;
+  - data trees and subnode BTrees.
+- **Heaps, property contexts and table contexts** ([MS-PST] 2.3): `Heap`, `PropertyContext` and `TableContext` read any node's or subnode's heap, PC or TC. Each gives its raw structures: allocations, PC records, columns, row index, and each row's index entry.
+- **The messaging layer** ([MS-PST] 2.4): each folder, message and attachment gives its node's `nid`.
+
+```swift
+import MAPI  // NID
+import PstReader
+
+let file = try PstFile(contentsOf: url)
+let nodeDatabase = file.nodeDatabase
+
+// Every node, and where its data is.
+for node in try nodeDatabase.nodes() {
+    print(node)
+}
+let store = try nodeDatabase.node(NID.SpecialInternal.messageStore)!
+let block = try nodeDatabase.block(store.dataBid)!
+print(block.offset, block.size, block.referenceCount)
+let stored = try nodeDatabase.storedData(of: block)  // as it is in the file
+let decoded = try nodeDatabase.data(store.dataBid)   // decoded
+
+// Entries left in the unused slots of the NBT's pages: they can name nodes that have since been removed.
+for page in try nodeDatabase.nodeBTreePages() {
+    if case let .nodes(entries) = page.unusedEntries {
+        for entry in entries {
+            print(entry.nid, entry.bidData)
+        }
+    }
+}
+
+// A node's property context: each record's property ID, type, and value or where its value is.
+let storeProperties = try PropertyContext.read(nodeDatabase, nid: store.nid)
+for record in storeProperties.records {
+    print(record.wPropId, record.wPropType, record.dwValueHnid)
+}
+
+// A folder's hierarchy table: one row for each subfolder.
+let root = try file.getRootFolder()
+let hierarchy = try TableContext(nodeDatabase, nid: NID(type: .hierachyTable, nid: root.nid))
+for row in try hierarchy.rows() {
+    print(row.nid, try row.properties.getProperty(id: 0x3001) ?? "")
+}
+```
+
 ## Upgrading from 1.x
 
 2.0.0 reads files more correctly, as Outlook does, and only reads what you use. Some of that changes public API:

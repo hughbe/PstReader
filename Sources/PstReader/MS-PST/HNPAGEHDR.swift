@@ -20,10 +20,10 @@ import DataStream
 /// [MS-PST] 2.3.1.3 HNPAGEHDR
 /// This is the header record used in subsequent data blocks of the HN that do not require a new Fill Level
 /// Map (see next section). This is only used when multiple data blocks are present.
-internal struct HNPAGEHDR: CustomDebugStringConvertible {
+public struct HNPAGEHDR: CustomDebugStringConvertible {
     public let ibHnpm: UInt16
     
-    public init(dataStream: inout DataStream) throws {
+    init(dataStream: inout DataStream) throws {
         /// ibHnpm (2 bytes): The bytes offset to the HNPAGEMAP record (section 2.3.1.5), with respect to
         /// the beginning of the HNPAGEHDR structure.
         self.ibHnpm = try dataStream.read(endianess: .littleEndian)

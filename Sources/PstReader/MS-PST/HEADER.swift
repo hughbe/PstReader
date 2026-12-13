@@ -13,7 +13,7 @@ import MAPI
 /// metadata about the PST file, as well as the ROOT information to access the NDB Layer data
 /// structures. Note that the layout of the HEADER structure, including the location and relative ordering
 /// of some fields, differs between the Unicode and ANSI versions.
-internal struct HEADER: CustomDebugStringConvertible {
+public struct HEADER: CustomDebugStringConvertible {
     public let type: PstFileType
 
     public let dwMagic: UInt32
@@ -45,7 +45,7 @@ internal struct HEADER: CustomDebugStringConvertible {
     public let bReserved: UInt8
     public let rgbReserved3: [UInt8]
 
-    public init(dataStream: inout DataStream) throws {
+    init(dataStream: inout DataStream) throws {
         /// dwMagic (4 bytes): MUST be "{ 0x21, 0x42, 0x44, 0x4E } ("!BDN")".
         let dwMagic: UInt32 = try dataStream.read(endianess: .littleEndian)
         if dwMagic != 0x4E444221 {
