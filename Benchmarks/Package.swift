@@ -1,4 +1,4 @@
-// swift-tools-version:5.5
+// swift-tools-version:6.0
 import PackageDescription
 
 let package = Package(
@@ -7,15 +7,18 @@ let package = Package(
     dependencies: [
         .package(path: ".."),
         // As PstReader requires it.
-        .package(name: "MAPI", url: "https://github.com/hughbe/SwiftMAPI", from: "2.2.0"),
+        .package(url: "https://github.com/hughbe/SwiftMAPI", from: "2.4.0"),
     ],
     targets: [
         .executableTarget(
             name: "pstbench",
             dependencies: [
                 .product(name: "PstReader", package: "PstReader"),
-                .product(name: "MAPI", package: "MAPI"),
+                .product(name: "MAPI", package: "SwiftMAPI"),
             ]
         ),
-    ]
+    ],
+    // A single-threaded tool whose fuzzer keeps global state for its signal handlers. Swift 5 mode also checks that
+    // PstReader builds for code that hasn't moved to Swift 6.
+    swiftLanguageModes: [.v5]
 )

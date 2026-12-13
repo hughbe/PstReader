@@ -10,7 +10,7 @@
 /// no meaning for structures defined at the HN level. The following values are pre-defined for
 /// bClientSig. All other values not described in the following table are reserved and MUST NOT be
 /// assigned or used.
-public enum ClientSignature: UInt8 {
+public enum ClientSignature: UInt8, Sendable {
     /// Reserved
     case reserved1 = 0x6C
     

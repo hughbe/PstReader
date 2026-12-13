@@ -46,7 +46,9 @@ final class RuleValueTests: XCTestCase {
         // SwiftMAPI's ruleCondition and ruleActions accessors cast to exactly these types.
         let condition = try XCTUnwrap(try context.properties.getProperty(id: 0x6679) as? Restriction)
         XCTAssertEqual(.and, condition.restrictType)
-        let and = try XCTUnwrap(condition.packet as? Restriction.AndRestriction)
+        guard case let .and(and) = condition.packet else {
+            return XCTFail("\(condition.packet)")
+        }
         XCTAssertEqual(1, and.restrictCount)
         XCTAssertEqual(.exist, and.restricts.first?.restrictType)
 

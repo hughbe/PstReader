@@ -37,7 +37,7 @@ import WindowsDataTypes
 /// locates the RowIndex on the heap, and TCINFO.hnidRows locates the Row Matrix on the heap or in a subnode.
 ///
 /// `TableContext(_:nid:in:)` reads a node's or subnode's TC.
-public struct TableContext: LTPContext {
+public struct TableContext: LTPContext, Sendable {
     let ndb: NDB
     /// The table's TCINFO: its columns, and where its row index and row matrix are.
     public let tcInfo: TCINFO
@@ -620,7 +620,7 @@ public struct TableContext: LTPContext {
     }
 
     /// A table's rows. A row's values are decoded when they're read.
-    public struct Rows: RandomAccessCollection {
+    public struct Rows: RandomAccessCollection, Sendable {
         struct Entry {
             /// The row's PidTagLtpRowId, or the row index's dwRowID for a row without one.
             let nid: NID
@@ -734,7 +734,7 @@ public struct TableContext: LTPContext {
     }
     
     /// One row of a table.
-    public struct TableRow {
+    public struct TableRow: Sendable {
         /// The object the row is for: its PidTagLtpRowId, which for an object's row is its NID, or for a row without
         /// one, the row index's dwRowID.
         public var nid: NID

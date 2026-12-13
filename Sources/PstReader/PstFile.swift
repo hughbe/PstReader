@@ -14,7 +14,7 @@ import MAPI
 /// Opening a file reads its header and checks its password; folders, messages and values are read the first time
 /// they're used, so opening a large file is quick. A `PstFile`, and the objects read from it, can be used from
 /// several threads at once.
-public class PstFile {
+public final class PstFile: Sendable {
     /// The file's node database: its nodes, blocks and BTree pages, which everything else is read from.
     public let nodeDatabase: NodeDatabase
     private var ndb: NodeDatabase {
@@ -26,7 +26,7 @@ public class PstFile {
     /// A PST password protects nothing: the file's contents aren't encrypted with it, and only its CRC-32
     /// is stored ([MS-PST] 4.2). MS-PST still requires readers to check it, so by default a
     /// password-protected file only opens with its password.
-    public enum PasswordOption {
+    public enum PasswordOption: Sendable {
         /// Open the file if it has no password, or if this is its password.
         case password(String?)
         /// Open the file without checking its password, for example to recover or examine it.
@@ -35,7 +35,7 @@ public class PstFile {
     }
 
     /// How a file is read.
-    public struct ReadingOptions: OptionSet {
+    public struct ReadingOptions: OptionSet, Sendable {
         public let rawValue: Int
 
         public init(rawValue: Int) {
@@ -305,7 +305,7 @@ public class PstFile {
     }
     
     /// The message store's properties ([MS-PST] 2.4.3), including the ones MS-PST says a reader calculates.
-    public struct MessageStore: MessageStorageInternal, CustomStringConvertible {
+    public struct MessageStore: MessageStorageInternal, CustomStringConvertible, Sendable {
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
@@ -323,7 +323,7 @@ public class PstFile {
     
     /// A folder. Its subfolders and messages are read when they're first needed, and a folder can be used from
     /// several threads at once.
-    public final class Folder: MessageStorageInternal, CustomStringConvertible {
+    public final class Folder: MessageStorageInternal, CustomStringConvertible, Sendable {
         /// The folder's node in the node database.
         public let nid: NID
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
@@ -468,7 +468,7 @@ public class PstFile {
     }
     
     /// A folder's messages, from one of its contents tables. Each message's properties are read when they're used.
-    public struct Messages: RandomAccessCollection {
+    public struct Messages: RandomAccessCollection, Sendable {
         public let folder: Folder
         private let rows: LTP.TableContext.Rows?
 
@@ -494,7 +494,7 @@ public class PstFile {
     ///
     /// A message listed by a folder has only the values in the folder's contents table: its subject, sender,
     /// dates, size and so on. `getMessageDetails()` reads all of its properties, recipients and attachments.
-    public struct Message: MessageStorageInternal, CustomStringConvertible {
+    public struct Message: MessageStorageInternal, CustomStringConvertible, Sendable {
         /// Where a message's node is.
         internal enum Location {
             /// A top-level node in the NBT.
@@ -710,7 +710,7 @@ public class PstFile {
     }
     
     /// A recipient of a message, from the message's recipient table ([MS-PST] 2.4.5.3).
-    public struct Recipient: MessageStorageInternal, CustomStringConvertible {
+    public struct Recipient: MessageStorageInternal, CustomStringConvertible, Sendable {
         /// The message the recipient belongs to.
         public let message: Message
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
@@ -735,7 +735,7 @@ public class PstFile {
     /// An attachment listed by a message has only the values in the message's attachment table: its size, file
     /// name, method and so on. `getAttachmentDetails()` reads the rest; `readData(_:)` and `writeData(to:)` read
     /// its data a piece at a time.
-    public struct Attachment: MessageStorageInternal, CustomStringConvertible {
+    public struct Attachment: MessageStorageInternal, CustomStringConvertible, Sendable {
         /// The message the attachment belongs to.
         public let message: Message
         /// The attachment's subnode, in its message's subnode BTree.

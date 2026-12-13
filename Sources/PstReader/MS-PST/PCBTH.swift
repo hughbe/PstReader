@@ -17,7 +17,7 @@ import MAPI
 /// searching the BTH for a key that matches the property identifier of the desired property, as the
 /// following data structure illustrates.
 /// [MS-PST] 2.3.3.3 PC BTH Record
-public struct PCBTH: BTH, CustomDebugStringConvertible {
+public struct PCBTH: BTH, CustomDebugStringConvertible, Sendable {
     /// [MS-PST] 2.3.3: "the PC is simply a BTH with cbKey set to 2 and cbEnt set to 6".
     static func sizes(type: PstFileType) -> (cbKey: UInt8, cbEnt: UInt8) {
         return (2, 6)

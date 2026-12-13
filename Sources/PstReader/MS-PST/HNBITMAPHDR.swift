@@ -22,7 +22,7 @@ import DataStream
 /// requirement. The Fill Level Map in the HNBITMAPHDR can map 128 blocks. This means that an
 /// HNBITMAPHDR appears at data block 8 (the first data block is data block 0) and thereafter every 128
 /// blocks. (that is, data block 8, data block 136, data block 264, and so on).
-public struct HNBITMAPHDR: CustomDebugStringConvertible {
+public struct HNBITMAPHDR: CustomDebugStringConvertible, Sendable {
     public let ibHnpm: UInt16
     public let rgbFillLevel: [FillLevel]
     

@@ -18,7 +18,7 @@ import DataStream
 /// The storage capacity of each data block is the size of the data block (from 64 to 8192 bytes) minus
 /// the size of the trailer block.
 /// [MS-PST] 2.2.2.8.1 BLOCKTRAILER
-public struct BLOCKTRAILER: CustomDebugStringConvertible {
+public struct BLOCKTRAILER: CustomDebugStringConvertible, Sendable {
     private let type: PstFileType
     public let bb: UInt16
     public let wSig: UInt16

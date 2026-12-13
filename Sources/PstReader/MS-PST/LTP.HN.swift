@@ -21,7 +21,7 @@ import MAPI
 /// and do not use any information from the data block's NDB structure.
 ///
 /// Every PC and TC is a heap's contents. `Heap(_:dataBid:)` reads one from a node's data.
-public struct Heap {
+public struct Heap: Sendable {
     let ndb: NDB
     /// The file's layout.
     public var type: PstFileType {
@@ -67,7 +67,7 @@ public struct Heap {
     }
     
     /// One block of a heap ([MS-PST] 2.3.1.6).
-    public struct HNDataBlock {
+    public struct HNDataBlock: Sendable {
         public let index: Int
         public let buffer: [UInt8]
         public let rgbidAlloc: [UInt16]

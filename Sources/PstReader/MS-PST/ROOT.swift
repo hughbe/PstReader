@@ -9,7 +9,7 @@ import DataStream
 
 /// [MS-PST] 2.2.2.5 ROOT
 /// The ROOT structure contains current file state.
-public struct ROOT: CustomDebugStringConvertible {
+public struct ROOT: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let dwReserved: UInt32
     public let ibFileEof: IB

@@ -10,7 +10,7 @@ import DataStream
 /// [MS-PST] 2.2.2.7.1 PAGETRAILER
 /// A PAGETRAILER structure contains information about the page in which it is contained. PAGETRAILER
 /// structure is present at the very end of each page in a PST file.
-public struct PAGETRAILER: CustomDebugStringConvertible {
+public struct PAGETRAILER: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let ptype: PageType
     public let ptypeRepeat: PageType

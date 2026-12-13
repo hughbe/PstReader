@@ -9,9 +9,9 @@
 ///
 /// Each problem is something that, without `.recover`, would have been an error: `error` is that error, and
 /// `recovery` is what was done instead.
-public struct ReadProblem: Hashable, CustomStringConvertible {
+public struct ReadProblem: Hashable, CustomStringConvertible, Sendable {
     /// What was done to read past the damage.
-    public enum Recovery: Hashable {
+    public enum Recovery: Hashable, Sendable {
         /// A page, block or header whose CRC or trailer is wrong was read as it is. Values read from it may be wrong.
         case readAnyway
         /// A size in a structure's header was wrong, so the size MS-PST requires for that structure was used.

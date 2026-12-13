@@ -9,7 +9,7 @@ import Foundation
 
 /// Where an object's stored properties come from: a property context, a table row, or a dictionary of factories.
 /// A value is decoded only when it's read.
-internal protocol PropertySource: AnyObject {
+internal protocol PropertySource: AnyObject, Sendable {
     /// The IDs of the stored properties, in ascending order.
     var ids: [UInt16] { get }
     func contains(id: UInt16) -> Bool
@@ -27,10 +27,10 @@ extension PropertySource {
 
 /// Stored properties given as one factory each.
 private final class FactorySource: PropertySource {
-    let factories: [UInt16: () throws -> Any?]
+    let factories: [UInt16: @Sendable () throws -> Any?]
     let ids: [UInt16]
 
-    init(_ factories: [UInt16: () throws -> Any?]) {
+    init(_ factories: [UInt16: @Sendable () throws -> Any?]) {
         self.factories = factories
         self.ids = factories.keys.sorted()
     }
@@ -46,14 +46,17 @@ private final class FactorySource: PropertySource {
 
 /// An object's properties. Each value is decoded the first time it's read, and kept. A reader can be used from
 /// several threads at once.
-public final class PropertiesReader {
+/// Safe to share between threads: its sources and factories are `Sendable`, and `cachedProperties` is only read
+/// and written while holding `lock`. The values it returns are those SwiftMAPI parses, which are `Sendable`, and
+/// Foundation and standard library values.
+public final class PropertiesReader: @unchecked Sendable {
     /// A reader whose values come from these closures, keyed by property ID. Each is called the first time its
     /// value is read.
-    public convenience init(propertyFactories: [UInt16: () throws -> Any?]) {
+    public convenience init(propertyFactories: [UInt16: @Sendable () throws -> Any?]) {
         self.init(source: FactorySource(propertyFactories))
     }
 
-    internal init(source: PropertySource, overrides: [UInt16: () throws -> Any?] = [:], unlisted: [UInt16: () throws -> Any?] = [:]) {
+    internal init(source: PropertySource, overrides: [UInt16: @Sendable () throws -> Any?] = [:], unlisted: [UInt16: @Sendable () throws -> Any?] = [:]) {
         self.source = source
         self.overrides = overrides
         self.unlistedFactories = unlisted
@@ -61,10 +64,10 @@ public final class PropertiesReader {
 
     private let source: PropertySource
     /// [MS-PST] 2.5.3: calculated properties that are listed. One with the ID of a stored property replaces it.
-    private let overrides: [UInt16: () throws -> Any?]
+    private let overrides: [UInt16: @Sendable () throws -> Any?]
     /// [MS-PST] 2.5.3.4: calculated properties whose List behavior is NEVER. They can be read with
     /// getProperty, but getAllProperties and descriptions leave them out.
-    private let unlistedFactories: [UInt16: () throws -> Any?]
+    private let unlistedFactories: [UInt16: @Sendable () throws -> Any?]
     private let lock = Lock()
     private var cachedProperties: [UInt16: Any?] = [:]
 
@@ -78,7 +81,7 @@ public final class PropertiesReader {
     }
 
     /// Calls `body` with each listed property and what reads it.
-    private func forEachListed(_ body: (UInt16, () throws -> Any?) -> Void) {
+    private func forEachListed(_ body: (UInt16, @Sendable () throws -> Any?) -> Void) {
         let source = self.source
         for id in source.ids where overrides[id] == nil {
             body(id) { try source.value(id: id) }
@@ -137,7 +140,7 @@ public final class PropertiesReader {
 
     /// Returns a reader with these properties plus `overrides`, which replace any property with the
     /// same ID, and `unlisted`, which can be read but aren't listed. The stored properties are shared, not copied.
-    internal func adding(_ overrides: [UInt16: () throws -> Any?], unlisted: [UInt16: () throws -> Any?] = [:]) -> PropertiesReader {
+    internal func adding(_ overrides: [UInt16: @Sendable () throws -> Any?], unlisted: [UInt16: @Sendable () throws -> Any?] = [:]) -> PropertiesReader {
         return PropertiesReader(source: source,
                                 overrides: self.overrides.merging(overrides) { $1 },
                                 unlisted: unlistedFactories.merging(unlisted) { $1 })
@@ -149,7 +152,7 @@ public final class PropertiesReader {
     }
 
     /// What reads the property, if it's present.
-    internal func factory(id: UInt16) -> (() throws -> Any?)? {
+    internal func factory(id: UInt16) -> (@Sendable () throws -> Any?)? {
         if let factory = overrides[id] {
             return factory
         }

@@ -10,9 +10,28 @@ import XCTest
 @testable import PstReader
 
 /// Reading on demand, streamed attachment data, and reading one file from several threads at once.
+/// What the threads of a `concurrentPerform` give, each in its own slot.
+private final class Results: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String?]
+
+    init(count: Int) {
+        values = [String?](repeating: nil, count: count)
+    }
+
+    var count: Int { values.count }
+
+    subscript(index: Int) -> String? {
+        get { lock.withLock { values[index] } }
+        set { lock.withLock { values[index] = newValue } }
+    }
+
+    var all: [String?] { lock.withLock { values } }
+}
+
 final class LazyAndConcurrentReadingTests: XCTestCase {
-    private func allFolders(_ folder: PstFile.Folder) -> [PstFile.Folder] {
-        [folder] + folder.children.flatMap(allFolders) + folder.searchFolders
+    private static func allFolders(_ folder: PstFile.Folder) -> [PstFile.Folder] {
+        [folder] + folder.children.flatMap(Self.allFolders) + folder.searchFolders
     }
 
     private func fixtureURLs() throws -> [URL] {
@@ -43,7 +62,7 @@ final class LazyAndConcurrentReadingTests: XCTestCase {
                 continue
             }
 
-            for folder in allFolders(root) {
+            for folder in Self.allFolders(root) {
                 for message in detailedMessages(folder) {
                     for attachment in message.attachments {
                         guard let details = try? attachment.getAttachmentDetails() else {
@@ -84,7 +103,7 @@ final class LazyAndConcurrentReadingTests: XCTestCase {
     func testWriteDataToAFile() throws {
         let pst = try PstFile(data: try getData(name: "outlook97_huge_attachment"))
         let root = try pst.getRootFolder()
-        let attachment = try XCTUnwrap(allFolders(root).flatMap(detailedMessages).flatMap(\.attachments).first).getAttachmentDetails()
+        let attachment = try XCTUnwrap(Self.allFolders(root).flatMap(detailedMessages).flatMap(\.attachments).first).getAttachmentDetails()
         let value = try XCTUnwrap(attachment.attachDataBinary)
         XCTAssertGreaterThan(value.count, 10_000_000)
 
@@ -107,7 +126,7 @@ final class LazyAndConcurrentReadingTests: XCTestCase {
                 continue
             }
 
-            for folder in allFolders(root) {
+            for folder in Self.allFolders(root) {
                 guard let collection = try? folder.messages(), let array = try? folder.getMessages() else {
                     continue
                 }
@@ -127,7 +146,7 @@ final class LazyAndConcurrentReadingTests: XCTestCase {
     /// The listed property IDs are the ones `getAllProperties` returns, in order, and listing them reads nothing.
     func testPropertyIdsMatchGetAllProperties() throws {
         let pst = try PstFile(data: try getData(name: "outlook97_attachments"))
-        for folder in allFolders(try pst.getRootFolder()) {
+        for folder in Self.allFolders(try pst.getRootFolder()) {
             for message in detailedMessages(folder) {
                 for properties in [folder.properties, message.properties] + message.attachments.map(\.properties) + message.recipients.map(\.properties) {
                     XCTAssertEqual(properties.propertyIds, try properties.getAllProperties().keys.sorted())
@@ -142,23 +161,19 @@ final class LazyAndConcurrentReadingTests: XCTestCase {
         for name in ["outlook97_attachments", "outlook97_named_properties", "outlook", "sample", "aspose_Outlook"] {
             let data = try getData(name: name)
             let serial = try PstFile(data: data, password: .ignoreProtection)
-            let expected = allFolders(try serial.getRootFolder()).map(\.description)
+            let expected = Self.allFolders(try serial.getRootFolder()).map(\.description)
 
             // A fresh file, so every cache is filled by the threads racing for it.
             let pst = try PstFile(data: data, password: .ignoreProtection)
             let root = try pst.getRootFolder()
-            var results = [String?](repeating: nil, count: expected.count * 4)
-            let lock = NSLock()
+            let results = Results(count: expected.count * 4)
             DispatchQueue.concurrentPerform(iterations: results.count) { iteration in
                 // Every thread walks the tree itself, so the same folders' subfolders are read on several at once.
-                let folders = allFolders(root)
-                let description = folders[iteration % folders.count].description
-                lock.lock()
-                results[iteration] = description
-                lock.unlock()
+                let folders = Self.allFolders(root)
+                results[iteration] = folders[iteration % folders.count].description
             }
 
-            for (iteration, result) in results.enumerated() {
+            for (iteration, result) in results.all.enumerated() {
                 XCTAssertEqual(result, expected[iteration % expected.count], "\(name) folder \(iteration % expected.count)")
             }
         }
@@ -166,7 +181,7 @@ final class LazyAndConcurrentReadingTests: XCTestCase {
 
     /// Many threads reading the same message's properties at once all get the same values.
     func testOneMessageFromManyThreads() throws {
-        func read(_ message: PstFile.Message) -> String {
+        @Sendable func read(_ message: PstFile.Message) -> String {
             // Each value through getProperty, which keeps what it reads, and the subject's calculated parts, which
             // share one split of the subject.
             let ids = message.properties.propertyIds + [0x0037, 0x003D, 0x0E1D]
@@ -176,19 +191,15 @@ final class LazyAndConcurrentReadingTests: XCTestCase {
 
         let data = try getData(name: "outlook97_named_properties")
         let serial = try PstFile(data: data)
-        let expected = read(try XCTUnwrap(allFolders(try serial.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.first).getMessageDetails())
+        let expected = read(try XCTUnwrap(Self.allFolders(try serial.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.first).getMessageDetails())
 
         let pst = try PstFile(data: data)
-        let message = try XCTUnwrap(allFolders(try pst.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.first).getMessageDetails()
-        var results = [String?](repeating: nil, count: 64)
-        let lock = NSLock()
+        let message = try XCTUnwrap(Self.allFolders(try pst.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.first).getMessageDetails()
+        let results = Results(count: 64)
         DispatchQueue.concurrentPerform(iterations: results.count) { iteration in
-            let result = read(message)
-            lock.lock()
-            results[iteration] = result
-            lock.unlock()
+            results[iteration] = read(message)
         }
 
-        XCTAssertEqual(Set(results.compactMap { $0 }), [expected])
+        XCTAssertEqual(Set(results.all.compactMap { $0 }), [expected])
     }
 }

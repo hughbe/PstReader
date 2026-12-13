@@ -12,7 +12,7 @@ import MAPI
 /// TCINFO is the header structure for the TC. The TCINFO is accessed using the hidUserRoot field in the
 /// HNHDR structure of the containing HN. The header contains the column definitions and other relevant
 /// data.
-public struct TCINFO: CustomDebugStringConvertible {
+public struct TCINFO: CustomDebugStringConvertible, Sendable {
     public let bType: ClientSignature
     public let cCols: UInt16
     public let rgib: (b4: UInt16, b2: UInt16, b1: UInt16, bm: UInt16)

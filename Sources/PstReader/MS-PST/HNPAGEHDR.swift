@@ -20,7 +20,7 @@ import DataStream
 /// [MS-PST] 2.3.1.3 HNPAGEHDR
 /// This is the header record used in subsequent data blocks of the HN that do not require a new Fill Level
 /// Map (see next section). This is only used when multiple data blocks are present.
-public struct HNPAGEHDR: CustomDebugStringConvertible {
+public struct HNPAGEHDR: CustomDebugStringConvertible, Sendable {
     public let ibHnpm: UInt16
     
     init(dataStream: inout DataStream) throws {

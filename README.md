@@ -6,9 +6,9 @@ The reader also handles the 4 KiB-page Unicode OST layout (`wVer == 36`). It rep
 
 ## Example Usage
 
-Add the following line to your project's SwiftPM dependencies:
+Add the following line to your project's SwiftPM dependencies. PstReader needs Swift 6.0 or later (Xcode 16 or later), and works from code in the Swift 5 or Swift 6 language mode:
 ```swift
-.package(url: "https://github.com/hughbe/PstReader", from: "2.0.0"),
+.package(url: "https://github.com/hughbe/PstReader", from: "2.2.0"),
 ```
 
 ```swift
@@ -41,14 +41,22 @@ for message in try inbox.messages() where message.hasAttachments == true {
 }
 ```
 
-A `PstFile`, and the folders, messages and attachments read from it, can be used from several threads at once. For example, an app can process each folder on its own thread:
+A `PstFile`, and the folders, messages and attachments read from it, can be used from several threads at once, and every public type is `Sendable`. So Swift 6 code can share a file between tasks, or keep it in an actor, without `@preconcurrency` or a queue of its own. For example, to read each folder's messages in a task of its own:
 
 ```swift
-let folders = rootFolder.children
-DispatchQueue.concurrentPerform(iterations: folders.count) { index in
-    process(folders[index])
+func allFolders(_ folder: PstFile.Folder) -> [PstFile.Folder] {
+    return [folder] + folder.children.flatMap(allFolders)
+}
+
+let messages = try await withThrowingTaskGroup(of: [PstFile.Message].self) { group in
+    for folder in allFolders(try file.getRootFolder()) {
+        group.addTask { try folder.messages().map { try $0.getMessageDetails() } }
+    }
+    return try await group.reduce(into: []) { $0 += $1 }
 }
 ```
+
+The values a message's properties hold are `Sendable` too: SwiftMAPI's parsed values, and Foundation and standard library types. `getProperty(id:)` still returns them as `Any?`, so cast one to its type, which is `Sendable`, before sending it to another task.
 
 ### Password-protected files
 
@@ -387,6 +395,15 @@ Every command takes these options:
 
 The commands are in the `PstInspectCore` module, so other tools can run them too: `PstInspect.run(arguments, output:error:)` returns the exit status, and passes the report to `output`.
 
+## Upgrading to 2.2.0
+
+2.2.0 makes PstReader's types `Sendable`, and builds it in the Swift 6 language mode. These changes can break code written for 2.1:
+
+- **Swift 6.0:** PstReader needs Swift 6.0 or later, Xcode 16 or later, to build. Code using it can still be in the Swift 5 language mode.
+- **SwiftMAPI 2.4.0:** PstReader requires SwiftMAPI 2.4.0 and WindowsDataTypes 1.2.0, whose types are `Sendable`. SwiftMAPI 2.3.0 changed seven properties that held `Any` into enums, and removed its deprecated names; see [its release notes](https://github.com/hughbe/SwiftMAPI/releases/tag/2.3.0). The one PstReader's own values meet is a rule's condition: `condition.packet as? Restriction.AndRestriction` becomes `if case let .and(and) = condition.packet`.
+- **`PstFile` is `final`**, so it can't be subclassed.
+- **`PropertiesReader(propertyFactories:)`** takes `@Sendable` closures. Code in the Swift 6 language mode can't capture a non-`Sendable` value in one; Swift 5 code gets a warning.
+
 ## Upgrading to 2.0.1
 
 2.0.1 reads damaged files as Outlook's MSPST32 does, recovers deleted items, and makes the lower layers public. These changes can break code written for 2.0.0:
@@ -412,7 +429,7 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 
 ## Development
 
-- **Tests:** `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged and Outlook 97 samples. CI runs them on macOS and on Linux, and runs the tests that read one file from several threads with the thread sanitizer: `swift test --sanitize=thread --filter LazyAndConcurrentReadingTests`.
+- **Tests:** `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged and Outlook 97 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
 - **Outlook 97 samples:** [Tools/Outlook97](Tools/Outlook97/README.md) has Outlook 97's own Personal Folders provider write PSTs with known contents, and makes the damaged samples. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in that provider.
 - **Benchmarks:** `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:
 

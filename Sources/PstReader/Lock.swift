@@ -12,7 +12,8 @@ import os
 
 /// A mutual exclusion lock for the caches PstReader fills as it reads, so a file can be read from several threads
 /// at once. It isn't recursive: code holding it mustn't take it again.
-internal final class Lock {
+/// Safe to share between threads: that is what it is for.
+internal final class Lock: @unchecked Sendable {
     #if canImport(os)
     private let pointer: UnsafeMutablePointer<os_unfair_lock>
 
@@ -44,7 +45,8 @@ internal final class Lock {
 
 /// A value worked out the first time it's needed, then kept. Safe to use from several threads: two threads that
 /// need it at once may both work it out, and both get the one that's kept.
-internal final class Cached<Value> {
+/// Safe to share between threads: `value` is only read and written while holding `lock`.
+internal final class Cached<Value: Sendable>: @unchecked Sendable {
     private let lock = Lock()
     private var value: Value?
 

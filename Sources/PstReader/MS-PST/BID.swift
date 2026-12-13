@@ -17,7 +17,7 @@ import DataStream
 /// result these increment by 4 each time a new one is assigned.
 /// Shown as used by Blocks (section 2.2.2.8): r is the least significant bit, i is the next bit,
 /// and bidIndex occupies the remaining high bits.
-public struct BID: Hashable, CustomDebugStringConvertible {
+public struct BID: Hashable, CustomDebugStringConvertible, Sendable {
     public let rawValue: UInt64
     public let type: PstFileType
     public let reserved: Bool

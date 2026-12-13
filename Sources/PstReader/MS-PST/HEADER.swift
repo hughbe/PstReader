@@ -13,7 +13,7 @@ import MAPI
 /// metadata about the PST file, as well as the ROOT information to access the NDB Layer data
 /// structures. Note that the layout of the HEADER structure, including the location and relative ordering
 /// of some fields, differs between the Unicode and ANSI versions.
-public struct HEADER: CustomDebugStringConvertible {
+public struct HEADER: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
 
     public let dwMagic: UInt32

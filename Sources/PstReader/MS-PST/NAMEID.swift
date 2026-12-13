@@ -11,7 +11,7 @@ import MAPI
 /// [MS-PST] 2.4.7.1 NAMEID
 /// Each NAMEID record corresponds to a named property. The contents of the NAMEID record can be
 /// interpreted in two ways, depending on the value of the N bit.
-public struct NAMEID: Hashable, CustomDebugStringConvertible {
+public struct NAMEID: Hashable, CustomDebugStringConvertible, Sendable {
     public internal(set) var dwPropertyID: UInt32
     public internal(set) var wGuid: UInt16
     public internal(set) var propertyKind: NamedProperty.Kind

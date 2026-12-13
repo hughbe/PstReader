@@ -46,7 +46,7 @@ final class FileCheckTests: XCTestCase {
     func testPstFileCheckMatchesFileCheck() throws {
         let data = try getData(name: "outlook97_zero_row_size")
         let pst = try PstFile(data: data)
-        XCTAssertEqual(try pst.check().problems, try FileCheck(data: data).problems)
+        XCTAssertEqual(pst.check().problems, try FileCheck(data: data).problems)
     }
 
     /// A subnode BTree whose entry holds the subnode BTree itself is listed, not read forever.

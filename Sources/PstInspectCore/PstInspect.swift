@@ -12,7 +12,7 @@ import WindowsDataTypes
 
 /// `pstinspect`: prints any level of a PST or OST, from its folders and messages down to its blocks, as text or
 /// JSON, and checks, carves and extracts from it.
-public enum PstInspect {
+public enum PstInspect: Sendable {
     public static let usage = """
     Usage: pstinspect <command> <file> [arguments] [options]
 
@@ -56,7 +56,7 @@ public enum PstInspect {
     """
 
     /// Exit statuses.
-    public enum Status: Int32 {
+    public enum Status: Int32, Sendable {
         case success = 0
         /// `check` found problems.
         case problemsFound = 1

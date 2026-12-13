@@ -14,8 +14,6 @@ import PstReader
 /// The README's examples, as written. They must compile against the public API, and the attachment example runs on a
 /// sample file.
 final class ReadmeExampleTests: XCTestCase {
-    private func process(_ folder: PstFile.Folder) {}
-
     private func basicExample() throws {
         let file = try PstFile(contentsOf: URL(fileURLWithPath: "<path-to-file>.pst"))
         if let rootFolder = file.rootFolder {
@@ -36,11 +34,29 @@ final class ReadmeExampleTests: XCTestCase {
         }
     }
 
-    private func threadsExample(rootFolder: PstFile.Folder) {
-        let folders = rootFolder.children
-        DispatchQueue.concurrentPerform(iterations: folders.count) { index in
-            process(folders[index])
+    private static func tasksExample(file: PstFile) async throws -> [PstFile.Message] {
+        func allFolders(_ folder: PstFile.Folder) -> [PstFile.Folder] {
+            return [folder] + folder.children.flatMap(allFolders)
         }
+
+        let messages = try await withThrowingTaskGroup(of: [PstFile.Message].self) { group in
+            for folder in allFolders(try file.getRootFolder()) {
+                group.addTask { try folder.messages().map { try $0.getMessageDetails() } }
+            }
+            return try await group.reduce(into: []) { $0 += $1 }
+        }
+        return messages
+    }
+
+    func testTasksExampleRuns() async throws {
+        let file = try PstFile(contentsOf: try getURL(name: "outlook97_many_messages"))
+        let messages = try await Self.tasksExample(file: file)
+        func allFolders(_ folder: PstFile.Folder) -> [PstFile.Folder] {
+            return [folder] + folder.children.flatMap(allFolders)
+        }
+        let expected = try allFolders(try file.getRootFolder()).map { try $0.messages().map { try $0.getMessageDetails().nid.rawValue } }.flatMap { $0 }
+        XCTAssertGreaterThan(messages.count, 100)
+        XCTAssertEqual(expected.sorted(), messages.map(\.nid.rawValue).sorted())
     }
 
     private func passwordAndDamageExamples(url: URL, input: String) throws {

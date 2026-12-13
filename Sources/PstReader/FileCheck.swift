@@ -19,9 +19,9 @@ import MAPI
 /// lists.
 ///
 /// A check never throws for damage, however bad: it lists it. Only a file whose header can't be read at all throws.
-public struct FileCheck {
+public struct FileCheck: Sendable {
     /// Where a problem is.
-    public enum Location: Hashable, CustomStringConvertible {
+    public enum Location: Hashable, CustomStringConvertible, Sendable {
         /// The file's header ([MS-PST] 2.2.2.6).
         case header
         /// A page of the NBT or BBT, by where it starts in the file.
@@ -50,7 +50,7 @@ public struct FileCheck {
     }
 
     /// What's wrong.
-    public enum Kind: Hashable {
+    public enum Kind: Hashable, Sendable {
         /// A structure breaks a rule of [MS-PST] that reading it checks, as the error says.
         case invalid(PstReadError)
         /// An AMap, PMap or FMap page's trailer isn't what MS-PST requires ([MS-PST] 2.2.2.7.1–2.2.2.7.5).
@@ -153,7 +153,7 @@ public struct FileCheck {
     }
 
     /// What's wrong with a map page's trailer ([MS-PST] 2.2.2.7.1).
-    public enum MapPageProblem: Hashable {
+    public enum MapPageProblem: Hashable, Sendable {
         /// ptype or ptypeRepeat isn't the map's page type.
         case wrongType(ptype: UInt8, ptypeRepeat: UInt8)
         /// wSig isn't 0.
@@ -167,7 +167,7 @@ public struct FileCheck {
     }
 
     /// How a table's column description breaks [MS-PST].
-    public enum ColumnProblem: Hashable {
+    public enum ColumnProblem: Hashable, Sendable {
         /// It isn't in order of tag ([MS-PST] 2.3.4.1).
         case notSorted
         /// Its `cbData` isn't its type's size, or 4 for a value stored by HNID ([MS-PST] 2.3.4.2, 2.3.4.4.2).
@@ -188,7 +188,7 @@ public struct FileCheck {
     }
 
     /// One way a file breaks [MS-PST].
-    public struct Problem: Hashable, CustomStringConvertible {
+    public struct Problem: Hashable, CustomStringConvertible, Sendable {
         /// What's wrong.
         public let kind: Kind
         /// Where it is.

@@ -11,7 +11,7 @@ import DataStream
 /// The IB (Byte Index) is used to represent an absolute offset within the PST file with respect to the
 /// beginning of the file. The IB is a simple unsigned integer value and is 64 bits in Unicode versions and
 /// 32 bits in ANSI versions.
-public struct IB: Hashable, CustomStringConvertible {
+public struct IB: Hashable, CustomStringConvertible, Sendable {
     public let type: PstFileType
     public var rawValue: UInt64
     

@@ -8,7 +8,7 @@
 import MAPI
 
 /// Why a file, or part of one, couldn't be read. Most cases name the [MS-PST] structure field that is wrong.
-public enum PstReadError: Error, Hashable {
+public enum PstReadError: Error, Hashable, Sendable {
     case invalidDwMagic(dwMagic: UInt32)
     case invalidWMagicClient(wMagicClient: UInt16)
     case invalidWVer(wVer: UInt16)

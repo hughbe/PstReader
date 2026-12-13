@@ -8,7 +8,7 @@
 import Foundation
 
 /// What a command found, written as text or JSON. Objects keep their keys in the order they're given.
-public indirect enum Report {
+public indirect enum Report: Sendable {
     case null
     case bool(Bool)
     case int(Int64)
