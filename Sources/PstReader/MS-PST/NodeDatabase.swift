@@ -313,6 +313,13 @@ public final class NodeDatabase {
     }
 
     /// Throws `error` or, in recovery, records it with what was done instead, so the caller can read on.
+    /// [MS-PST] 2.3.3.2: an HNID that isn't an HID is the NID of a subnode of the node it's in. A value naming a
+    /// subnode the node doesn't have can't be read: Outlook 97's MSPST32 refuses a message store with one. With
+    /// `.recover`, the value is left out.
+    func missingSubnode(_ nid: NID) throws {
+        try recover(.noSuchNode(nid: nid.rawValue), by: .leftOut)
+    }
+
     func recover(_ error: PstReadError, by recovery: ReadProblem.Recovery) throws {
         guard recovers else {
             throw error
@@ -589,6 +596,9 @@ public final class NodeDatabase {
         }
 
         guard block.isInternal else {
+            if maxLevel == 1 {
+                try recover(.dataBlockInXXBlock(bid: dataBid.rawValue), by: .readAnyway)
+            }
             segments.append(Segment(block: block, count: Int(block.inflatedLength)))
             return
         }
@@ -716,13 +726,15 @@ public final class NodeDatabase {
         }
     }
 
-    func readSubNodeData(subNodeTree: BTree<Node>, nid: NID) throws -> Data {
+    /// A subnode's data, or nil when, with `.recover`, the subnode isn't there and its value is left out.
+    func readSubNodeData(subNodeTree: BTree<Node>, nid: NID) throws -> Data? {
         if nid.rawValue == 0 {
             return Data()
         }
         
         guard let node = subNodeTree.lookup(key: UInt64(nid.rawValue)) else {
-            return Data()
+            try missingSubnode(nid)
+            return nil
         }
 
         // A subnode's data is always at bidData. bidSub, when set, holds that subnode's own

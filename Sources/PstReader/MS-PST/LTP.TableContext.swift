@@ -174,6 +174,10 @@ public struct TableContext: LTPContext {
             guard let dataForBlock = data else {
                 return Rows(table: self, blocks: [], entries: [])
             }
+            let rowSize = Int(tcInfo.rgib.bm)
+            if rowSize > 0, dataForBlock.count % rowSize != 0 {
+                try ndb.recover(.invalidRowMatrixRemainder(size: dataForBlock.count, rowSize: rowSize), by: .readWhatFits)
+            }
             
             return try readTableData(dataBlocks: [RowDataBlock(buffer: dataForBlock)])
         } else if tcInfo.hnidRows.nid.rawValue != 0 {
@@ -318,6 +322,9 @@ public struct TableContext: LTPContext {
             return try readData(hnid: hnid) { (dataStream, count) -> Data? in
                 let nid = try NID(dataStream: &dataStream)
                 guard let subNodeTree = subNodeTree else {
+                    if nid.rawValue != 0 {
+                        try ndb.missingSubnode(nid)
+                    }
                     return nil
                 }
 

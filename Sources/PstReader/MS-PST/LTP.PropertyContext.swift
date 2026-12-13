@@ -182,14 +182,15 @@ public struct PropertyContext: LTPContext {
 
             if property.wPropType == .objectOrEmbeddedTable {
                 // As readValue reads a PtypObject value.
-                guard property.dwValueHnid.rawValue != 0, let subNodeTree = subNodeTree else {
+                guard property.dwValueHnid.rawValue != 0, let nid = try objectNid(id: id) else {
                     return false
                 }
-                guard let nid = try objectNid(id: id) else {
-                    return false
-                }
-                guard nid.rawValue != 0, let node = subNodeTree.lookup(key: UInt64(nid.rawValue)) else {
+                if nid.rawValue == 0 {
                     return true
+                }
+                guard let node = subNodeTree?.lookup(key: UInt64(nid.rawValue)) else {
+                    try ndb.missingSubnode(nid)
+                    return false
                 }
 
                 try ndb.readData(dataBid: node.dataBid, body)
@@ -218,11 +219,9 @@ public struct PropertyContext: LTPContext {
             }
 
             // As LTP.HN.getBytes and NDB.readSubNodeData read a value in a subnode.
-            guard let subNodeTree = subNodeTree else {
+            guard let node = subNodeTree?.lookup(key: UInt64(hnid.nid.rawValue)) else {
+                try ndb.missingSubnode(hnid.nid)
                 return false
-            }
-            guard hnid.nid.rawValue != 0, let node = subNodeTree.lookup(key: UInt64(hnid.nid.rawValue)) else {
-                return true
             }
 
             try ndb.readData(dataBid: node.dataBid, body)
@@ -344,6 +343,9 @@ public struct PropertyContext: LTPContext {
                 let _: UInt32 = try dataStream.read(endianess: .littleEndian)
                 
                 guard let subNodeTree = subNodeTree else {
+                    if nid.rawValue != 0 {
+                        try ndb.missingSubnode(nid)
+                    }
                     return nil
                 }
                 

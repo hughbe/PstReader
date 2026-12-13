@@ -1,0 +1,1131 @@
+//
+//  FileCheck.swift
+//
+//
+//  Created by Hugh Bellamy on 13/12/2026.
+//
+
+import DataStream
+import Foundation
+import MAPI
+
+/// Everything wrong with a file, found by reading all of it, for people writing or testing code that writes PSTs.
+///
+/// Reading a file only reads what's used, and by default stops at the first problem in what it reads. A check reads
+/// every page, block, node and subnode, every property and every table row, and lists every way the file breaks
+/// [MS-PST], with where it is. It also checks rules the reader doesn't need: that BTree entries are in order, that
+/// blocks don't overlap, that reference counts match the references, that each node's parent exists, that the
+/// nodes and properties MS-PST requires are present, and that each row of a folder's tables matches the object it
+/// lists.
+///
+/// A check never throws for damage, however bad: it lists it. Only a file whose header can't be read at all throws.
+public struct FileCheck {
+    /// Where a problem is.
+    public enum Location: Hashable, CustomStringConvertible {
+        /// The file's header ([MS-PST] 2.2.2.6).
+        case header
+        /// A page of the NBT or BBT, by where it starts in the file.
+        case page(offset: UInt64)
+        /// A block, by its BID.
+        case block(BID)
+        /// A node in the NBT.
+        case node(NID)
+        /// A subnode, and the node in the NBT whose subnode BTree holds it, directly or in a subnode's.
+        case subnode(NID, of: NID)
+
+        public var description: String {
+            switch self {
+            case .header:
+                return "header"
+            case let .page(offset):
+                return "page at \(offset)"
+            case let .block(bid):
+                return "block 0x\(String(bid.rawValue, radix: 16, uppercase: true))"
+            case let .node(nid):
+                return "node 0x\(String(nid.rawValue, radix: 16, uppercase: true))"
+            case let .subnode(nid, of: node):
+                return "subnode 0x\(String(nid.rawValue, radix: 16, uppercase: true)) of node 0x\(String(node.rawValue, radix: 16, uppercase: true))"
+            }
+        }
+    }
+
+    /// What's wrong.
+    public enum Kind: Hashable {
+        /// A structure breaks a rule of [MS-PST] that reading it checks, as the error says.
+        case invalid(PstReadError)
+        /// Reading a structure failed with an error from outside PstReader, such as the data ending too soon.
+        case unreadable(String)
+        /// A BTree entry's key isn't more than the one before it, or isn't in the range its parent gives it
+        /// ([MS-PST] 2.2.2.7.7.1, 2.2.2.7.7.2). At a node or subnode, a key of a BTH: a PC's property ID, or a row
+        /// index's row ID ([MS-PST] 2.3.2).
+        case outOfOrder(key: UInt64)
+        /// Two entries of a BTree, or of a BTH, have the same key ([MS-PST] 2.2.2.7.7.1, 2.3.2).
+        case duplicate(key: UInt64)
+        /// A BTree page is reached from more than one entry of the pages above it, so its entries are in its BTree
+        /// more than once, and it's read only the first time ([MS-PST] 2.2.2.7.7.2). Or a subnode's subnode BTree
+        /// is one of the subnode BTrees that hold it, so it holds itself, and isn't read again
+        /// ([MS-PST] 2.2.2.8.3.3).
+        case reachedTwice
+        /// A BTree page's `cLevel` isn't one less than its parent's ([MS-PST] 2.2.2.7.7.1).
+        case wrongLevel(level: UInt8, parentLevel: UInt8)
+        /// A page or block ends after the end of the file the header gives, `ibFileEof` ([MS-PST] 2.2.2.5).
+        case afterEndOfFile(end: UInt64)
+        /// A page or block overlaps the page or block at `offset`.
+        case overlaps(offset: UInt64)
+        /// A block's reference count isn't one for its BBT entry plus one for each NBT entry, SLENTRY, SIENTRY
+        /// and XBLOCK or XXBLOCK slot that refers to it ([MS-PST] 2.2.2.7.7.3.1).
+        case wrongReferenceCount(stored: UInt16, expected: Int)
+        /// Nothing refers to a block in the BBT. When nothing refers to a block, Outlook removes it from the BBT
+        /// ([MS-PST] 2.2.2.7.7.3.1).
+        case unreferenced
+        /// A node, subnode or internal block refers to a block the BBT doesn't have.
+        case missingBlock(BID)
+        /// A data tree's `lcbTotal` isn't the size of the data in its data blocks ([MS-PST] 2.2.2.8.3.2.1).
+        case wrongDataSize(lcbTotal: UInt32, actual: Int)
+        /// A folder's or message's `nidParent` isn't a folder in the NBT ([MS-PST] 2.2.2.7.7.4.1, 2.4.4.1.2,
+        /// 2.4.5.2).
+        case missingParent(NID)
+        /// A node MS-PST requires isn't in the NBT: one of the nodes every file must have ([MS-PST] 2.7.1), or one
+        /// of a folder's tables ([MS-PST] 2.4.4).
+        case missingNode(NID)
+        /// A subnode MS-PST requires isn't there: a message's recipient table ([MS-PST] 2.4.5.3), or an attachment
+        /// its attachment table lists ([MS-PST] 2.4.6.1.3).
+        case missingSubnode(NID)
+        /// A property MS-PST requires isn't stored ([MS-PST] 2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1).
+        case missingProperty
+        /// An entry ID in the message store doesn't refer to a folder in this file ([MS-PST] 2.4.3.2).
+        case unresolvedEntryId
+        /// A message store property is stored with a type other than the one [MS-PST] 2.4.3.1 or [MS-OXPROPS]
+        /// gives it. Outlook 97's MSPST32 refuses a store whose folder entry IDs aren't binary.
+        case wrongPropertyType(expected: UInt16, actual: UInt16)
+        /// An object isn't listed in its parent folder's table, `table` ([MS-PST] 2.4.4.3).
+        case notInTable(table: NID)
+        /// A table row lists an object that isn't there ([MS-PST] 2.4.4.4.2, 2.4.4.5.2, 2.4.6.1.3).
+        case rowWithoutObject(NID)
+        /// A table row's copy of a property doesn't match the object's own ([MS-PST] 2.4.4.3).
+        case rowDiffers(inObject: String, inRow: String)
+        /// A folder's count of its contents, unread contents or subfolders doesn't match its tables
+        /// ([MS-PST] 2.4.4.1.1).
+        case wrongCount(stored: Int, actual: Int)
+        /// A field MS-PST says must be zero isn't: a node's `nidParent` when the node isn't a folder or message
+        /// ([MS-PST] 2.2.2.7.7.4), a table's deprecated `hidIndex` ([MS-PST] 2.3.4.1), or an empty BTH's
+        /// `bIdxLevels`, since it has no levels ([MS-PST] 2.3.2.1). MSPST32 refuses a message store whose table
+        /// templates have an empty row index with levels.
+        case notZero(field: String, value: UInt32)
+        /// A heap page map says more of its allocations are freed than it has ([MS-PST] 2.3.1.5).
+        case tooManyFreed(cFree: UInt16, cAlloc: UInt16)
+        /// A heap page map's allocation `index` starts after the next one, so it has a negative size, or ends after
+        /// the heap block ([MS-PST] 2.3.1.5).
+        case invalidAllocation(index: Int)
+        /// A field that MUST be an HID isn't one: its `hidType` isn't 0 ([MS-PST] 2.3.1.1).
+        case notAnHid(field: String, hidType: UInt16)
+        /// A PC record's `wPropType` isn't a type [MS-OXCDATA] 2.11.1 defines ([MS-PST] 2.3.3.3). Outlook 97's
+        /// MSPST32 leaves out a message with one.
+        case invalidPropertyType(UInt16)
+        /// A property's value is in a heap allocation that isn't the size of its type ([MS-PST] 2.3.3.3).
+        case wrongValueSize(expected: Int, actual: Int)
+        /// A table's column description breaks a rule of [MS-PST] 2.3.4.1, 2.3.4.2 or 2.3.4.4.1.
+        case invalidColumn(ColumnProblem)
+        /// The space a table's rows give their Cell Existence Block, `rgib[TCI_bm] − rgib[TCI_1b]`, isn't
+        /// `CEIL(cCols / 8)` ([MS-PST] 2.3.4.4.1).
+        case wrongCebSize(stored: Int, expected: Int)
+        /// A row's `PidTagLtpRowId` isn't the `dwRowID` its row index entry gives it ([MS-PST] 2.3.4.4.1).
+        case rowIdDiffers(inIndex: UInt32, inRow: UInt32)
+        /// Two row index entries give the same row of the row matrix ([MS-PST] 2.3.4.3).
+        case rowReused(dwRowIndex: UInt32)
+    }
+
+    /// How a table's column description breaks [MS-PST].
+    public enum ColumnProblem: Hashable {
+        /// It isn't in order of tag ([MS-PST] 2.3.4.1).
+        case notSorted
+        /// Its `cbData` isn't its type's size, or 4 for a value stored by HNID ([MS-PST] 2.3.4.2, 2.3.4.4.2).
+        case wrongSize(cbData: UInt8, expected: UInt8)
+        /// It isn't in the group of the row that `rgib` gives values of its size ([MS-PST] 2.3.4.4.1).
+        case outsideGroup(ibData: UInt16, cbData: UInt8)
+        /// It shares bytes of the row with another column ([MS-PST] 2.3.4.4.1).
+        case overlaps(tag: UInt32)
+        /// Its `iBit` is another column's, or isn't less than `cCols` ([MS-PST] 2.3.4.4.1).
+        case invalidBit(iBit: UInt16)
+        /// It's `PidTagLtpRowId` or `PidTagLtpRowVer`, which MUST be at a set place, and isn't
+        /// ([MS-PST] 2.3.4.4.1).
+        case misplaced(ibData: UInt16, iBit: UInt16)
+        /// Its type isn't one [MS-OXCDATA] 2.11.1 defines, or it's `PidTagLtpRowId` or `PidTagLtpRowVer`, which
+        /// are PtypInteger32 ([MS-PST] 2.4.4.4.1), with another type. MSPST32 can't read a table's rows when its
+        /// `PidTagLtpRowId` column has another type.
+        case wrongType(rawType: UInt16)
+    }
+
+    /// One way a file breaks [MS-PST].
+    public struct Problem: Hashable, CustomStringConvertible {
+        /// What's wrong.
+        public let kind: Kind
+        /// Where it is.
+        public let location: Location
+        /// The property or table column it's in, if it's in one.
+        public let property: UInt16?
+        /// The table row it's in, by its place in the row index, if it's in one.
+        public let row: Int?
+
+        public init(_ kind: Kind, at location: Location, property: UInt16? = nil, row: Int? = nil) {
+            self.kind = kind
+            self.location = location
+            self.property = property
+            self.row = row
+        }
+
+        /// The section of [MS-PST] that gives the rule, if there's one.
+        public var section: String? {
+            switch kind {
+            case .invalid, .unreadable:
+                return nil
+            case .outOfOrder, .duplicate:
+                if case .page = location {
+                    return "2.2.2.7.7.1"
+                }
+                return "2.3.2"
+            case .wrongLevel:
+                return "2.2.2.7.7.1"
+            case .reachedTwice:
+                return "2.2.2.7.7.2"
+            case .afterEndOfFile:
+                return "2.2.2.5"
+            case .overlaps:
+                return "2.2.2.7, 2.2.2.8"
+            case .wrongReferenceCount, .unreferenced:
+                return "2.2.2.7.7.3.1"
+            case .missingBlock:
+                return "2.2.2.7.7.3"
+            case .wrongDataSize:
+                return "2.2.2.8.3.2.1"
+            case .missingParent:
+                return "2.2.2.7.7.4.1"
+            case .missingNode:
+                return "2.7.1"
+            case .missingSubnode:
+                return "2.4.5.3, 2.4.6.1.3"
+            case .missingProperty:
+                return "2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1"
+            case .unresolvedEntryId:
+                return "2.4.3.2"
+            case .wrongPropertyType:
+                return "2.4.3.1"
+            case .notInTable, .rowWithoutObject, .rowDiffers:
+                return "2.4.4.3"
+            case .wrongCount:
+                return "2.4.4.1.1"
+            case let .notZero(field, _):
+                switch field {
+                case "nidParent":
+                    return "2.2.2.7.7.4"
+                case "bIdxLevels":
+                    return "2.3.2.1"
+                default:
+                    return "2.3.4.1"
+                }
+            case .invalidPropertyType:
+                return "2.3.3.3"
+            case .tooManyFreed, .invalidAllocation:
+                return "2.3.1.5"
+            case .notAnHid:
+                return "2.3.1.1"
+            case .wrongValueSize:
+                return "2.3.3.3"
+            case let .invalidColumn(problem):
+                switch problem {
+                case .notSorted:
+                    return "2.3.4.1"
+                case .wrongType:
+                    return "2.3.4.2, 2.4.4.4.1"
+                case .wrongSize:
+                    return "2.3.4.2, 2.3.4.4.2"
+                default:
+                    return "2.3.4.4.1"
+                }
+            case .wrongCebSize, .rowIdDiffers:
+                return "2.3.4.4.1"
+            case .rowReused:
+                return "2.3.4.3"
+            }
+        }
+
+        public var description: String {
+            var s = location.description
+            if let row = row {
+                s += ", row \(row)"
+            }
+            if let property = property {
+                s += ", property 0x\(String(property, radix: 16, uppercase: true).leftPad(4))"
+            }
+            s += ": \(kind)"
+            if let section = section {
+                s += " ([MS-PST] \(section))"
+            }
+            return s
+        }
+    }
+
+    /// Every problem found, each once, in the order the check found them.
+    public let problems: [Problem]
+
+    /// Whether the check found nothing wrong.
+    public var isValid: Bool {
+        return problems.isEmpty
+    }
+
+    /// Checks the file at `url`. Throws only if its header can't be read.
+    public init(contentsOf url: URL) throws {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        try self.init(data: data)
+    }
+
+    /// Checks a file. Throws only if its header can't be read.
+    public init(data: Data) throws {
+        var dataStream = DataStream(data)
+        let nodeDatabase = try NodeDatabase(dataStream: &dataStream, checksIntegrity: true, recovers: true)
+        self.init(nodeDatabase: nodeDatabase)
+    }
+
+    init(nodeDatabase: NodeDatabase) {
+        let checker = Checker(nodeDatabase)
+        checker.run()
+        self.problems = checker.problems
+    }
+}
+
+public extension PstFile {
+    /// Checks the whole file: see `FileCheck`. The file is read again, in recovery, so that damage is listed
+    /// rather than thrown.
+    func check() -> FileCheck {
+        var dataStream = nodeDatabase.dataStream
+        guard (try? dataStream.seek(to: 0)) != nil, let recovering = try? NodeDatabase(dataStream: &dataStream, checksIntegrity: true, recovers: true) else {
+            return FileCheck(problems: [FileCheck.Problem(.invalid(.offsetOutOfRange(offset: 0)), at: .header)])
+        }
+        return FileCheck(nodeDatabase: recovering)
+    }
+}
+
+extension FileCheck {
+    init(problems: [Problem]) {
+        self.problems = problems
+    }
+}
+
+private extension String {
+    func leftPad(_ count: Int) -> String {
+        return String(repeating: "0", count: max(0, count - self.count)) + self
+    }
+}
+
+/// Reads a whole file and collects what's wrong with it.
+private final class Checker {
+    let ndb: NodeDatabase
+    private(set) var problems: [FileCheck.Problem] = []
+    private var seen = Set<FileCheck.Problem>()
+    /// How many of the node database's recovery problems have been attributed to a location.
+    private var attributed = 0
+
+    /// Every NBT node, by NID.
+    private var nodes: [UInt32: NodeEntry] = [:]
+    /// Every BBT block, by BID without its reserved bit.
+    private var blocks: [UInt64: BlockEntry] = [:]
+    /// How many references to each block were found, by BID without its reserved bit.
+    private var references: [UInt64: Int] = [:]
+
+    init(_ ndb: NodeDatabase) {
+        self.ndb = ndb
+    }
+
+    func run() {
+        // What reading the header and the BTrees' root pages found.
+        attribute(to: .header)
+        checkBTrees()
+        checkBlocks()
+        checkNodes()
+        checkReferenceCounts()
+        checkMessaging()
+    }
+
+    // MARK: - Recording
+
+    func add(_ kind: FileCheck.Kind, at location: FileCheck.Location, property: UInt16? = nil, row: Int? = nil) {
+        let problem = FileCheck.Problem(kind, at: location, property: property, row: row)
+        if seen.insert(problem).inserted {
+            problems.append(problem)
+        }
+    }
+
+    /// Lists the damage recovery has read past since last time, as being at `location`, unless the damage says
+    /// where it is itself.
+    func attribute(to location: FileCheck.Location, property: UInt16? = nil, row: Int? = nil) {
+        let found = ndb.problems
+        while attributed < found.count {
+            let error = found[attributed].error
+            if let own = Checker.location(of: error, type: ndb.type) {
+                add(.invalid(error), at: own)
+            } else {
+                add(.invalid(error), at: location, property: property, row: row)
+            }
+            attributed += 1
+        }
+    }
+
+    /// Runs `body`, listing the damage it reads past, and what it throws, as being at `location`. Returns nil if
+    /// it threw.
+    @discardableResult
+    func reading<T>(_ location: FileCheck.Location, property: UInt16? = nil, row: Int? = nil, _ body: () throws -> T) -> T? {
+        defer { attribute(to: location, property: property, row: row) }
+        do {
+            return try body()
+        } catch let error as PstReadError {
+            attribute(to: location, property: property, row: row)
+            add(.invalid(error), at: Checker.location(of: error, type: ndb.type) ?? location, property: property, row: row)
+        } catch {
+            attribute(to: location, property: property, row: row)
+            add(.unreadable(String(describing: error)), at: location, property: property, row: row)
+        }
+        return nil
+    }
+
+    static func location(of error: PstReadError, type: PstFileType) -> FileCheck.Location? {
+        switch error {
+        case let .invalidPage(_, offset):
+            return .page(offset: offset)
+        case let .invalidBlock(bid, _):
+            return .block(BID(rawValue: bid, type: type))
+        default:
+            return nil
+        }
+    }
+
+    func bid(_ raw: UInt64) -> BID {
+        return BID(rawValue: raw, type: ndb.type)
+    }
+
+    // MARK: - BTrees
+
+    /// Reads every page of the NBT and BBT, checking that keys are in order and within the range their parent
+    /// gives them, and that no two entries have the same key ([MS-PST] 2.2.2.7.7.1).
+    func checkBTrees() {
+        var pageRanges: [(offset: UInt64, end: UInt64)] = []
+        for (root, ptype) in [(ndb.header.root.BREFNBT, PageType.nodeBTree), (ndb.header.root.BREFBBT, PageType.blockBTree)] {
+            visitPage(root, ptype: ptype, lower: nil, upper: nil, parentLevel: nil, depth: 0, pageRanges: &pageRanges)
+        }
+        self.pageRanges = pageRanges
+    }
+
+    private var pageRanges: [(offset: UInt64, end: UInt64)] = []
+
+    private var visitedPages = Set<UInt64>()
+
+    private func visitPage(_ ref: BREF, ptype: PageType, lower: UInt64?, upper: UInt64?, parentLevel: UInt8?, depth: Int, pageRanges: inout [(offset: UInt64, end: UInt64)]) {
+        let location = FileCheck.Location.page(offset: ref.ib.rawValue)
+        guard depth < 8 else {
+            add(.invalid(.bTreeTooDeep), at: location)
+            return
+        }
+        guard visitedPages.insert(ref.ib.rawValue).inserted else {
+            add(.reachedTwice, at: location)
+            return
+        }
+        // Offsets come from the file, so the arithmetic on them saturates rather than overflowing.
+        let pageEnd = ref.ib.rawValue.addingReportingOverflow(UInt64(ndb.type.pageSize))
+        let end = pageEnd.overflow ? UInt64.max : pageEnd.partialValue
+        if end > ndb.header.root.ibFileEof.rawValue {
+            add(.afterEndOfFile(end: end), at: location)
+        }
+        pageRanges.append((ref.ib.rawValue, end))
+        guard let page = reading(location, { try ndb.page(offset: ref.ib, bid: ref.bid, ptype: ptype) }) else {
+            return
+        }
+        if let parentLevel = parentLevel, Int(page.page.cLevel) + 1 != Int(parentLevel) {
+            add(.wrongLevel(level: page.page.cLevel, parentLevel: parentLevel), at: location)
+        }
+
+        let keys: [UInt64]
+        switch page.entries {
+        case let .intermediate(entries):
+            keys = entries.map(\.btkey)
+        case let .nodes(entries):
+            keys = entries.map { UInt64($0.nid.rawValue) }
+        case let .blocks(entries):
+            keys = entries.map { $0.BREF.bid.rawValue & ~1 }
+        }
+        var previous: UInt64? = nil
+        for key in keys {
+            if let previous = previous, key == previous {
+                add(.duplicate(key: key), at: location)
+            } else if let previous = previous, key < previous {
+                add(.outOfOrder(key: key), at: location)
+            } else if let lower = lower, key < lower {
+                add(.outOfOrder(key: key), at: location)
+            } else if let upper = upper, key >= upper {
+                add(.outOfOrder(key: key), at: location)
+            }
+            previous = key
+        }
+
+        switch page.entries {
+        case let .intermediate(entries):
+            for (i, entry) in entries.enumerated() {
+                let next = i + 1 < entries.count ? entries[i + 1].btkey : upper
+                visitPage(entry.BREF, ptype: ptype, lower: entry.btkey, upper: next, parentLevel: page.page.cLevel, depth: depth + 1, pageRanges: &pageRanges)
+            }
+        case let .nodes(entries):
+            for entry in entries {
+                nodes[entry.nid.rawValue] = NodeEntry(Node(entry: entry))
+            }
+        case let .blocks(entries):
+            for entry in entries {
+                blocks[entry.BREF.bid.rawValue & ~1] = BlockEntry(Block(entry: entry))
+            }
+        }
+    }
+
+    // MARK: - Blocks
+
+    /// Checks every block's trailer and place in the file, and counts the references internal blocks make.
+    func checkBlocks() {
+        let alignment = UInt64(ndb.type.blockAlignment)
+        let trailerSize = UInt64(ndb.type.blockTrailerSize)
+        let endOfFile = ndb.header.root.ibFileEof.rawValue
+        var ranges = pageRanges.map { (offset: $0.offset, end: $0.end) }
+
+        for block in blocks.values.sorted(by: { $0.offset < $1.offset }) {
+            let location = FileCheck.Location.block(block.bid)
+            let stored = (UInt64(block.size) + trailerSize + alignment - 1) / alignment * alignment
+            let sum = block.offset.addingReportingOverflow(stored)
+            let end = sum.overflow ? UInt64.max : sum.partialValue
+            ranges.append((block.offset, end))
+            if end > endOfFile {
+                add(.afterEndOfFile(end: end), at: location)
+                continue
+            }
+            reading(location) { try ndb.checkTrailer(of: block) }
+            guard block.isInternal else {
+                continue
+            }
+
+            // [MS-PST] 2.2.2.7.7.3.1: XBLOCKs, XXBLOCKs, SLBLOCKs and SIBLOCKs hold references to the blocks they
+            // list.
+            guard let data = reading(location, { Data(try ndb.data(of: block)) }), data.count >= 2 else {
+                continue
+            }
+            var stream = DataStream(data)
+            let referred: [BID]? = reading(location) {
+                switch (data[0], data[1]) {
+                case (0x01, 0x01):
+                    return try XBLOCK(dataStream: &stream, type: ndb.type).rgbid
+                case (0x01, _):
+                    return try XXBLOCK(dataStream: &stream, type: ndb.type).rgbid
+                case (0x02, 0x00):
+                    return try SLBLOCK(dataStream: &stream, type: ndb.type).rgentries.flatMap { [$0.bidData, $0.bidSub] }
+                case (0x02, _):
+                    return try SIBLOCK(dataStream: &stream, type: ndb.type).rgentries.map(\.bid)
+                default:
+                    throw PstReadError.invalidBtype(btype: data[0])
+                }
+            }
+            for bid in referred ?? [] {
+                refer(to: bid, from: location)
+            }
+        }
+
+        // Pages and blocks mustn't overlap one another.
+        ranges.sort { $0.offset < $1.offset }
+        var furthest: (offset: UInt64, end: UInt64)? = nil
+        for range in ranges {
+            if let furthest = furthest, range.offset < furthest.end {
+                add(.overlaps(offset: furthest.offset), at: locationOfRange(at: range.offset))
+            }
+            if furthest == nil || range.end > furthest!.end {
+                furthest = range
+            }
+        }
+    }
+
+    private func locationOfRange(at offset: UInt64) -> FileCheck.Location {
+        if let block = blocks.values.first(where: { $0.offset == offset }) {
+            return .block(block.bid)
+        }
+        return .page(offset: offset)
+    }
+
+    func refer(to bid: BID, from location: FileCheck.Location) {
+        guard bid.rawValue != 0 else {
+            return
+        }
+        let key = bid.rawValue & ~1
+        references[key, default: 0] += 1
+        if blocks[key] == nil {
+            add(.missingBlock(bid), at: location)
+        }
+    }
+
+    /// [MS-PST] 2.2.2.7.7.3.1: a block's reference count is one for its BBT entry and one for each reference.
+    func checkReferenceCounts() {
+        for block in blocks.values.sorted(by: { $0.bid.rawValue < $1.bid.rawValue }) {
+            let count = references[block.bid.rawValue & ~1] ?? 0
+            if count == 0 {
+                add(.unreferenced, at: .block(block.bid))
+            } else if Int(block.referenceCount) != 1 + count {
+                add(.wrongReferenceCount(stored: block.referenceCount, expected: 1 + count), at: .block(block.bid))
+            }
+        }
+    }
+
+    // MARK: - Nodes
+
+    /// Checks every node's data tree and subnodes, and reads every PC and TC.
+    func checkNodes() {
+        for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue }) {
+            let location = FileCheck.Location.node(node.nid)
+            refer(to: node.dataBid, from: location)
+            if let subnodeBid = node.subnodeBid {
+                refer(to: subnodeBid, from: location)
+            }
+            checkDataTree(node.dataBid, at: location)
+
+            // A folder's or message's parent must be a folder ([MS-PST] 2.2.2.7.7.4.1).
+            switch node.nid.type {
+            case .normalFolder, .searchFolder, .normalMessage, .assocMessage:
+                let parent = node.parentNid ?? NID(rawValue: 0)
+                if let parentNode = nodes[parent.rawValue], parentNode.nid.type == .normalFolder {
+                    break
+                }
+                add(.missingParent(parent), at: location)
+            default:
+                if let parent = node.parentNid, parent.rawValue != 0 {
+                    add(.notZero(field: "nidParent", value: parent.rawValue), at: location)
+                }
+            }
+
+            var subnodes: SubnodeTree? = nil
+            if node.subnodeBid != nil {
+                subnodes = reading(location) { try ndb.subnodes(of: node) }.flatMap { $0 }
+            }
+            readContext(node.nid, kind: contextKind(of: node.nid, dataBid: node.dataBid), in: nil, at: location)
+            if let subnodes = subnodes, let subnodeBid = node.subnodeBid {
+                checkSubnodes(subnodes, of: node.nid, inMessage: node.nid.type == .normalMessage || node.nid.type == .assocMessage, path: [subnodeBid.rawValue & ~1])
+            }
+        }
+    }
+
+    /// Checks each subnode's data tree and subnodes. In a message's subnode tree, and its attachments' and
+    /// embedded messages', subnodes' NID types say which are PCs and TCs ([MS-PST] 2.4.5, 2.4.6), and those are
+    /// read. Elsewhere, such as in a contents table index, they don't, so subnodes are only checked as data.
+    ///
+    /// `path` is the root blocks of the subnode BTrees above, so that a subnode BTree that holds itself, directly or
+    /// further down, is listed rather than read forever.
+    func checkSubnodes(_ subnodes: SubnodeTree, of owner: NID, inMessage: Bool, path: Set<UInt64>) {
+        for subnode in subnodes.entries {
+            let location = FileCheck.Location.subnode(subnode.nid, of: owner)
+            checkDataTree(subnode.dataBid, at: location)
+            if inMessage {
+                readContext(subnode.nid, kind: contextKind(of: subnode.nid, dataBid: subnode.dataBid), in: subnodes, at: location)
+            }
+            guard let subnodeBid = subnode.subnodeBid else {
+                continue
+            }
+            guard !path.contains(subnodeBid.rawValue & ~1) else {
+                add(.reachedTwice, at: location)
+                continue
+            }
+            if let nested = reading(location, { try ndb.subnodes(of: subnode) }).flatMap({ $0 }) {
+                checkSubnodes(nested, of: owner, inMessage: inMessage, path: path.union([subnodeBid.rawValue & ~1]))
+            }
+        }
+    }
+
+    /// Checks a data tree's blocks are there and that its `lcbTotal` is the size of its data.
+    func checkDataTree(_ bid: BID, at location: FileCheck.Location) {
+        guard bid.rawValue != 0, blocks[bid.rawValue & ~1] != nil else {
+            return
+        }
+        guard let tree = reading(location, { try ndb.dataTree(bid) }) else {
+            return
+        }
+        if let lcbTotal = tree.lcbTotal {
+            let actual = tree.dataBlocks.reduce(0) { $0 + $1.inflatedSize }
+            if Int(lcbTotal) != actual {
+                add(.wrongDataSize(lcbTotal: lcbTotal, actual: actual), at: location)
+            }
+        }
+    }
+
+    enum ContextKind {
+        case propertyContext
+        case tableContext
+        case none
+    }
+
+    /// Whether a node holds a PC or a TC: from its NID's type, or for internal nodes, from its heap's signature.
+    func contextKind(of nid: NID, dataBid: BID) -> ContextKind {
+        switch nid.type {
+        case .normalFolder, .searchFolder, .normalMessage, .assocMessage, .attachment:
+            return .propertyContext
+        case .hierarchyTable, .contentsTable, .assocContentsTable, .searchContentsTable, .receiveFolderTable,
+             .outgoingQueueTable, .attachmentTable, .recipientTable:
+            return .tableContext
+        case .internal where nid.rawValue == NID.SpecialInternal.messageStore.rawValue || nid.rawValue == 0x61:
+            // [MS-PST] 2.4.1: the message store and the named property map are PCs.
+            return .propertyContext
+        case .internal:
+            guard dataBid.rawValue != 0, let heap = try? Heap(ndb, dataBid: dataBid) else {
+                return .none
+            }
+            switch heap.clientSignature {
+            case .some(.pc):
+                return .propertyContext
+            case .some(.tc), .some(.ac):
+                return .tableContext
+            default:
+                return .none
+            }
+        default:
+            return .none
+        }
+    }
+
+    /// Reads a PC and every one of its properties, or a TC and every cell of every row.
+    func readContext(_ nid: NID, kind: ContextKind, in subnodes: SubnodeTree?, at location: FileCheck.Location) {
+        switch kind {
+        case .propertyContext:
+            guard let context = reading(location, { try PropertyContext.read(ndb, nid: nid, in: subnodes) }) else {
+                return
+            }
+            if let error = context.subnodesError as? PstReadError {
+                add(.invalid(error), at: Checker.location(of: error, type: ndb.type) ?? location)
+            }
+            checkHeap(context.heap, at: location)
+            if let userRoot = context.heap.userRoot {
+                checkBTH(header: userRoot, keys: context.records.map { UInt32($0.wPropId) }, in: context.heap, at: location)
+            }
+            checkValueSizes(context, at: location)
+            readProperties(context.properties, at: location)
+        case .tableContext:
+            guard let table = reading(location, { try TableContext(ndb, nid: nid, in: subnodes) }) else {
+                return
+            }
+            checkHeap(table.heap, at: location)
+            checkColumns(table.tcInfo, at: location)
+            checkBTH(header: table.tcInfo.hidRowIndex, keys: table.rowIndex.map(\.dwRowID.rawValue), in: table.heap, at: location)
+            guard let rows = reading(location, { try table.rows() }) else {
+                return
+            }
+            let hasRowIdColumn = table.columns.contains { $0.tag.id == 0x67F2 }
+            var positions = Set<UInt32>()
+            for (index, row) in rows.enumerated() {
+                if !positions.insert(row.rowIndex.dwRowIndex).inserted {
+                    add(.rowReused(dwRowIndex: row.rowIndex.dwRowIndex), at: location, row: index)
+                }
+                if row.hasLtpRowId, row.nid.rawValue != row.rowIndex.dwRowID.rawValue {
+                    add(.rowIdDiffers(inIndex: row.rowIndex.dwRowID.rawValue, inRow: row.nid.rawValue), at: location, row: index)
+                }
+                if !row.hasLtpRowId, hasRowIdColumn {
+                    // [MS-PST] 2.3.4.4.1: the row names its object in its PidTagLtpRowId cell. Without it, MSPST32
+                    // leaves the row out, as PstReader does unless it's recovering.
+                    add(.invalid(.missingRowID(dwRowID: row.rowIndex.dwRowID.rawValue)), at: location, row: index)
+                }
+                readProperties(row.properties, at: location, row: index)
+            }
+        case .none:
+            break
+        }
+    }
+
+    /// [MS-PST] 2.3.1.5: cFree counts freed allocations, so it can't be more than cAlloc.
+    func checkHeap(_ heap: Heap, at location: FileCheck.Location) {
+        for block in heap.blocks {
+            let pageMap = block.pageMap
+            if pageMap.cFree > pageMap.cAlloc {
+                add(.tooManyFreed(cFree: pageMap.cFree, cAlloc: pageMap.cAlloc), at: location)
+            }
+            // [MS-PST] 2.3.1.5: allocation n runs from rgibAlloc[n] to rgibAlloc[n + 1].
+            for index in 0..<max(pageMap.rgibAlloc.count - 1, 0) {
+                if pageMap.rgibAlloc[index] > pageMap.rgibAlloc[index + 1] || Int(pageMap.rgibAlloc[index + 1]) > block.buffer.count {
+                    add(.invalidAllocation(index: index + 1), at: location)
+                    break
+                }
+            }
+        }
+        if let userRoot = heap.userRoot {
+            requireHid(userRoot, "hidUserRoot", at: location)
+        }
+    }
+
+    /// [MS-PST] 2.3.1.1: an HID's hidType MUST be 0.
+    func requireHid(_ hid: HID, _ field: String, at location: FileCheck.Location) {
+        if hid.hidType != .hid {
+            add(.notAnHid(field: field, hidType: hid.hidType.rawValue), at: location)
+        }
+    }
+
+    /// [MS-PST] 2.3.2: a BTH's hidRoot is an HID, or zero when it's empty, and its records are in ascending order
+    /// of key, as a B-tree's are.
+    func checkBTH(header hid: HID, keys: [UInt32], in heap: Heap, at location: FileCheck.Location) {
+        if let data = try? heap.data(hid) {
+            var stream = DataStream(data)
+            if let header = try? BTHHEADER(dataStream: &stream, type: ndb.type) {
+                if header.hidRoot.wValue1 != 0 || header.hidRoot.wValue2 != 0 {
+                    requireHid(header.hidRoot, "hidRoot", at: location)
+                } else if header.bIdxLevels != 0 {
+                    add(.notZero(field: "bIdxLevels", value: UInt32(header.bIdxLevels)), at: location)
+                }
+            }
+        }
+        for index in keys.indices.dropFirst() where keys[index] <= keys[index - 1] {
+            add(keys[index] == keys[index - 1] ? .duplicate(key: UInt64(keys[index])) : .outOfOrder(key: UInt64(keys[index])), at: location)
+        }
+    }
+
+    /// The size of a fixed-size property type's values, or nil for a variable-size type.
+    static func fixedSize(of type: PropertyType) -> Int? {
+        switch type {
+        case .boolean:
+            return 1
+        case .integer16:
+            return 2
+        case .integer32, .floating32, .errorCode:
+            return 4
+        case .integer64, .floating64, .currency, .floatingTime, .time:
+            return 8
+        case .guid:
+            return 16
+        default:
+            return nil
+        }
+    }
+
+    /// [MS-PST] 2.3.3.3: a PC stores a fixed-size value of more than 4 bytes in a heap allocation of its size.
+    func checkValueSizes(_ context: PropertyContext, at location: FileCheck.Location) {
+        for record in context.records where record.wPropType == .unknown {
+            add(.invalidPropertyType(record.rawPropType), at: location, property: record.wPropId)
+        }
+        for record in context.records {
+            guard let size = Checker.fixedSize(of: record.wPropType), size > 4,
+                  record.dwValueHnid.hidType == .hid,
+                  let range = try? context.heap.range(of: record.dwValueHnid.hid) else {
+                continue
+            }
+            if range.bytes.count != size {
+                add(.wrongValueSize(expected: size, actual: range.bytes.count), at: location, property: record.wPropId)
+            }
+        }
+    }
+
+    /// The rules for a table's columns ([MS-PST] 2.3.4.1, 2.3.4.2, 2.3.4.4.1).
+    func checkColumns(_ info: TCINFO, at location: FileCheck.Location) {
+        if info.hidIndex.wValue1 != 0 || info.hidIndex.wValue2 != 0 {
+            add(.notZero(field: "hidIndex", value: UInt32(info.hidIndex.wValue2) << 16 | UInt32(info.hidIndex.wValue1)), at: location)
+        }
+        requireHid(info.hidRowIndex, "hidRowIndex", at: location)
+        let cebSize = (Int(info.cCols) + 7) / 8
+        if Int(info.rgib.bm) - Int(info.rgib.b1) != cebSize {
+            add(.wrongCebSize(stored: Int(info.rgib.bm) - Int(info.rgib.b1), expected: cebSize), at: location)
+        }
+        func tag(_ column: TCOLDESC) -> UInt32 {
+            return UInt32(column.tag.id) << 16 | UInt32(column.tag.type.rawValue)
+        }
+        var bits = Set<UInt16>()
+        var placed: [(start: Int, end: Int, tag: UInt32)] = []
+        for (index, column) in info.rgTCOLDESC.enumerated() {
+            func report(_ problem: FileCheck.ColumnProblem) {
+                add(.invalidColumn(problem), at: location, property: column.tag.id)
+            }
+            if index > 0, tag(info.rgTCOLDESC[index - 1]) >= tag(column) {
+                report(.notSorted)
+            }
+            let expected = UInt8(Checker.fixedSize(of: column.tag.type).flatMap { $0 <= 8 ? $0 : nil } ?? 4)
+            if column.cbData != expected {
+                report(.wrongSize(cbData: column.cbData, expected: expected))
+            }
+            // Values of 4 and 8 bytes come first, after dwRowID, then 2-byte values, then 1-byte ones.
+            let start = Int(column.ibData), end = start + Int(column.cbData)
+            let group: Range<Int>
+            switch column.cbData {
+            case 1:
+                group = Int(info.rgib.b2)..<Int(info.rgib.b1)
+            case 2:
+                group = Int(info.rgib.b4)..<Int(info.rgib.b2)
+            default:
+                group = 0..<Int(info.rgib.b4)
+            }
+            if start < group.lowerBound || end > group.upperBound {
+                report(.outsideGroup(ibData: column.ibData, cbData: column.cbData))
+            }
+            for other in placed where other.start < end && start < other.end {
+                report(.overlaps(tag: other.tag))
+            }
+            placed.append((start, end, tag(column)))
+            if column.iBit >= UInt16(info.cCols) || !bits.insert(column.iBit).inserted {
+                report(.invalidBit(iBit: column.iBit))
+            }
+            if column.tag.type == .unknown || ((column.tag.id == 0x67F2 || column.tag.id == 0x67F3) && column.tag.type != .integer32) {
+                report(.wrongType(rawType: column.tag.rawType))
+            }
+            if (column.tag.id == 0x67F2 && (column.ibData != 0 || column.iBit != 0))
+                || (column.tag.id == 0x67F3 && (column.ibData != 4 || column.iBit != 1)) {
+                report(.misplaced(ibData: column.ibData, iBit: column.iBit))
+            }
+        }
+    }
+
+    func readProperties(_ properties: PropertiesReader, at location: FileCheck.Location, row: Int? = nil) {
+        for id in properties.propertyIds {
+            reading(location, property: id, row: row) { _ = try properties.getProperty(id: id) }
+        }
+    }
+
+    // MARK: - Messaging
+
+    /// Checks the nodes and properties MS-PST requires, and that folders' tables match what they list.
+    func checkMessaging() {
+        // [MS-PST] 2.7.1: nodes every file must have.
+        for raw: UInt32 in [0x21, 0x61, 0x122, 0x12D, 0x12E, 0x12F, 0x1E1, 0x201, 0x60D, 0x60E, 0x60F, 0x610, 0x671, 0x692] where nodes[raw] == nil {
+            add(.missingNode(NID(rawValue: raw)), at: .header)
+        }
+
+        checkMessageStore()
+
+        for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue }) {
+            switch node.nid.type {
+            case .normalFolder:
+                checkFolder(node)
+            case .normalMessage, .assocMessage:
+                checkMessage(node)
+            default:
+                break
+            }
+        }
+    }
+
+    /// The stored properties of a node's PC, or nil if it can't be read. Problems reading it were listed when
+    /// every node was read.
+    func storedProperties(_ nid: NID, in subnodes: SubnodeTree? = nil) -> PropertiesReader? {
+        return (try? PropertyContext.read(ndb, nid: nid, in: subnodes))?.properties
+    }
+
+    func require(_ ids: [UInt16], in properties: PropertiesReader, at location: FileCheck.Location) {
+        let present = Set(properties.propertyIds)
+        for id in ids where !present.contains(id) {
+            add(.missingProperty, at: location, property: id)
+        }
+    }
+
+    /// [MS-PST] 2.4.3.1, 2.4.3.2: the message store's required properties, and the folders its entry IDs name.
+    func checkMessageStore() {
+        let location = FileCheck.Location.node(NID.SpecialInternal.messageStore)
+        guard nodes[NID.SpecialInternal.messageStore.rawValue] != nil, let store = storedProperties(NID.SpecialInternal.messageStore) else {
+            return
+        }
+        require([0x0FF9, 0x3001, 0x35E0, 0x35E3, 0x35E7], in: store, at: location)
+
+        // [MS-PST] 2.4.3.1 gives the required properties' types, and [MS-OXPROPS] the optional folder entry IDs':
+        // PidTagIpmOutboxEntryId (35E2), PidTagIpmSentMailEntryId (35E4), PidTagViewsEntryId (35E5) and
+        // PidTagCommonViewsEntryId (35E6).
+        let entryIds: [UInt16] = [0x35E0, 0x35E2, 0x35E3, 0x35E4, 0x35E5, 0x35E6, 0x35E7]
+        var types: [UInt16: Set<UInt16>] = [0x0FF9: [0x0102], 0x3001: [0x001E, 0x001F]]
+        for id in entryIds {
+            types[id] = [0x0102]
+        }
+        if let context = try? PropertyContext.read(ndb, nid: NID.SpecialInternal.messageStore) {
+            for record in context.records {
+                if let expected = types[record.wPropId], !expected.contains(record.rawPropType) {
+                    add(.wrongPropertyType(expected: expected.min()!, actual: record.rawPropType), at: location, property: record.wPropId)
+                }
+            }
+        }
+
+        let recordKey = (try? store.getProperty(id: 0x0FF9)) as? Data
+        let present = Set(store.propertyIds)
+        for id in entryIds where present.contains(id) {
+            guard let entryId = (try? store.getProperty(id: id)) as? Data else {
+                continue
+            }
+            // rgbFlags (4 bytes), uid (16 bytes), nid (4 bytes).
+            let bytes = [UInt8](entryId)
+            guard bytes.count == 24 else {
+                add(.unresolvedEntryId, at: location, property: id)
+                continue
+            }
+            let uid = Data(bytes[4..<20])
+            let nid = UInt32(bytes[20]) | UInt32(bytes[21]) << 8 | UInt32(bytes[22]) << 16 | UInt32(bytes[23]) << 24
+            let folderType = NID(rawValue: nid).type
+            if (recordKey != nil && uid != recordKey) || nodes[nid] == nil || (folderType != .normalFolder && folderType != .searchFolder) {
+                add(.unresolvedEntryId, at: location, property: id)
+            }
+        }
+    }
+
+    /// [MS-PST] 2.4.4: a folder's required properties and tables, and that its tables match its subfolders and
+    /// messages, row by row.
+    func checkFolder(_ folder: NodeEntry) {
+        let location = FileCheck.Location.node(folder.nid)
+        guard let properties = storedProperties(folder.nid) else {
+            return
+        }
+        require([0x3001, 0x3602, 0x3603, 0x360A], in: properties, at: location)
+
+        var subfolders: [UInt32] = []
+        var messages: [UInt32] = []
+        var assocMessages: [UInt32] = []
+        for node in children[folder.nid.rawValue] ?? [] {
+            switch node.nid.type {
+            case .normalFolder, .searchFolder:
+                subfolders.append(node.nid.rawValue)
+            case .normalMessage:
+                messages.append(node.nid.rawValue)
+            case .assocMessage:
+                assocMessages.append(node.nid.rawValue)
+            default:
+                break
+            }
+        }
+
+        let hierarchy = checkTable(NID(type: .hierarchyTable, nid: folder.nid), of: folder.nid, listing: subfolders)
+        let contents = checkTable(NID(type: .contentsTable, nid: folder.nid), of: folder.nid, listing: messages)
+        _ = checkTable(NID(type: .assocContentsTable, nid: folder.nid), of: folder.nid, listing: assocMessages)
+
+        // [MS-PST] 2.4.4.1.1: the counts of contents, unread contents and subfolders.
+        if let contents = contents, let count = (try? properties.getProperty(id: 0x3602)) as? Int32, Int(count) != contents.count {
+            add(.wrongCount(stored: Int(count), actual: contents.count), at: location, property: 0x3602)
+        }
+        if let contents = contents, let unread = (try? properties.getProperty(id: 0x3603)) as? Int32 {
+            let actual = contents.filter { nid in
+                guard let flags = storedProperties(NID(rawValue: nid)).flatMap({ (try? $0.getProperty(id: 0x0E07)) as? Int32 }) else {
+                    return false
+                }
+                return flags & 0x1 == 0
+            }.count
+            if Int(unread) != actual {
+                add(.wrongCount(stored: Int(unread), actual: actual), at: location, property: 0x3603)
+            }
+        }
+        if let hierarchy = hierarchy, let hasSubfolders = (try? properties.getProperty(id: 0x360A)) as? Bool, hasSubfolders != !hierarchy.isEmpty {
+            add(.wrongCount(stored: hasSubfolders ? 1 : 0, actual: hierarchy.count), at: location, property: 0x360A)
+        }
+    }
+
+    /// Children of each folder, by the folder's NID, from the NBT's `nidParent`s. The root folder is its own
+    /// parent, so isn't its own child.
+    private lazy var children: [UInt32: [NodeEntry]] = {
+        var children: [UInt32: [NodeEntry]] = [:]
+        for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue }) {
+            guard let parent = node.parentNid, parent != node.nid else {
+                continue
+            }
+            children[parent.rawValue, default: []].append(node)
+        }
+        return children
+    }()
+
+    /// Checks that a folder's table lists exactly the objects whose parent the folder is, and that each row's
+    /// copies of their properties match. Returns the NIDs the table lists, or nil if it can't be read.
+    func checkTable(_ tableNid: NID, of folder: NID, listing objects: [UInt32]) -> [UInt32]? {
+        let location = FileCheck.Location.node(tableNid)
+        guard nodes[tableNid.rawValue] != nil else {
+            add(.missingNode(tableNid), at: .node(folder))
+            return nil
+        }
+        guard let table = try? TableContext(ndb, nid: tableNid), let rows = try? table.rows() else {
+            return nil
+        }
+        var listed: [UInt32] = []
+        for (index, row) in rows.enumerated() {
+            let nid = row.nid
+            listed.append(nid.rawValue)
+            guard nodes[nid.rawValue] != nil, let object = storedProperties(nid) else {
+                add(.rowWithoutObject(nid), at: location, row: index)
+                continue
+            }
+            compare(row: row.properties, index: index, with: object, at: location)
+        }
+        let listedSet = Set(listed)
+        for nid in objects where !listedSet.contains(nid) {
+            add(.notInTable(table: tableNid), at: .node(NID(rawValue: nid)))
+        }
+        return listed
+    }
+
+    /// [MS-PST] 2.4.4.3: each property a row copies must match the object's own.
+    func compare(row: PropertiesReader, index: Int, with object: PropertiesReader, at location: FileCheck.Location) {
+        let objectIds = Set(object.propertyIds)
+        // [MS-PST] 2.4.4.5.1: PidTagLtpRowId and PidTagLtpRowVer belong to the row, not to the object.
+        for id in row.propertyIds where objectIds.contains(id) && id != 0x67F2 && id != 0x67F3 {
+            guard var inRow = try? row.getProperty(id: id), var inObject = try? object.getProperty(id: id) else {
+                continue
+            }
+            // [MS-PST] 2.5.3.1.1.1: a message's PidTagSubject can start with 0x01 and the length of its prefix.
+            // Some tables keep that marker and some leave it out, so subjects are compared without it.
+            if id == 0x0037 {
+                inRow = Checker.withoutPrefixMarker(inRow)
+                inObject = Checker.withoutPrefixMarker(inObject)
+            }
+            if !Checker.same(inRow, inObject) {
+                add(.rowDiffers(inObject: Checker.text(inObject), inRow: Checker.text(inRow)), at: location, property: id, row: index)
+            }
+        }
+    }
+
+    static func withoutPrefixMarker(_ value: Any) -> Any {
+        guard let subject = value as? String, subject.unicodeScalars.first == "\u{01}" else {
+            return value
+        }
+        return String(subject.unicodeScalars.dropFirst(2))
+    }
+
+    static func same(_ a: Any?, _ b: Any?) -> Bool {
+        if let a = a as? Data, let b = b as? Data {
+            return a == b
+        }
+        return text(a) == text(b)
+    }
+
+    static func text(_ value: Any?) -> String {
+        guard let value = value else {
+            return "nil"
+        }
+        if let data = value as? Data {
+            return data.map { String(format: "%02X", $0) }.joined()
+        }
+        return String(describing: value)
+    }
+
+    /// [MS-PST] 2.4.5, 2.4.6: a message's required properties, its recipient table, and its attachments'.
+    func checkMessage(_ message: NodeEntry) {
+        let location = FileCheck.Location.node(message.nid)
+        guard let properties = storedProperties(message.nid) else {
+            return
+        }
+        // [MS-PST] 2.4.5.1.1 also lists PidTagMessageStatus, but 2.5.2.3 and 2.5.3.1 say it MUST be read from the parent folder's
+        // contents table (SPGET_MSGSTATUS), and Outlook stores it only there.
+        require([0x001A, 0x0E07, 0x0E08, 0x3007, 0x3008, 0x300B], in: properties, at: location)
+
+        // [MS-PST] 2.4.5.3 says "A Recipient Table MUST exist for any Message object", but Outlook, Outlook 97's
+        // MSPST32 included, doesn't write one for a message without recipients, so its absence isn't listed.
+        let subnodes = (try? ndb.subnodes(of: message)).flatMap { $0 }
+
+        // [MS-PST] 2.4.6.1.3: each row of the attachment table names an attachment subnode, which must have the
+        // properties MS-PST requires.
+        guard let subnodes = subnodes, subnodes.node(NID.SpecialInternal.attachmentTable) != nil,
+              let table = try? TableContext(ndb, nid: NID.SpecialInternal.attachmentTable, in: subnodes),
+              let rows = try? table.rows() else {
+            return
+        }
+        let tableLocation = FileCheck.Location.subnode(NID.SpecialInternal.attachmentTable, of: message.nid)
+        var listed = Set<UInt32>()
+        for (index, row) in rows.enumerated() {
+            listed.insert(row.nid.rawValue)
+            guard subnodes.node(row.nid) != nil, let attachment = storedProperties(row.nid, in: subnodes) else {
+                add(.rowWithoutObject(row.nid), at: tableLocation, row: index)
+                continue
+            }
+            require([0x0E20, 0x3705, 0x370B], in: attachment, at: .subnode(row.nid, of: message.nid))
+            compare(row: row.properties, index: index, with: attachment, at: tableLocation)
+        }
+        for subnode in subnodes.entries where subnode.nid.type == .attachment && !listed.contains(subnode.nid.rawValue) {
+            add(.notInTable(table: NID.SpecialInternal.attachmentTable), at: .subnode(subnode.nid, of: message.nid))
+        }
+    }
+}

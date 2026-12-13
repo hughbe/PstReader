@@ -31,6 +31,12 @@ public struct HNPAGEMAP: CustomDebugStringConvertible {
     public let cFree: UInt16
     public let rgibAlloc: [UInt16]
     
+    init(cAlloc: UInt16, cFree: UInt16, rgibAlloc: [UInt16]) {
+        self.cAlloc = cAlloc
+        self.cFree = cFree
+        self.rgibAlloc = rgibAlloc
+    }
+
     init(dataStream: inout DataStream) throws {
         /// cAlloc (2 bytes): Allocation count. This represents the number of items (allocations) in the HN.
         self.cAlloc = try dataStream.read(endianess: .littleEndian)

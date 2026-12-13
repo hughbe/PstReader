@@ -75,6 +75,20 @@ public enum PstReadError: Error, Hashable {
     case invalidColumnCount(cCols: Int)
     /// [MS-PST] 2.3.4.4: a table's row matrix isn't the size its rows need.
     case invalidRowMatrixSize(expected: Int, actual: Int)
+    /// [MS-PST] 2.3.2.2, 2.3.2.3: a BTH's records are packed with no gaps, so its allocation is a whole number of
+    /// records; this one has `size` bytes, which isn't. Outlook 97's MSPST32 refuses a store whose receive folder
+    /// table has one. With `.recover`, the whole records are read.
+    case invalidBthAllocation(size: Int, recordSize: Int)
+    /// [MS-PST] 2.3.4.4: a row matrix held in a heap allocation is an array of rows, so its size is a whole
+    /// number of rows. MSPST32 refuses a store whose receive folder table has one that isn't. With `.recover`,
+    /// the whole rows are read.
+    case invalidRowMatrixRemainder(size: Int, rowSize: Int)
+    /// [MS-PST] 2.2.2.8.3.2: an XXBLOCK's entries are XBLOCKs, but this one names a data block. Outlook 97's
+    /// MSPST32 can't read the data. With `.recover`, the block's data is read as it is.
+    case dataBlockInXXBlock(bid: UInt64)
+    /// [MS-PST] 2.3.2.2: an intermediate BTH record points to the next level, so its `hidNextLevel` can't be
+    /// zero. Only `hidRoot` is zero, in an empty BTH. With `.recover`, the record is left out.
+    case emptyIndexRecord
 
     /// [MS-PST] 2.4.3.3: the file is password-protected and no password was given.
     /// [MS-PST] 2.2.2.6: the header's CRC doesn't match its contents.

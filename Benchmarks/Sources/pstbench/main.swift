@@ -22,6 +22,22 @@ if CommandLine.arguments.count > 3 && CommandLine.arguments[1] == "oracle" {
     exit(0)
 }
 
+if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "checkfiles" {
+    // Checks each file named on standard input, printing one JSON line per file: its name and the problems found.
+    while let line = readLine() {
+        var problems: [String] = []
+        do {
+            let check = try FileCheck(contentsOf: URL(fileURLWithPath: line))
+            problems = check.problems.map(\.description)
+        } catch {
+            problems = ["header unreadable: \(error)"]
+        }
+        let json = try! JSONSerialization.data(withJSONObject: ["file": line, "problems": problems])
+        print(String(data: json, encoding: .utf8)!)
+        fflush(stdout)
+    }
+    exit(0)
+}
 var unreadableScratch: [UInt16: Error] = [:]
 var errorTally: [String: Int] = [:]
 if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "carvefiles" {

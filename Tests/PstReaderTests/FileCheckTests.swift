@@ -1,0 +1,363 @@
+//
+//  FileCheckTests.swift
+//
+//
+//  Created by Hugh Bellamy on 13/12/2026.
+//
+
+import Foundation
+import DataStream
+import MAPI
+import XCTest
+@testable import PstReader
+
+/// `FileCheck` reads the whole file and lists everything MS-PST says is wrong with it. Each damaged file here has
+/// its block or page CRC recomputed, so only the check's own rules can find the fault.
+final class FileCheckTests: XCTestCase {
+    private static let outlook97Samples = [
+        "outlook97_attachments", "outlook97_deleted", "outlook97_deleted_details", "outlook97_empty",
+        "outlook97_encryption_compressible", "outlook97_encryption_high", "outlook97_encryption_none",
+        "outlook97_folders", "outlook97_huge_attachment", "outlook97_many_messages", "outlook97_named_properties",
+        "outlook97_password", "outlook97_property_types", "outlook97_recipients", "outlook97_value_sizes",
+    ]
+
+    /// Files Outlook 97's MSPST32 wrote break none of the rules the check applies. That includes the two places
+    /// it departs from MS-PST, which the check doesn't report: it keeps PidTagMessageStatus only in the contents
+    /// table, and writes no recipient table for a message without recipients.
+    func testOutlook97SamplesAreValid() throws {
+        for name in Self.outlook97Samples {
+            let check = try FileCheck(data: try getData(name: name))
+            XCTAssertTrue(check.isValid, "\(name): \(check.problems.prefix(5))")
+        }
+    }
+
+    /// outlook97_zero_row_size.pst has one table template whose row size is 0, which MSPST32 crashes on
+    /// (see OutlookBugs.md). Each folder table made from it is listed.
+    func testZeroRowSize() throws {
+        let check = try FileCheck(data: try getData(name: "outlook97_zero_row_size"))
+        XCTAssertEqual(check.problems.count, 8)
+        for problem in check.problems {
+            guard case let .invalid(error) = problem.kind, case .invalidRgib(_, _, _, bm: 0) = error else {
+                return XCTFail("\(problem)")
+            }
+        }
+    }
+
+    func testPstFileCheckMatchesFileCheck() throws {
+        let data = try getData(name: "outlook97_zero_row_size")
+        let pst = try PstFile(data: data)
+        XCTAssertEqual(try pst.check().problems, try FileCheck(data: data).problems)
+    }
+
+    /// A subnode BTree whose entry holds the subnode BTree itself is listed, not read forever.
+    func testSubnodeTreeThatHoldsItself() throws {
+        var bytes = [UInt8](try getData(name: "Personal Folders"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        // SLBLOCK 0x392's seventh entry (at 4 + 6 × 12) gets the SLBLOCK itself as its bidSub.
+        try patchBlock(&bytes, ndb, BID(rawValue: 0x392, type: .ansi), at: 4 + 6 * 12 + 8, [0x92, 0x03, 0x00, 0x00])
+
+        let check = try FileCheck(data: Data(bytes))
+        XCTAssertTrue(check.problems.contains { $0.kind == .reachedTwice }, "\(check.problems)")
+        // Reading the file is unaffected: the reader doesn't follow a subnode's own subnodes there.
+        XCTAssertNoThrow(try PstFile(data: Data(bytes)).getRootFolder().description)
+    }
+
+    /// The root folder's hierarchy table, its heap, and its TCINFO's place in the file.
+    private func rootHierarchyTable(_ bytes: [UInt8]) throws -> (ndb: NodeDatabase, table: TableContext, block: BlockEntry) {
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0x12D)))
+        let table = try TableContext(ndb, nid: node.nid)
+        let block = try XCTUnwrap(try ndb.block(node.dataBid))
+        XCTAssertEqual(table.heap.blocks.count, 1)
+        return (ndb, table, block)
+    }
+
+    /// [MS-PST] 2.3.4.2: a column's cbData is its type's size, or 4 for a value stored by HNID.
+    func testColumnOfTheWrongSize() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let column = try XCTUnwrap(table.columns.firstIndex { $0.tag.id == 0x3001 })
+        let tcInfo = try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes
+        // TCINFO's columns start at 22; each is 8 bytes, with cbData at 6.
+        try patchBlock(&bytes, ndb, block.bid, at: tcInfo.lowerBound + 22 + column * 8 + 6, [8])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalidColumn(.wrongSize(cbData: 8, expected: 4)), at: .node(NID(rawValue: 0x12D)), property: 0x3001)), "\(problems)")
+    }
+
+    /// [MS-PST] 2.3.4.1: a table's deprecated hidIndex MUST be zero.
+    func testNonzeroHidIndex() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let tcInfo = try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes
+        try patchBlock(&bytes, ndb, block.bid, at: tcInfo.lowerBound + 18, [0x60, 0, 0, 0])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems, [FileCheck.Problem(.notZero(field: "hidIndex", value: 0x60), at: .node(NID(rawValue: 0x12D)))])
+    }
+
+    /// [MS-PST] 2.3.4.3 and 2.3.4.4.1: each row index entry gives its own row, whose PidTagLtpRowId is the
+    /// entry's dwRowID.
+    func testRowIndexGivingOneRowTwice() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        XCTAssertGreaterThanOrEqual(table.rowIndex.count, 2)
+        // The row index's BTH header is at hidRowIndex, and its records, 6 bytes each in an ANSI file, at hidRoot.
+        var header = DataStream(try table.heap.data(table.tcInfo.hidRowIndex))
+        let records = try table.heap.range(of: try BTHHEADER(dataStream: &header, type: ndb.type).hidRoot).bytes
+        let first = table.rowIndex[0].dwRowIndex
+        try patchBlock(&bytes, ndb, block.bid, at: records.lowerBound + 6 + 4, [UInt8(first & 0xFF), UInt8(first >> 8)])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains { $0.kind == .rowReused(dwRowIndex: first) && $0.row == 1 }, "\(problems)")
+        XCTAssertTrue(problems.contains { if case .rowIdDiffers = $0.kind { return $0.row == 1 } else { return false } }, "\(problems)")
+    }
+
+    /// [MS-PST] 2.2.2.7.7.3.1: a block's reference count is one for its BBT entry and one for each reference.
+    func testWrongReferenceCount() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let bid = try XCTUnwrap(try ndb.node(NID(rawValue: 0x21))).dataBid
+        let (pageOffset, entry) = try leafEntry(ndb, root: ndb.header.root.BREFBBT, ptype: .blockBTree, key: bid.rawValue)
+        // An ANSI BBTENTRY is BREF (8), cb (2), cRef (2).
+        try patchPage(&bytes, pageOffset: pageOffset, at: entry + 10, [3, 0])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems, [FileCheck.Problem(.wrongReferenceCount(stored: 3, expected: 2), at: .block(bid))])
+    }
+
+    /// [MS-PST] 2.2.2.7.7.4: only a folder's or message's nidParent is nonzero.
+    func testNidParentOfAnInternalNode() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let (pageOffset, entry) = try leafEntry(ndb, root: ndb.header.root.BREFNBT, ptype: .nodeBTree, key: 0x21)
+        // An ANSI NBTENTRY is nid, bidData, bidSub and nidParent, 4 bytes each.
+        try patchPage(&bytes, pageOffset: pageOffset, at: entry + 12, [0x22, 0x01, 0, 0])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems, [FileCheck.Problem(.notZero(field: "nidParent", value: 0x122), at: .node(NID(rawValue: 0x21)))])
+    }
+
+    // MARK: - Values and property types
+
+    /// The message store's property context, and where its BTH records are.
+    private func storeRecords(_ bytes: [UInt8]) throws -> (ndb: NodeDatabase, context: PropertyContext, block: BlockEntry, records: Range<Int>) {
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let node = try XCTUnwrap(try ndb.node(NID.SpecialInternal.messageStore))
+        let context = try PropertyContext.read(ndb, nid: node.nid)
+        var header = DataStream(try context.heap.data(try XCTUnwrap(context.heap.userRoot)))
+        let records = try context.heap.range(of: try BTHHEADER(dataStream: &header, type: ndb.type).hidRoot).bytes
+        return (ndb, context, try XCTUnwrap(try ndb.block(node.dataBid)), records)
+    }
+
+    /// Where a property's PC record is: an ANSI record is wPropId (2), wPropType (2) and dwValueHnid (4).
+    private func record(_ id: UInt16, in context: PropertyContext, at records: Range<Int>) throws -> Int {
+        return records.lowerBound + 8 * (try XCTUnwrap(context.records.firstIndex { $0.wPropId == id }))
+    }
+
+    /// [MS-PST] 2.3.3.2: an HNID that isn't an HID names a subnode, and the message store has none. Outlook 97's
+    /// MSPST32 refuses the store. Reading the value throws, and recovery leaves it out and says so.
+    func testValueInAMissingSubnode() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, context, block, records) = try storeRecords(bytes)
+        try patchBlock(&bytes, ndb, block.bid, at: try record(0x0FF9, in: context, at: records) + 4, [0x41, 0x01, 0, 0])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.noSuchNode(nid: 0x141)), at: .node(NID.SpecialInternal.messageStore), property: 0x0FF9)), "\(problems)")
+
+        var strict = DataStream(Data(bytes))
+        let strictStore = try PropertyContext.read(try NodeDatabase(dataStream: &strict), nid: NID.SpecialInternal.messageStore)
+        XCTAssertThrowsError(try strictStore.properties.getProperty(id: 0x0FF9)) { error in
+            XCTAssertEqual(error as? PstReadError, .noSuchNode(nid: 0x141))
+        }
+        var recovering = DataStream(Data(bytes))
+        let recoveringDatabase = try NodeDatabase(dataStream: &recovering, recovers: true)
+        let recoveredStore = try PropertyContext.read(recoveringDatabase, nid: NID.SpecialInternal.messageStore)
+        XCTAssertNil(try recoveredStore.properties.getProperty(id: 0x0FF9))
+        XCTAssertEqual(try recoveredStore.properties.getProperty(id: 0x3001) as? String, "Personal Folders")
+        XCTAssertEqual(recoveringDatabase.problems, [ReadProblem(error: .noSuchNode(nid: 0x141), recovery: .leftOut)])
+    }
+
+    /// [MS-PST] 2.3.3.3: a record's wPropType is a type [MS-OXCDATA] 2.11.1 defines; 0x0009 isn't one.
+    func testUndefinedPropertyType() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, context, block, records) = try storeRecords(bytes)
+        try patchBlock(&bytes, ndb, block.bid, at: try record(0x35DF, in: context, at: records) + 2, [0x09, 0])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalidPropertyType(0x0009), at: .node(NID.SpecialInternal.messageStore), property: 0x35DF)), "\(problems)")
+    }
+
+    /// [MS-OXPROPS]: the store's folder entry IDs are PtypBinary. MSPST32 refuses a store whose
+    /// PidTagViewsEntryId is stored as PtypNull, though reading it gives nothing wrong.
+    func testStoreEntryIdOfTheWrongType() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, context, block, records) = try storeRecords(bytes)
+        try patchBlock(&bytes, ndb, block.bid, at: try record(0x35E5, in: context, at: records) + 2, [0x01, 0])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems, [FileCheck.Problem(.wrongPropertyType(expected: 0x0102, actual: 0x0001), at: .node(NID.SpecialInternal.messageStore), property: 0x35E5)])
+    }
+
+    // MARK: - Tables
+
+    /// [MS-PST] 2.4.4.4.1: PidTagLtpRowId is PtypInteger32. MSPST32 can't read the table's rows when it isn't.
+    func testRowIdColumnOfTheWrongType() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let column = try XCTUnwrap(table.columns.firstIndex { $0.tag.id == 0x67F2 })
+        let tcInfo = try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes
+        // A column's tag is its type, then its ID; PtypErrorCode is 0x000A.
+        try patchBlock(&bytes, ndb, block.bid, at: tcInfo.lowerBound + 22 + column * 8, [0x0A, 0])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalidColumn(.wrongType(rawType: 0x000A)), at: .node(NID(rawValue: 0x12D)), property: 0x67F2)), "\(problems)")
+    }
+
+    /// [MS-PST] 2.3.4.4.1: a row names its object in its PidTagLtpRowId cell. A row without it is left out when
+    /// reading, as MSPST32 leaves it out, and the check lists it.
+    func testRowWithoutItsRowId() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let matrix = try table.heap.range(of: try table.tcInfo.hnidRows.hid).bytes
+        // Each row's CEB follows its 1-byte values, at TCI_1b; PidTagLtpRowId is iBit 0, the CEB's top bit.
+        let ceb = matrix.lowerBound + Int(table.tcInfo.rgib.b1)
+        try patchBlock(&bytes, ndb, block.bid, at: ceb, [bytes[Int(block.offset) + ceb] & 0x7F])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        let rowId = table.rowIndex[0].dwRowID.rawValue
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.missingRowID(dwRowID: rowId)), at: .node(NID(rawValue: 0x12D)), row: 0)), "\(problems)")
+        let subfolders = try PstFile(data: Data(bytes)).getRootFolder().children.map(\.nid.rawValue)
+        XCTAssertEqual(subfolders.count, table.rowIndex.count - 1)
+        XCTAssertFalse(subfolders.contains(rowId))
+    }
+
+    /// [MS-PST] 2.3.2.1: an empty BTH has no levels. MSPST32 refuses a store whose receive folder table's
+    /// empty row index says it has some.
+    func testLevelsOnAnEmptyBTH() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        // The folder hierarchy table template has no rows.
+        let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0x60D)))
+        let table = try TableContext(ndb, nid: node.nid)
+        XCTAssertEqual(table.rowIndex.count, 0)
+        // BTHHEADER is bType, cbKey, cbEnt, then bIdxLevels.
+        let header = try table.heap.range(of: table.tcInfo.hidRowIndex).bytes
+        try patchBlock(&bytes, ndb, node.dataBid, at: header.lowerBound + 3, [1])
+
+        // Every empty folder's hierarchy table shares the template's block, so each has the damage.
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.notZero(field: "bIdxLevels", value: 1), at: .node(node.nid))), "\(problems)")
+        XCTAssertTrue(problems.allSatisfy { $0.kind == .notZero(field: "bIdxLevels", value: 1) }, "\(problems)")
+    }
+
+    /// [MS-PST] 2.3.2.2, 2.3.2.3: a BTH's records are packed, so its allocation holds a whole number of them, and
+    /// an index record points to the next level. With levels added to a row index whose leaf has 6-byte records,
+    /// neither holds. Strict reading refuses the table; recovery reads it as it is and says what was wrong.
+    func testRowIndexReadAsTheWrongLevel() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let header = try table.heap.range(of: table.tcInfo.hidRowIndex).bytes
+        var stream = DataStream(try table.heap.data(table.tcInfo.hidRowIndex))
+        let leafSize = try table.heap.data(try BTHHEADER(dataStream: &stream, type: ndb.type).hidRoot).count
+        try patchBlock(&bytes, ndb, block.bid, at: header.lowerBound + 3, [1])
+
+        let problems = try FileCheck(data: Data(bytes)).problems.filter { $0.location == .node(NID(rawValue: 0x12D)) }
+        if leafSize % 8 != 0 {
+            XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.invalidBthAllocation(size: leafSize, recordSize: 8)), at: .node(NID(rawValue: 0x12D)))), "\(problems)")
+        } else {
+            XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.emptyIndexRecord), at: .node(NID(rawValue: 0x12D)))), "\(problems)")
+        }
+
+        var recovering = DataStream(Data(bytes))
+        let recoveringDatabase = try NodeDatabase(dataStream: &recovering, recovers: true)
+        _ = try TableContext(recoveringDatabase, nid: NID(rawValue: 0x12D))
+        XCTAssertFalse(recoveringDatabase.problems.isEmpty)
+    }
+
+    /// [MS-PST] 2.3.4.4: a row matrix in a heap allocation is a whole number of rows. MSPST32 refuses a store whose
+    /// receive folder table's isn't.
+    func testRowMatrixOfPartialRows() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let tcInfo = try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes
+        let matrix = try table.heap.data(try table.tcInfo.hnidRows.hid).count
+        let rowSize = Int(table.tcInfo.rgib.bm) + 1
+        XCTAssertNotEqual(matrix % rowSize, 0)
+        // TCI_bm, the row size, is the fourth of TCINFO's rgib offsets, at 8.
+        try patchBlock(&bytes, ndb, block.bid, at: tcInfo.lowerBound + 8, [UInt8(rowSize & 0xFF), UInt8(rowSize >> 8)])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.invalidRowMatrixRemainder(size: matrix, rowSize: rowSize)), at: .node(NID(rawValue: 0x12D)))), "\(problems)")
+    }
+
+    // MARK: - Data trees
+
+    /// [MS-PST] 2.2.2.8.3.2: an XXBLOCK's entries are XBLOCKs. An XBLOCK whose cLevel says it's an XXBLOCK names
+    /// data blocks, which MSPST32 can't read. Recovery reads them as they are.
+    func testDataBlockInAnXXBlock() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_many_messages"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        var found: (node: NodeEntry, xBlock: BlockEntry, child: BID)?
+        for node in try ndb.nodes() where node.dataBid.rawValue != 0 {
+            let tree = try ndb.dataTree(node.dataBid)
+            if tree.internalBlocks.count == 1, let child = tree.dataBlocks.first {
+                found = (node, tree.internalBlocks[0], child.bid)
+                break
+            }
+        }
+        let (node, xBlock, child) = try XCTUnwrap(found)
+        // An XBLOCK is btype (1), then cLevel (1).
+        try patchBlock(&bytes, ndb, xBlock.bid, at: 1, [2])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains { $0.kind == .invalid(.dataBlockInXXBlock(bid: child.rawValue)) }, "\(problems)")
+
+        var recovering = DataStream(Data(bytes))
+        let recoveringDatabase = try NodeDatabase(dataStream: &recovering, recovers: true)
+        XCTAssertEqual(try recoveringDatabase.readData(dataBid: node.dataBid), try ndb.readData(dataBid: node.dataBid))
+        XCTAssertTrue(recoveringDatabase.problems.contains(ReadProblem(error: .dataBlockInXXBlock(bid: child.rawValue), recovery: .readAnyway)))
+    }
+
+    // MARK: - Damaging ANSI files
+
+    /// Writes `new` into a block's data at `offset` and recomputes the block's CRC. The block must be unencrypted:
+    /// an internal block, or any block of a file without encryption.
+    private func patchBlock(_ bytes: inout [UInt8], _ ndb: NodeDatabase, _ bid: BID, at offset: Int, _ new: [UInt8]) throws {
+        XCTAssertEqual(ndb.type, .ansi)
+        let block = try XCTUnwrap(try ndb.block(bid))
+        let start = Int(block.offset)
+        bytes.replaceSubrange(start + offset ..< start + offset + new.count, with: new)
+        // An ANSI BLOCKTRAILER is cb (2), wSig (2), bid (4), dwCRC (4), at the end of the block's 64-byte units.
+        let trailer = start + (block.size + 12 + 63) / 64 * 64 - 12
+        let crc = CRC32.compute(bytes[start ..< start + block.size])
+        bytes.replaceSubrange(trailer + 8 ..< trailer + 12, with: withUnsafeBytes(of: crc.littleEndian, Array.init))
+    }
+
+    /// Writes `new` into an ANSI BTree page at `offset` and recomputes the page's CRC, which covers its first 500
+    /// bytes and is at 508.
+    private func patchPage(_ bytes: inout [UInt8], pageOffset: Int, at offset: Int, _ new: [UInt8]) throws {
+        bytes.replaceSubrange(pageOffset + offset ..< pageOffset + offset + new.count, with: new)
+        let crc = CRC32.compute(bytes[pageOffset ..< pageOffset + 500])
+        bytes.replaceSubrange(pageOffset + 508 ..< pageOffset + 512, with: withUnsafeBytes(of: crc.littleEndian, Array.init))
+    }
+
+    /// The offset of the leaf page holding `key`, and the offset of its entry in the page.
+    private func leafEntry(_ ndb: NodeDatabase, root: BREF, ptype: PageType, key: UInt64) throws -> (page: Int, entry: Int) {
+        var ref = root
+        while true {
+            let page = try ndb.page(offset: ref.ib, bid: ref.bid, ptype: ptype)
+            let cbEnt = Int(page.page.cbEnt)
+            switch page.entries {
+            case let .intermediate(entries):
+                ref = try XCTUnwrap(entries.last { $0.btkey <= key }).BREF
+            case let .nodes(entries):
+                let index = try XCTUnwrap(entries.firstIndex { UInt64($0.nid.rawValue) == key })
+                return (Int(ref.ib.rawValue), index * cbEnt)
+            case let .blocks(entries):
+                let index = try XCTUnwrap(entries.firstIndex { $0.BREF.bid.rawValue & ~1 == key & ~1 })
+                return (Int(ref.ib.rawValue), index * cbEnt)
+            }
+        }
+    }
+}

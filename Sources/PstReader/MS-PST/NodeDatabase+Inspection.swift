@@ -218,7 +218,8 @@ public extension NodeDatabase {
     func storedData(of block: BlockEntry) throws -> Data {
         var stream = dataStream
         try seek(dataStream: &stream, offset: IB(rawValue: block.offset, type: type), count: block.size)
-        return try stream.readData(count: block.size)
+        // A copy, so that its indices start at 0, rather than a slice of the file's data.
+        return Data(try stream.readData(count: block.size))
     }
 
     /// A block's data, decoded and inflated. A data block's data is part of a node's data; an internal block's is an
@@ -274,6 +275,9 @@ public extension NodeDatabase {
         var lcbTotal: UInt32? = nil
         func visit(_ block: Block, maxLevel: UInt8) throws {
             guard block.isInternal else {
+                if maxLevel == 1 {
+                    try recover(.dataBlockInXXBlock(bid: block.bid.rawValue), by: .readAnyway)
+                }
                 dataBlocks.append(BlockEntry(block))
                 return
             }
