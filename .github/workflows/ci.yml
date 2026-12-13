@@ -14,3 +14,24 @@ jobs:
         run: swift build
       - name: Test
         run: swift test
+
+  # Off Apple platforms the locks use NSLock and the cipher plain C, which only this job builds and tests.
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4-noble
+    steps:
+      - name: Install zlib
+        run: apt-get update && apt-get install -y zlib1g-dev
+      - uses: actions/checkout@v4
+      - name: Build
+        run: swift build
+      - name: Test
+        run: swift test
+
+  # PstReader says a file can be read from several threads at once. The thread sanitizer checks the tests that do.
+  thread-sanitizer:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test with the thread sanitizer
+        run: swift test --sanitize=thread --filter LazyAndConcurrentReadingTests
