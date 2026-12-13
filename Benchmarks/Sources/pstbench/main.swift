@@ -22,6 +22,40 @@ if CommandLine.arguments.count > 3 && CommandLine.arguments[1] == "oracle" {
     exit(0)
 }
 
+var unreadableScratch: [UInt16: Error] = [:]
+var errorTally: [String: Int] = [:]
+if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "carvefiles" {
+    // Recovers deleted items from each file named on standard input, in default and recovery modes, printing each
+    // name first, so that a crash names its file.
+    var files = 0, messages = 0, failures = 0
+    while let line = readLine() {
+        FileHandle.standardError.write((line + "\n").data(using: .utf8)!)
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: line)) else { continue }
+        for options in [[], PstFile.ReadingOptions.recover] {
+            guard let pst = try? PstFile(data: data, password: .ignoreProtection, options: options) else { continue }
+            do {
+                let items = try pst.recoverDeletedItems()
+                messages += items.messages.count
+                for message in items.messages {
+                    for attachment in message.message.attachments {
+                        _ = try? attachment.getAttachmentDetails().readData { _ in }
+                    }
+                    _ = message.message.description
+                }
+                _ = items.folders.map { $0.properties.getAllProperties(unreadable: &unreadableScratch) }
+            } catch {
+                failures += 1
+                let key = "\(options.isEmpty ? "default" : "recover") \(String(describing: error).prefix(60))"
+                errorTally[key, default: 0] += 1
+            }
+        }
+        files += 1
+    }
+    print("carved \(files) files: \(messages) messages recovered, \(failures) threw")
+    for (key, count) in errorTally.sorted(by: { $0.value > $1.value }).prefix(12) { print(count, key) }
+    exit(0)
+}
+
 let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let runs = CommandLine.arguments.count > 2 ? Int(CommandLine.arguments[2])! : 5
 let urls = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)!
@@ -191,6 +225,23 @@ if CommandLine.arguments.count > 3 && CommandLine.arguments[3] == "dump" {
         out += rootFolder.description + "\n"
     }
     FileHandle.standardOutput.write(out.data(using: .utf8)!)
+    exit(0)
+}
+if CommandLine.arguments.count > 3 && CommandLine.arguments[3] == "carve" {
+    // Times recovering deleted items from every file, and prints what each recovered.
+    var best = Double.infinity
+    var summary = ""
+    for _ in 0..<runs {
+        summary = ""
+        let start = Date()
+        for (url, data) in zip(urls, files) {
+            guard let pst = try? PstFile(data: data, password: .ignoreProtection), let items = try? pst.recoverDeletedItems() else { continue }
+            summary += "\(url.lastPathComponent): \(items.carving.blocks.count) blocks, \(items.messages.count) messages, \(items.folders.count) folders, \(items.attachments.count) attachments\n"
+        }
+        best = min(best, Date().timeIntervalSince(start))
+    }
+    print(summary, terminator: "")
+    print(String(format: "carve best %8.1f ms", best * 1000))
     exit(0)
 }
 if CommandLine.arguments.count > 3 && CommandLine.arguments[3] == "fuzz" {

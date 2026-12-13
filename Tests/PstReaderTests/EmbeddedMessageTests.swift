@@ -103,7 +103,7 @@ final class EmbeddedMessageTests: XCTestCase {
         XCTAssertEqual(0, embedded.attachments.count)
         XCTAssertFalse(embedded.hasAttachments ?? true)
         // An embedded message has no folder of its own; it reports the top-level message's.
-        XCTAssertEqual("submessage", embedded.folder.displayName)
+        XCTAssertEqual("submessage", embedded.folder?.displayName)
     }
 
     func testNestedEmbeddedMessages() throws {

@@ -171,6 +171,15 @@ internal class Block: TreeNode {
         super.init(key: entry.BREF.bid.rawValue)
     }
 
+    init(bid: BID, offset: IB, length: UInt16, inflatedLength: UInt16) {
+        self.bid = bid
+        self.offset = offset
+        self.length = length
+        self.inflatedLength = inflatedLength
+        self.cRef = 0
+        super.init(key: bid.rawValue & ~1)
+    }
+
     init(_ entry: BlockEntry) {
         self.bid = entry.bid
         self.offset = IB(rawValue: entry.offset, type: entry.bid.type)

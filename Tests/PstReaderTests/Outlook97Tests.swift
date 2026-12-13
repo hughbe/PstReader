@@ -38,7 +38,7 @@ final class Outlook97Tests: XCTestCase {
     func testEveryFileIsAnAnsiPstWithMspst32sDefaultFolders() throws {
         for recipe in ["empty", "encryption_none", "encryption_compressible", "encryption_high", "folders",
                        "property_types", "value_sizes", "huge_attachment", "many_messages", "recipients",
-                       "attachments", "named_properties", "deleted"] {
+                       "attachments", "named_properties", "deleted", "deleted_details"] {
             let pst = try open(recipe)
             XCTAssertFalse(pst.isPasswordProtected, recipe)
             let top = try folder(pst)
@@ -262,6 +262,25 @@ final class Outlook97Tests: XCTestCase {
             XCTAssertEqual(String(repeating: "x", count: 5000), message.body)
         }
         XCTAssertNil(try folder(pst)["Gone"])
+    }
+
+    /// The messages left after deleting 1, 3 and 5, each with its own body, recipients and attachment, and the
+    /// changed message as it is now. CarvingTests recovers the deleted ones.
+    func testDeletedDetails() throws {
+        let pst = try open("deleted_details")
+        let inbox = try folder(pst, "Inbox")
+        XCTAssertEqual(4, inbox.contentCount)
+        let bySubject = Dictionary(uniqueKeysWithValues: try messages(inbox).map { ($0.subject ?? "", $0) })
+        XCTAssertEqual(["After the change", "Details 0", "Details 2", "Details 4"], bySubject.keys.sorted())
+        XCTAssertEqual(String(repeating: "Second version. ", count: 400), bySubject["After the change"]?.body)
+        for i in [0, 2, 4] {
+            let message = try XCTUnwrap(bySubject["Details \(i)"])
+            XCTAssertEqual(String(repeating: "Body of message \(i). ", count: 300 + i), message.body)
+            XCTAssertEqual((0..<8).map { "person\(i).\($0)@example.com" }, message.recipients.map(\.emailAddress))
+            let attachment = try XCTUnwrap(message.attachments.first).getAttachmentDetails()
+            XCTAssertEqual("file\(i).bin", attachment.filename)
+            XCTAssertEqual(Data((0..<(6_000 + i)).map { UInt8((i * 37 + $0) % 251) }), attachment.attachDataBinary)
+        }
     }
 
     // MARK: - Password

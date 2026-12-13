@@ -74,10 +74,14 @@ public struct TableContext: LTPContext {
     private let valueHeaps: [UInt32: HN]
     
     init(ndb: NDB, subNodeTree: BTree<Node>?, dataBid: BID) throws {
+        try self.init(ndb: ndb, subNodeTree: subNodeTree, heapOnNode: try HN(ndb: ndb, dataBid: dataBid), dataBid: dataBid)
+    }
+
+    init(ndb: NDB, subNodeTree: BTree<Node>?, heapOnNode: HN, dataBid: BID) throws {
         self.subNodeTree = subNodeTree
         self.ndb = ndb
 
-        self.heapOnNode = try HN(ndb: ndb, dataBid: dataBid)
+        self.heapOnNode = heapOnNode
         guard let firstBlock = heapOnNode.blocks.first else {
             throw PstReadError.corruptedHeapNode(dataBid: dataBid.rawValue)
         }

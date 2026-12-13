@@ -142,6 +142,34 @@ for problem in file.problems {
 }
 ```
 
+### Recovering deleted items
+
+The node database is never changed in place ([MS-PST] 2.6.1.3.1): a changed object is written to new blocks, and a deleted one's blocks are only dropped from the BBT. Both stay in the file until Outlook reuses their space. `recoverDeletedItems()` reads them back.
+
+```swift
+let items = try file.recoverDeletedItems()
+for recovered in items.messages {
+    let message = recovered.message
+    print(message.subject ?? "", recovered.status)  // .deleted, or .earlierVersion(of:) a message still in the file
+    for attachment in message.attachments {
+        try attachment.getAttachmentDetails().writeData(to: folderURL.appendingPathComponent(attachment.filename ?? "attachment"))
+    }
+}
+```
+
+- **What's recovered:**
+  - **Messages** are ordinary `Message`s, with recipients and attachments, but only the properties their PC stores: none are calculated.
+  - **Folders**, **attachments** whose message didn't survive, and **other objects** come with their properties.
+- **What may be lost:** whatever has been overwritten is gone. When a recovered PC's values in subnodes can't be found, its `subnodesError`, and a message's `propertiesError`, `recipientsError` and `attachmentsError`, say so.
+- **Deleted or earlier version:** a message is an earlier version of the message with the same search key, if there is one, and deleted if not. Anything else is identified by the NBT entry left in an unused page slot, when there is one, and otherwise its status is `.unknown`.
+- **Inferred links:** most recovered PCs no longer say which subnode BTree holds their values. PstReader picks the surviving tree that holds every subnode the PC refers to, and `subnodesFoundBy` says whether that was the only such tree or the closest of several.
+- **Lower level:** `items.carving`, or `nodeDatabase.carve()`, gives:
+  - every block the BBT doesn't reference: its BID, offset, trailer, and whether the BBT lists an other copy;
+  - every heap, PC and TC read from them;
+  - a view of the node database that also finds them by BID.
+
+Recovery reads every block in the file once, and every surviving heap. For the 73 sample files, it takes 0.6 s in a release build.
+
 ### Reading the file's structure
 
 PstReader reads a file in the three layers MS-PST describes, and each is public. The messaging layer (`PstFile`, `Folder`, `Message`, `Attachment`) is built on the other two, so anything it reads can also be read, and checked, a level down. This is meant for forensics, and for checking files a PST writer makes.
@@ -189,11 +217,19 @@ for record in storeProperties.records {
 
 // A folder's hierarchy table: one row for each subfolder.
 let root = try file.getRootFolder()
-let hierarchy = try TableContext(nodeDatabase, nid: NID(type: .hierachyTable, nid: root.nid))
+let hierarchy = try TableContext(nodeDatabase, nid: NID(type: .hierarchyTable, nid: root.nid))
 for row in try hierarchy.rows() {
     print(row.nid, try row.properties.getProperty(id: 0x3001) ?? "")
 }
 ```
+
+## Upgrading to 2.0.1
+
+2.0.1 reads damaged files as Outlook's MSPST32 does, recovers deleted items, and makes the lower layers public. These changes can break code written for 2.0.0:
+
+- **Damaged files:** `.skipIntegrityChecks` is gone. `.recover` replaces it: it reads past damage, as `.skipIntegrityChecks` did, and more, and lists what it read past in `problems`. See [Recovering damaged files](#recovering-damaged-files).
+- **Errors:** `PstReadError` has new cases, so a `switch` over it needs a `default` or cases for `invalidCEntMax`, `entryOutOfOrder`, `missingRowID` and `subnodeTreeNotFound`. `invalidLcbTotal`'s second value is now `capacity:`, the most the data tree can hold, where it was `actual:`.
+- **Messages:** a message's `folder` is optional, since a recovered message's folder is often unknown. A message in a folder, or embedded in one, still has it.
 
 ## Upgrading from 1.x
 
@@ -204,7 +240,7 @@ for row in try hierarchy.rows() {
 - **SwiftMAPI 2.1:** property values use SwiftMAPI 2.1's types, which fix many values 1.x read wrongly (dates, counters, flags). Integers are signed, as MS-OXCDATA defines them, so `emailCount`, `unreadCount` and `sizeInBytes` are `Int32?`. SwiftMAPI's README lists every change.
 - **Folders:** `Folder` is a class, and its `children` and `searchFolders` are read the first time they're used. `getRootFolder()` throws where `rootFolder` returns nil. `folder.messages()` reads messages one at a time; see [Large files](#large-files).
 - **Errors:** a folder, message or attachment that can't be fully read reports why, in `propertiesError`, `recipientsError`, `attachmentsError` or `subfoldersError`, rather than being dropped.
-- **Lower-level reading:** `readBlock(dataBid:)` and `readSubNodeBlock(subNodeTree:nid:)` are now `readData(dataBid:)` and `readSubNodeData(subNodeTree:nid:)`, which return `Data`. A table's rows are `rows()` or `getRows()`, and `getDataStream(hid:)`, `getSize(hid:)` and `decrypt` can throw.
+- **Lower-level reading:** the node database, heaps, PCs and TCs are public, in place of `readBlock(dataBid:)` and `readSubNodeBlock(subNodeTree:nid:)`. See [Reading the file's structure](#reading-the-files-structure).
 
 
 ## Development

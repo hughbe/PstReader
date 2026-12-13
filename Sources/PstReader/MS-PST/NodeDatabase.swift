@@ -70,9 +70,14 @@ public final class NodeDatabase {
     /// Blocks whose trailers have been checked, so a block read again isn't checked again.
     private var checkedBlocks = Set<UInt64>()
     /// Guards `checkedBlocks` and the BTrees, whose pages are read the first time a lookup needs them.
-    private let lock = Lock()
+    private let lock: Lock
+    /// Blocks the BBT doesn't reference, by BID, which a carving view (`Carving.nodeDatabase`) also finds. BIDs are
+    /// never reused ([MS-PST] 2.2.2.2), so a block the BBT doesn't list is the only block with its BID.
+    private let carvedBlocks: [UInt64: Block]
 
     init(dataStream: inout DataStream, checksIntegrity: Bool = true, recovers: Bool = false) throws {
+        self.lock = Lock()
+        self.carvedBlocks = [:]
         self.dataStream = dataStream
         self.checksIntegrity = checksIntegrity
         self.recovers = recovers
@@ -92,6 +97,19 @@ public final class NodeDatabase {
 
         try readBTPage(dataStream: &dataStream, offset: header.root.BREFNBT.ib, bid: header.root.BREFNBT.bid, ptype: .nodeBTree, parent: nodeTree.root)
         try readBTPage(dataStream: &dataStream, offset: header.root.BREFBBT.ib, bid: header.root.BREFBBT.bid, ptype: .blockBTree, parent: blockTree.root)
+    }
+
+    /// A view of `other` that also finds the blocks in `carvedBlocks` by BID. It shares `other`'s BTrees.
+    init(_ other: NodeDatabase, carvedBlocks: [UInt64: Block]) {
+        self.lock = other.lock
+        self.carvedBlocks = carvedBlocks
+        self.dataStream = other.dataStream
+        self.header = other.header
+        self.checksIntegrity = other.checksIntegrity
+        self.recovers = other.recovers
+        self.nodeTree = other.nodeTree
+        self.blockTree = other.blockTree
+        self.deferReadingNodes = other.deferReadingNodes
     }
 
     /// [MS-PST] 2.2.2.6: dwCRCPartial covers the 471 bytes from wMagicClient, and in Unicode files
@@ -443,6 +461,9 @@ public final class NodeDatabase {
         let key = bid.rawValue & ~1
         let found = try lock.withLock {
             try blockTree.lookup(key: key) { try self.readDeferred(intermediate: $0, ptype: .blockBTree) }
+        }
+        if found == nil, let carved = carvedBlocks[key] {
+            return carved
         }
         guard found == nil, recovers else {
             return found

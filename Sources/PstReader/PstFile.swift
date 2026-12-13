@@ -103,6 +103,12 @@ public class PstFile {
     ///
     /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is password-protected and
     /// `password` isn't `.ignoreProtection` or its password.
+    /// A view of `original` that reads through `nodeDatabase` instead: a carving view, which also finds blocks the
+    /// BBT doesn't reference.
+    internal init(viewOf original: PstFile, nodeDatabase: NodeDatabase) {
+        self.nodeDatabase = nodeDatabase
+    }
+
     public init(dataStream: inout DataStream, password: PasswordOption, options: ReadingOptions = []) throws {
         self.nodeDatabase = try NodeDatabase(dataStream: &dataStream, checksIntegrity: !options.contains(.skipIntegrityChecks), recovers: options.contains(.recover))
 
@@ -258,7 +264,7 @@ public class PstFile {
         // [MS-PST] 2.4.4.4: each row's PidTagLtpRowId is a subfolder's NID.
         let rows: LTP.TableContext.Rows
         do {
-            rows = try TableContext(nodeDatabase, nid: NID(type: .hierachyTable, nid: folder.nid)).objectRows()
+            rows = try TableContext(nodeDatabase, nid: NID(type: .hierarchyTable, nid: folder.nid)).objectRows()
         } catch {
             return Folder.Subfolders(children: [], searchFolders: [], error: error)
         }
@@ -486,22 +492,32 @@ public class PstFile {
         internal enum Location {
             /// A top-level node in the NBT.
             case node
+            /// Read from blocks the BBT doesn't reference, by `PstFile.recoverDeletedItems()`.
+            case recovered
             /// [MS-PST] 2.4.6.2.2: a subnode of an attachment, in the attachment's subnode tree.
             case embedded(parentSubNodeTree: SubnodeTree)
         }
 
         /// The folder the message is in. For an embedded message, which has no folder of its own,
-        /// this is the folder of the top-level message it is attached to.
-        public let folder: Folder
+        /// this is the folder of the top-level message it is attached to. A recovered message has a folder only if
+        /// the file still records which folder it was in, and that folder still exists.
+        public let folder: Folder?
         /// The message's node: a node in the node database or, for an embedded message, a subnode of the
-        /// attachment it's embedded in.
+        /// attachment it's embedded in. A recovered message's node is known only if the NBT still has an entry for
+        /// it; otherwise this is 0.
         public let nid: NID
         internal let location: Location
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
-        internal var file: PstFile {
-            return folder.file
+        internal let file: PstFile
+
+        /// Whether the message was read from blocks the BBT doesn't reference, by `PstFile.recoverDeletedItems()`.
+        public var isRecovered: Bool {
+            if case .recovered = location {
+                return true
+            }
+            return false
         }
         
         /// Whether all of the message's properties, recipients and attachments have been read, by
@@ -522,7 +538,12 @@ public class PstFile {
         public private(set) var attachmentsError: Error? = nil
         
         internal init(folder: Folder, nid: NID, location: Location = .node, properties: PropertiesReader) {
+            self.init(folder: folder, file: folder.file, nid: nid, location: location, properties: properties)
+        }
+
+        internal init(folder: Folder?, file: PstFile, nid: NID, location: Location, properties: PropertiesReader) {
             self.folder = folder
+            self.file = file
             self.nid = nid
             self.location = location
             self.properties = properties
@@ -547,7 +568,7 @@ public class PstFile {
             
             let propertyContext: PropertyContext
             switch location {
-            case .node:
+            case .node, .recovered:
                 propertyContext = try PropertyContext.read(file.nodeDatabase, nid: nid)
             case .embedded(let parentSubNodeTree):
                 propertyContext = try PropertyContext.read(file.nodeDatabase, nid: nid, in: parentSubNodeTree)
@@ -555,7 +576,19 @@ public class PstFile {
 
             // SPGET_MSGSTATUS: PidTagMessageStatus comes from the contents table row, not the PC.
             let messageStatus = properties.factory(id: CalculatedProperties.messageStatus)
-            var message = Message(folder: folder, nid: nid, location: location, properties: CalculatedProperties.message(propertyContext.properties, store: file.calculationStore, nid: nid, isEmbedded: isEmbedded, messageStatus: messageStatus))
+            let message = Message(folder: folder, file: file, nid: nid, location: location, properties: CalculatedProperties.message(propertyContext.properties, store: file.calculationStore, nid: nid, isEmbedded: isEmbedded, messageStatus: messageStatus))
+            return message.withDetails(from: propertyContext)
+        }
+
+        /// A recovered message, with its recipients and attachments: only the properties its PC stores, with none
+        /// calculated, since a deleted message has no place in the file to calculate them from.
+        internal static func recovered(_ propertyContext: PropertyContext, nid: NID, folder: Folder?, file: PstFile) -> Message {
+            return Message(folder: folder, file: file, nid: nid, location: .recovered, properties: propertyContext.properties).withDetails(from: propertyContext)
+        }
+
+        /// This message, with its recipients and attachments read from `propertyContext`'s subnodes.
+        private func withDetails(from propertyContext: PropertyContext) -> Message {
+            var message = self
             message.hasDetails = true
 
             guard let subNodeTree = propertyContext.subnodes else {
@@ -677,7 +710,7 @@ public class PstFile {
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
         internal var file: PstFile {
-            return message.folder.file
+            return message.file
         }
         
         internal init(message: Message, properties: PropertiesReader) {
@@ -705,7 +738,7 @@ public class PstFile {
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
         internal var file: PstFile {
-            return message.folder.file
+            return message.file
         }
         
         /// Whether all of the attachment's properties have been read, by `getAttachmentDetails()`.
@@ -834,7 +867,7 @@ public class PstFile {
                 throw PstReadError.noSuchNode(nid: nid.rawValue)
             }
 
-            let message = Message(folder: self.message.folder, nid: nid, location: .embedded(parentSubNodeTree: attachmentSubNodeTree), properties: PropertiesReader(propertyFactories: [:]))
+            let message = Message(folder: self.message.folder, file: file, nid: nid, location: .embedded(parentSubNodeTree: attachmentSubNodeTree), properties: PropertiesReader(propertyFactories: [:]))
             return try message.getMessageDetails()
         }
         
