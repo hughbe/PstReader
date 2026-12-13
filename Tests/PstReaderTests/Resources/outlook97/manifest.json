@@ -13,6 +13,13 @@
     "sha256": "0a2c1a2e5c3a4eb1063897d473abb8bc2a96f1ae7d2397259452b92d06301b7d",
     "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
   },
+  "outlook97_deleted_details.pst": {
+    "recipe": "deleted_details",
+    "description": "Six messages, each with its own body, recipient and attachment, three of them then deleted; and a message changed after it was saved, which leaves its first version behind.",
+    "bytes": 196608,
+    "sha256": "2e124da26609992206fbdde7956396b78fd0ea0e745aa69d8c0cb57fb13fc2a5",
+    "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness"
+  },
   "outlook97_empty.pst": {
     "recipe": "empty",
     "description": "A store as MSPST32 makes it, with its default (compressible) encryption.",

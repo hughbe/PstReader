@@ -57,6 +57,9 @@ public enum PstReadError: Error, Hashable {
     /// reports it, after taking the object from the row index's key, dwRowID.
     case missingRowID(dwRowID: UInt32)
     case noSuchBlock(bid: UInt64)
+    /// A recovered PC's values are in subnodes, but no surviving subnode BTree holds them
+    /// (`NodeDatabase.carve()`): the blocks they were in have been reused.
+    case subnodeTreeNotFound
     case corruptedHeapNode(dataBid: UInt64)
     case invalidContext(expected: UInt8, actual: UInt8)
     case offsetOutOfRange(offset: UInt64)

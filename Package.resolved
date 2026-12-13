@@ -32,9 +32,9 @@
         "package": "MAPI",
         "repositoryURL": "https://github.com/hughbe/SwiftMAPI",
         "state": {
-          "branch": null,
-          "revision": "daa9aee7a9c9659ca31f0039f49465af3fb00c67",
-          "version": "2.1.0"
+          "branch": "hashable-nid",
+          "revision": "af22f748018b0658a5ff9b0d7c6a931e54722ca8",
+          "version": null
         }
       },
       {

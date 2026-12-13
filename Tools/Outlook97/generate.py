@@ -228,6 +228,33 @@ def deleted() -> bytes:
     return store.close()
 
 
+def deleted_details_attachment(i: int) -> bytes:
+    """Message i's attachment data: its own bytes, and for message 3 enough of them to need a data tree."""
+    return bytes((i * 37 + j) % 251 for j in range(20_000 if i == 3 else 6_000 + i))
+
+
+def deleted_details() -> bytes:
+    """Six messages, each with its own body, recipient and attachment, three of them then deleted; and a message
+    changed after it was saved, which leaves its first version behind."""
+    store = Store(encryption=mspst.NO_ENCRYPTION)
+    inbox = store.folder("Inbox")
+    ids = []
+    for i in range(6):
+        message = store.create_message(
+            inbox, note(f"Details {i}", f"Body of message {i}. " * (300 + i)),
+            recipients=[{DISPLAY_NAME: f"Person {i}.{n} " + "x" * 400, ADDRTYPE: "SMTP",
+                         EMAIL_ADDRESS: f"person{i}.{n}@example.com", RECIPIENT_TYPE: 1} for n in range(8)],
+            attachments=[{"props": {ATTACH_METHOD: 1, ATTACH_FILENAME: f"file{i}.bin",
+                                    ATTACH_LONG_FILENAME: f"file{i}.bin"},
+                          "streams": {ATTACH_DATA: deleted_details_attachment(i)}}])
+        ids.append(store.entry_id(message))
+    changed = store.create_message(inbox, note("Before the change", "First version. " * 400))
+    store.set_props(changed, {SUBJECT: "After the change", BODY: "Second version. " * 400})
+    store.save(changed)
+    store.delete_messages(inbox, [ids[i] for i in (1, 3, 5)])
+    return store.close()
+
+
 def password() -> bytes:
     """Protected with "café": MSPST32 stores the CRC of its Windows-1252 bytes."""
     store = Store(encryption=mspst.NO_ENCRYPTION)
@@ -288,6 +315,7 @@ RECIPES = {
     "attachments": attachments,
     "named_properties": named_properties,
     "deleted": deleted,
+    "deleted_details": deleted_details,
     "password": password,
     # Made from outlook97_attachments.pst, so it comes after it.
     "zero_row_size": zero_row_size,

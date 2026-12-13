@@ -55,6 +55,28 @@ final class ReadmeExampleTests: XCTestCase {
         }
     }
 
+    /// "Recovering deleted items", as written.
+    private func recoveryExample(file: PstFile, folderURL: URL) throws {
+        let items = try file.recoverDeletedItems()
+        for recovered in items.messages {
+            let message = recovered.message
+            print(message.subject ?? "", recovered.status)  // .deleted, or .earlierVersion(of:) a message still in the file
+            for attachment in message.attachments {
+                try attachment.getAttachmentDetails().writeData(to: folderURL.appendingPathComponent(attachment.filename ?? "attachment"))
+            }
+        }
+    }
+
+    func testRecoveryExampleRuns() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "outlook97_deleted_details", withExtension: "pst", subdirectory: "outlook97") ?? Bundle.module.url(forResource: "outlook97_deleted_details", withExtension: "pst"))
+        let folderURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folderURL) }
+        try recoveryExample(file: try PstFile(contentsOf: url), folderURL: folderURL)
+        XCTAssertEqual(Data((0..<20_000).map { UInt8((3 * 37 + $0) % 251) }), try Data(contentsOf: folderURL.appendingPathComponent("file3.bin")))
+        XCTAssertEqual(6_001, try Data(contentsOf: folderURL.appendingPathComponent("file1.bin")).count)
+    }
+
     /// "Reading the file's structure", as written.
     private func structureExample(url: URL) throws {
         let file = try PstFile(contentsOf: url)
@@ -87,7 +109,7 @@ final class ReadmeExampleTests: XCTestCase {
 
         // A folder's hierarchy table: one row for each subfolder.
         let root = try file.getRootFolder()
-        let hierarchy = try TableContext(nodeDatabase, nid: NID(type: .hierachyTable, nid: root.nid))
+        let hierarchy = try TableContext(nodeDatabase, nid: NID(type: .hierarchyTable, nid: root.nid))
         for row in try hierarchy.rows() {
             print(row.nid, try row.properties.getProperty(id: 0x3001) ?? "")
         }

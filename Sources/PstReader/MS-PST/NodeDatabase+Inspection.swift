@@ -28,17 +28,6 @@ public struct NodeEntry: Hashable, CustomStringConvertible {
         self.parentNid = node.parent
     }
 
-    public static func == (lhs: NodeEntry, rhs: NodeEntry) -> Bool {
-        return lhs.nid.rawValue == rhs.nid.rawValue && lhs.dataBid == rhs.dataBid && lhs.subnodeBid == rhs.subnodeBid && lhs.parentNid?.rawValue == rhs.parentNid?.rawValue
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(nid.rawValue)
-        hasher.combine(dataBid)
-        hasher.combine(subnodeBid)
-        hasher.combine(parentNid?.rawValue)
-    }
-
     public var description: String {
         var s = "node 0x\(String(nid.rawValue, radix: 16, uppercase: true)) data 0x\(String(dataBid.rawValue, radix: 16, uppercase: true))"
         if let subnodeBid = subnodeBid {

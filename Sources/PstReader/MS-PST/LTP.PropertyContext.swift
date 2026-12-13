@@ -49,7 +49,7 @@ public struct PropertyContext: LTPContext {
     let values: Values
     /// Why the node's subnode BTree couldn't be read, if it couldn't. Values stored in subnodes are then
     /// missing, and so are the recipient and attachment tables of a message.
-    private(set) var subNodeTreeError: Error? = nil
+    var subNodeTreeError: Error? = nil
 
     /// Reads the PC of a node, or of a subnode of `parentSubNodeTree`. As Outlook's MSPST32 does, a damaged
     /// subnode BTree only loses what its subnodes hold: the properties in the node's own data are still read.

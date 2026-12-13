@@ -239,7 +239,7 @@ internal enum CalculatedProperties {
             builder.always(storeProvider) { providerUid }
         }
 
-        let folderType: FolderType = nid.rawValue == NID.SpecialInternal.rootFolder.rawValue ? .root : nid.type == .searchFolder ? .search : .generic
+        let folderType: FolderType = nid == NID.SpecialInternal.rootFolder ? .root : nid.type == .searchFolder ? .search : .generic
         builder.always(CalculatedProperties.folderType) { folderType.rawValue }
 
         // SPGET_CONTENT_COUNT and SPGET_UNREAD_COUNT: the stored count less PidTagPstHiddenCount

@@ -45,9 +45,12 @@ public struct HNPAGEMAP: CustomDebugStringConvertible {
         /// 1] – rgibAlloc[n] bytes.
         var rgibAlloc: [UInt16] = []
         rgibAlloc.reserveCapacity(Int(self.cAlloc) + 1)
-        for _ in 0...Int(cAlloc) {
+        // cAlloc + 1 offsets: the last is where the last allocation ends.
+        var remaining = Int(cAlloc) + 1
+        while remaining > 0 {
             let entry: UInt16 = try dataStream.read(endianess: .littleEndian)
             rgibAlloc.append(entry)
+            remaining -= 1
         }
         
         self.rgibAlloc = rgibAlloc
