@@ -38,19 +38,23 @@ public class PstFile {
             self.rawValue = rawValue
         }
 
-        /// Read the file without checking that it is intact.
+        /// Read as much of a damaged file as possible, for forensics and recovery.
         ///
-        /// By default PstReader checks a file as Outlook does, and loses only what a damaged part holds; see
-        /// "Damaged files" in the README. The header's CRCs must match and the file must be as long as its
-        /// header says ([MS-PST] 2.2.2.6). Each node and block BTree page's CRC must match
-        /// ([MS-PST] 2.2.2.7.1), and each block's trailer must give its BID, its size and a matching CRC
-        /// ([MS-PST] 2.2.2.8.1). A damaged block throws `PstReadError.invalidBlock` from whatever needs it,
-        /// or sets the `propertiesError`, `subfoldersError`, `recipientsError` or `attachmentsError` of the
-        /// object it belongs to.
+        /// By default PstReader is strict: it rejects what MS-PST says is invalid, checks a file as Outlook
+        /// does, and loses what a damaged part holds; see "Damaged files" in the README. A file that fails the
+        /// checks Outlook makes when it opens one throws, and other damage throws from whatever needs it, or sets
+        /// the `propertiesError`, `subfoldersError`, `recipientsError` or `attachmentsError` of the object it
+        /// belongs to.
         ///
-        /// With this option damaged pages and blocks are read as they are, for example to recover what is
-        /// left of a damaged file. Values read from them may be wrong.
-        public static let skipIntegrityChecks = ReadingOptions(rawValue: 1 << 0)
+        /// With this option PstReader reads past that damage wherever it can: pages and blocks whose CRCs are
+        /// wrong are read as they are, entries out of order are still found, wrong sizes and counts are replaced
+        /// by what MS-PST requires, and a file is opened even if Outlook would refuse it. Each piece of damage it
+        /// reads past is listed in `PstFile.problems`. Values read from damaged parts may be wrong.
+        public static let recover = ReadingOptions(rawValue: 1 << 1)
+
+        /// Reads damaged pages and blocks as they are, without checking their CRCs, but otherwise as strictly as
+        /// by default. Tests use it to put damage inside a structure without recomputing its block's CRC.
+        static let skipIntegrityChecks = ReadingOptions(rawValue: 1 << 0)
     }
 
     /// Initialize from a file URL using memory-mapped I/O.
@@ -96,12 +100,12 @@ public class PstFile {
     /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is password-protected and
     /// `password` isn't `.ignoreProtection` or its password.
     public init(dataStream: inout DataStream, password: PasswordOption, options: ReadingOptions = []) throws {
-        self.ndb = try NDB(dataStream: &dataStream, checksIntegrity: !options.contains(.skipIntegrityChecks))
+        self.ndb = try NDB(dataStream: &dataStream, checksIntegrity: !options.contains(.skipIntegrityChecks), recovers: options.contains(.recover))
 
         // Outlook's MSPST32 reads the message store and the receive folder table (NID 0x62B, [MS-PST] 2.4.1) when
         // it logs on, so it rejects a file in which either is damaged: not only their blocks, but also their
         // heaps, BTHs, table headers and values. It also checks the root folder's blocks.
-        if !options.contains(.skipIntegrityChecks) {
+        if !options.contains(.skipIntegrityChecks) && !options.contains(.recover) {
             for nid in [NID.SpecialInternal.messageStore, NID.SpecialInternal.rootFolder, PstFile.receiveFolderTableNid] {
                 try ndb.checkBlocks(nid: nid)
             }
@@ -121,6 +125,13 @@ public class PstFile {
                 throw PstReadError.incorrectPassword
             }
         }
+    }
+
+    /// The damage a file opened with `.recover` has read past so far, each once, in the order it was found.
+    /// PstReader reads only what's used, so this grows as more of the file is read; read everything first to
+    /// list everything. Always empty without `.recover`.
+    public var problems: [ReadProblem] {
+        return ndb.problems
     }
 
     /// The receive folder table's NID ([MS-PST] 2.4.1).

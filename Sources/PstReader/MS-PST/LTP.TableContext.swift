@@ -72,7 +72,8 @@ internal extension LTP {
                     return Array(try ndb.readData(dataBid: try subNode(nid).dataBid))
                 }
                 var valueHeaps: [UInt32: HN] = [:]
-                for nid in Set(tcInfo.rgTCOLDESC.compactMap { $0.valuesNid?.rawValue }) {
+                // In order, so a damaged file always reports the same error.
+                for nid in Set(tcInfo.rgTCOLDESC.compactMap { $0.valuesNid?.rawValue }).sorted() {
                     valueHeaps[nid] = try HN(ndb: ndb, dataBid: try subNode(NID(rawValue: nid)).dataBid)
                 }
 
@@ -117,9 +118,16 @@ internal extension LTP {
         /// The rows of a table whose rows are objects (folders, messages or attachments), each with the object's
         /// NID: [MS-PST] 2.4.4.4, 2.4.4.5 and 2.4.6.2 say a row's PidTagLtpRowId cell holds it. Outlook's MSPST32
         /// takes the object from that cell, not from the row index's dwRowID, and a row without the cell has no
-        /// object it can open, so it's left out here.
+        /// object it can open, so it's left out here. In recovery the row index's key, dwRowID, names its object.
         public func objectRows() throws -> Rows {
-            return try rows().objects()
+            let rows = try self.rows()
+            guard ndb.recovers else {
+                return rows.objects()
+            }
+            for entry in rows.entries where !entry.hasRowID {
+                try ndb.recover(.missingRowID(dwRowID: entry.nid.rawValue), by: .usedRowIndexKey)
+            }
+            return rows
         }
 
         /// The table's rows, each one's values decoded when they're read. Every row is checked here, so reading

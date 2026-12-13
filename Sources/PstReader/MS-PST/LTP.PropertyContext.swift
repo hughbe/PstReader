@@ -74,9 +74,8 @@ internal extension LTP {
             let btreeOnHeap = try BTreeOnHeap<PCBTH>(heapOnNode: heapOnNode, hid: firstBlock.hidUserRoot!, type: ndb.type)
             let codePage = btreeOnHeap.bthList.first { $0.wPropId == LTP.messageCodepagePropertyId && $0.wPropType == .integer32 }?.dwValueHnid.rawValue
             // [MS-PST] 2.3.2: a BTH's records are sorted by key, and MSPST32 finds them by binary search, so a record
-            // out of order in a damaged one is left out when such a search wouldn't find it. The records found are in order.
-            let reachable = binarySearchReachable(btreeOnHeap.bthList.map(\.wPropId))
-            let records = zip(btreeOnHeap.bthList, reachable).filter { $0.1 }.map { $0.0 }
+            // out of order in a damaged one is left out when such a search wouldn't find it, unless recovering.
+            let records = try ndb.searchable(btreeOnHeap.bthList, key: { UInt64($0.wPropId) })
             let values = Values(ndb: ndb, heapOnNode: heapOnNode, subNodeTree: subNodeTree, codePage: codePage, records: records)
             self.values = values
             self.subNodeTree = subNodeTree
