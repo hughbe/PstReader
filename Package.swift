@@ -9,6 +9,9 @@ let package = Package(
         .library(
             name: "PstReader",
             targets: ["PstReader"]),
+        .executable(
+            name: "pstinspect",
+            targets: ["pstinspect"]),
     ],
     dependencies: [
         .package(url: "https://github.com/hughbe/DataStream", from: "2.1.2"),
@@ -23,9 +26,15 @@ let package = Package(
         .target(
             name: "PstReader",
             dependencies: ["CPstReader", "CompressedRtf", "DataStream", "MAPI", "WindowsDataTypes"]),
+        .target(
+            name: "PstInspectCore",
+            dependencies: ["PstReader", "MAPI", "WindowsDataTypes"]),
+        .target(
+            name: "pstinspect",
+            dependencies: ["PstInspectCore"]),
         .testTarget(
             name: "PstReaderTests",
-            dependencies: ["PstReader", "DataStream", .product(name: "MAPITestSupport", package: "MAPI")],
+            dependencies: ["PstReader", "PstInspectCore", "DataStream", .product(name: "MAPITestSupport", package: "MAPI")],
             resources: [.process("Resources")]),
     ]
 )
