@@ -180,6 +180,29 @@ for recovered in items.messages {
 
 Recovery reads every block in the file once, and every surviving heap. For the 73 sample files, it takes 0.6 s in a release build.
 
+### Where each value is
+
+For a forensic report, `properties.location(id:)` says where a stored value is in the file: the PC record or table cell that holds or names it, and each block and range of bytes its data is in.
+
+```swift
+if let location = try message.properties.location(id: 0x0037) {  // PidTagSubject
+    print(location.storage)  // .inRecord, .inCell, .inHeap(hid), .inSubnode(nid) or .empty
+    print(location.holder)   // the PC record or table cell
+    for span in location.spans {
+        // The bytes are span.range of the block's decoded data, and in the file at span.fileRange, encoded with
+        // the file's cipher, unless the block is compressed.
+        print(span.bid, span.range, span.fileRange ?? "compressed")
+    }
+}
+```
+
+- A PC record holds a value of 4 bytes or fewer, and a table cell one of 8 bytes or fewer ([MS-PST] 2.3.3.3, 2.3.4.4.2). For those, the span is the bytes of the record or cell that hold the value.
+- Any other value is in a heap allocation, or in a subnode's data blocks, in order. A PtypObject value is in the subnode its allocation names ([MS-PST] 2.3.3.5).
+- The location is always that of the stored value. Where `getProperty` returns a value PstReader calculates ([MS-PST] 2.5.3), `properties.isCalculated(id:)` is true: the subject, for example, is stored with a marker and its prefix's length, which PstReader removes. A calculated property that isn't stored, such as an entry ID, has no location.
+- `location.unfilled` counts zero bytes at the end of a value that aren't in the file, which a data tree with a damaged `lcbTotal` adds.
+
+Every stored value PstReader returns as stored, of every folder, message, contents table row, recipient, attachment and embedded message in the 73 sample files was read back from the bytes its location gives: 558,307 values. All but 4 decode, independently of the reader, to the value the reader returns. The 4 are in `pstreadertests@outlook.com.ost`: contents table rows whose `PidTagSentRepresentingName` cell names an allocation holding a conversation index, which isn't valid UTF-16. The reader reads those same bytes, and returns an empty string for them.
+
 ### Reading the file's structure
 
 PstReader reads a file in the three layers MS-PST describes, and each is public. The messaging layer (`PstFile`, `Folder`, `Message`, `Attachment`) is built on the other two, so anything it reads can also be read, and checked, a level down. This is meant for forensics, and for checking files a PST writer makes.
@@ -303,6 +326,7 @@ The check also compares a row's subject with its message's without the prefix ma
 - **Damaged files:** `.skipIntegrityChecks` is gone. `.recover` replaces it: it reads past damage, as `.skipIntegrityChecks` did, and more, and lists what it read past in `problems`. See [Recovering damaged files](#recovering-damaged-files).
 - **Errors:** `PstReadError` has new cases, so a `switch` over it needs a `default` or cases for `invalidCEntMax`, `entryOutOfOrder`, `missingRowID` and `subnodeTreeNotFound`. `invalidLcbTotal`'s second value is now `capacity:`, the most the data tree can hold, where it was `actual:`.
 - **Messages:** a message's `folder` is optional, since a recovered message's folder is often unknown. A message in a folder, or embedded in one, still has it.
+- **Value locations:** `PropertiesReader` gains `location(id:)` and `isCalculated(id:)`. `HID` is now `Hashable`. Nothing that existed changes.
 - **Allocation maps:** a file whose first PMap's trailer is damaged is now refused, with `invalidPageMap`, as MSPST32 refuses it. `ROOT.fAMapValid` is `.invalid` for a value MS-PST doesn't define, which only `.recover` reads past; `fAMapValidRawValue` is the byte as stored.
 
 ## Upgrading from 1.x

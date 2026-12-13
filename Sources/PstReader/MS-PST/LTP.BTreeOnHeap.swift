@@ -18,6 +18,10 @@ internal extension LTP {
     /// six separate items allocated out of the same HN, as indicated by their associated HIDs.
     struct BTreeOnHeap<T> where T: BTH {
         public let bthList: [T]
+        /// Where each of `bthList` is: its leaf allocation, and its offset in the allocation.
+        let positions: [(hid: HID, offset: Int)]
+        /// The size of each record.
+        let recordSize: Int
         
         /// Reads a BTH whose header must give `sizes`, by default its records' own ([MS-PST] 2.3.2.1).
         public init(heapOnNode: HN, hid: HID, type: PstFileType, sizes: (cbKey: UInt8, cbEnt: UInt8)? = nil) throws {
@@ -41,6 +45,7 @@ internal extension LTP {
                 try ndb.recover(.invalidCbEnt(cbEnt: header.cbEnt), by: .usedRequiredSize)
             }
 
+            var positions: [(hid: HID, offset: Int)] = []
             func readBTHIndexHelper(hid: HID, level: UInt8, bthList: inout [T]) throws {
                 // An empty BTH has hidRoot set to zero. [MS-PST] 2.3.2.1
                 if hid.hidIndex == 0 {
@@ -67,6 +72,7 @@ internal extension LTP {
                         try dataStream.seek(to: start + i * recordSize)
                         let bth = try T(dataStream: &dataStream, type: heapOnNode.type)
                         bthList.append(bth)
+                        positions.append((hid, i * recordSize))
                     }
                 } else {
                     /// [MS-PST] 2.3.2.2 Intermediate BTH (Index) Records
@@ -99,6 +105,8 @@ internal extension LTP {
             var bthList: [T] = []
             try readBTHIndexHelper(hid: header.hidRoot, level: header.bIdxLevels, bthList: &bthList)
             self.bthList = bthList
+            self.positions = positions
+            self.recordSize = Int(sizes.cbKey) + Int(sizes.cbEnt)
         }
     }
 }

@@ -29,6 +29,8 @@ public struct Heap {
     }
     /// The heap's blocks: one for each block of the node's data, each with the offsets of its allocations.
     public var blocks: [HNDataBlock]
+    /// The data block each of `blocks` was read from.
+    let sources: [Block?]
 
     /// What the heap holds: a PC (`bTypePC`), a TC (`bTypeTC`), or another of the structures of [MS-PST] 2.3.1.2.
     public var clientSignature: ClientSignature? {
@@ -109,8 +111,9 @@ public struct Heap {
     
     init(ndb: NDB, dataBid: BID) throws {
         var blocks: [HNDataBlock] = []
+        let read = try ndb.readBlocksWithSources(dataBid: dataBid)
 
-        for entry in try ndb.readBlocks(dataBid: dataBid).enumerated() {
+        for entry in read.map(\.bytes).enumerated() {
             var bufferDataStream = DataStream(entry.element)
             // First block contains a HNHDR
             if entry.offset == 0 {
@@ -143,6 +146,7 @@ public struct Heap {
         
         self.ndb = ndb
         self.blocks = blocks
+        self.sources = read.map(\.block)
     }
 
     /// [MS-PST] 2.3.1.1: hidIndex is 1-based (it MUST NOT be zero) and hidBlockIndex picks the

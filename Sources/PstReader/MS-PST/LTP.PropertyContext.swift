@@ -100,8 +100,8 @@ public struct PropertyContext: LTPContext {
         let codePage = btreeOnHeap.bthList.first { $0.wPropId == LTP.messageCodepagePropertyId && $0.wPropType == .integer32 }?.dwValueHnid.rawValue
         // [MS-PST] 2.3.2: a BTH's records are sorted by key, and MSPST32 finds them by binary search, so a record
         // out of order in a damaged one is left out when such a search wouldn't find it, unless recovering.
-        let records = try ndb.searchable(btreeOnHeap.bthList, key: { UInt64($0.wPropId) })
-        let values = Values(ndb: ndb, heapOnNode: heapOnNode, subNodeTree: subNodeTree, codePage: codePage, records: records)
+        let found = try ndb.searchable(Array(zip(btreeOnHeap.bthList, btreeOnHeap.positions)), key: { UInt64($0.0.wPropId) })
+        let values = Values(ndb: ndb, heapOnNode: heapOnNode, subNodeTree: subNodeTree, codePage: codePage, records: found.map(\.0), positions: found.map(\.1), recordSize: btreeOnHeap.recordSize)
         self.values = values
         self.heap = heapOnNode
         self.subNodeTree = subNodeTree
@@ -116,25 +116,34 @@ public struct PropertyContext: LTPContext {
         let codePage: UInt32?
         /// The records a binary search finds, in ascending order of property ID.
         let records: [PCBTH]
+        /// Where each of `records` is in the heap.
+        let positions: [(hid: HID, offset: Int)]
+        let recordSize: Int
         let ids: [UInt16]
 
-        init(ndb: NDB, heapOnNode: HN, subNodeTree: BTree<Node>?, codePage: UInt32?, records: [PCBTH]) {
+        init(ndb: NDB, heapOnNode: HN, subNodeTree: BTree<Node>?, codePage: UInt32?, records: [PCBTH], positions: [(hid: HID, offset: Int)], recordSize: Int) {
             self.ndb = ndb
             self.heapOnNode = heapOnNode
             self.subNodeTree = subNodeTree
             self.codePage = codePage
             self.records = records
+            self.positions = positions
+            self.recordSize = recordSize
             self.ids = records.map(\.wPropId)
         }
 
         private func record(id: UInt16) -> PCBTH? {
+            return index(id: id).map { records[$0] }
+        }
+
+        private func index(id: UInt16) -> Int? {
             var low = 0
             var high = records.count - 1
             while low <= high {
                 let middle = (low + high) / 2
                 let middleId = records[middle].wPropId
                 if middleId == id {
-                    return records[middle]
+                    return middle
                 } else if middleId < id {
                     low = middle + 1
                 } else {
@@ -147,6 +156,25 @@ public struct PropertyContext: LTPContext {
 
         func contains(id: UInt16) -> Bool {
             return record(id: id) != nil
+        }
+
+        /// [MS-PST] 2.3.3.3: a value of 4 bytes or fewer is in its record's dwValueHnid; any other is in the heap
+        /// allocation or subnode dwValueHnid names. A PtypObject value's allocation names the subnode that holds it
+        /// (2.3.3.5).
+        func location(id: UInt16) throws -> ValueLocation? {
+            guard let index = index(id: id) else {
+                return nil
+            }
+            let record = records[index]
+            let position = positions[index]
+            let holder = try heapOnNode.span(of: position.hid)?.narrowed(from: position.offset, count: recordSize)
+            if let size = record.wPropType.sizeInRecord {
+                return ValueLocation(storage: .inRecord, holder: holder, spans: holder.map { [$0.narrowed(from: 4, count: size)] } ?? [])
+            }
+            if record.wPropType == .objectOrEmbeddedTable, record.dwValueHnid.rawValue != 0, let nid = try objectNid(id: id) {
+                return try ndb.subnodeLocation(nid, in: subNodeTree, holder: holder)
+            }
+            return try heapOnNode.location(of: record.dwValueHnid, subnodes: subNodeTree, holder: holder)
         }
 
         func value(id: UInt16) throws -> Any? {

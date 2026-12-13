@@ -95,6 +95,29 @@ final class ReadmeExampleTests: XCTestCase {
     }
 
     /// "Reading the file's structure", as written.
+    private func locationExample(message: PstFile.Message) throws -> Int {
+        var spans = 0
+        if let location = try message.properties.location(id: 0x0037) {  // PidTagSubject
+            print(location.storage)  // .inRecord, .inCell, .inHeap(hid), .inSubnode(nid) or .empty
+            print(location.holder as Any)   // the PC record or table cell
+            for span in location.spans {
+                // The bytes are span.range of the block's decoded data, and in the file at span.fileRange, encoded with
+                // the file's cipher, unless the block is compressed.
+                print(span.bid, span.range, span.fileRange ?? "compressed")
+                spans += 1
+            }
+        }
+        return spans
+    }
+
+    func testLocationExampleRuns() throws {
+        let file = try PstFile(data: try getData(name: "outlook97_attachments"))
+        func folders(_ folder: PstFile.Folder) -> [PstFile.Folder] { [folder] + folder.children.flatMap(folders) }
+        let messages = folders(try file.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.compactMap { try? $0.getMessageDetails() }
+        let message = try XCTUnwrap(messages.first { ((try? $0.properties.getProperty(id: 0x0037)) as? String)?.isEmpty == false })
+        XCTAssertEqual(1, try locationExample(message: message))
+    }
+
     private func structureExample(url: URL) throws {
         let file = try PstFile(contentsOf: url)
         let nodeDatabase = file.nodeDatabase

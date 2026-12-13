@@ -71,7 +71,7 @@ public struct TableContext: LTPContext {
         }
     }
     /// The heaps that columns of an 0xAC table keep their variable-size values in, by subnode NID.
-    private let valueHeaps: [UInt32: HN]
+    let valueHeaps: [UInt32: HN]
     
     init(ndb: NDB, subNodeTree: BTree<Node>?, dataBid: BID) throws {
         try self.init(ndb: ndb, subNodeTree: subNodeTree, heapOnNode: try HN(ndb: ndb, dataBid: dataBid), dataBid: dataBid)
@@ -179,7 +179,8 @@ public struct TableContext: LTPContext {
                 try ndb.recover(.invalidRowMatrixRemainder(size: dataForBlock.count, rowSize: rowSize), by: .readWhatFits)
             }
             
-            return try readTableData(dataBlocks: [RowDataBlock(buffer: dataForBlock)])
+            let source = try heapOnNode.span(of: try tcInfo.hnidRows.hid)
+            return try readTableData(dataBlocks: [RowDataBlock(buffer: dataForBlock, source: source)])
         } else if tcInfo.hnidRows.nid.rawValue != 0 {
             guard let subNode = subNodeTree?.lookup(key: UInt64(tcInfo.hnidRows.nid.rawValue)) else {
                 throw PstReadError.noSuchNode(nid: tcInfo.hnidRows.nid.rawValue)
@@ -188,7 +189,9 @@ public struct TableContext: LTPContext {
             // The row matrix is the subnode's data at bidData; any bidSub it has holds nothing
             // the matrix needs.
             
-            let dataBlocks = try ndb.readBlocks(dataBid: subNode.dataBid).map(RowDataBlock.init)
+            let dataBlocks = try ndb.readBlocksWithSources(dataBid: subNode.dataBid).map { block, bytes in
+                RowDataBlock(buffer: bytes, source: block.map { ByteSpan(block: $0, range: 0 ..< bytes.count) })
+            }
             return try readTableData(dataBlocks: dataBlocks)
         } else {
             return Rows(table: self, blocks: [], entries: [])
@@ -545,6 +548,7 @@ public struct TableContext: LTPContext {
 
         let codePageColumn = tcInfo.rgTCOLDESC.first(where: { $0.tag.id == LTP.messageCodepagePropertyId && $0.tag.type == .integer32 })
         let blocks = dataBlocks.map { DataStream($0.buffer) }
+        let sources = dataBlocks.map(\.source)
         var entries: [Rows.Entry] = []
         entries.reserveCapacity(bTreeOnHeap.bthList.count)
         for index in bTreeOnHeap.bthList {
@@ -603,7 +607,7 @@ public struct TableContext: LTPContext {
             entries.append(Rows.Entry(nid: rowID ?? index.dwRowID, hasRowID: rowID != nil, rowIndex: index, block: blockNum, rowOffset: rowOffset, codePage: codePage, columns: columns))
         }
         
-        return Rows(table: self, blocks: blocks, entries: entries)
+        return Rows(table: self, blocks: blocks, sources: sources, entries: entries)
     }
 
     /// The columns' indexes, in ascending order of property ID and, for the same ID, in their own order.
@@ -631,11 +635,20 @@ public struct TableContext: LTPContext {
 
         let table: TableContext
         let blocks: [DataStream]
+        /// Where each of `blocks` starts in the file.
+        let sources: [ByteSpan?]
         let entries: [Entry]
+
+        init(table: TableContext, blocks: [DataStream], sources: [ByteSpan?] = [], entries: [Entry]) {
+            self.table = table
+            self.blocks = blocks
+            self.sources = sources
+            self.entries = entries
+        }
 
         /// The rows that have a PidTagLtpRowId.
         func objects() -> Rows {
-            return Rows(table: table, blocks: blocks, entries: entries.filter(\.hasRowID))
+            return Rows(table: table, blocks: blocks, sources: sources, entries: entries.filter(\.hasRowID))
         }
 
         public var startIndex: Int { entries.startIndex }
@@ -643,7 +656,7 @@ public struct TableContext: LTPContext {
 
         public subscript(position: Int) -> TableRow {
             let entry = entries[position]
-            return TableRow(nid: entry.nid, rowIndex: entry.rowIndex, hasLtpRowId: entry.hasRowID, properties: PropertiesReader(source: RowValues(table: table, stream: blocks[entry.block], entry: entry)))
+            return TableRow(nid: entry.nid, rowIndex: entry.rowIndex, hasLtpRowId: entry.hasRowID, properties: PropertiesReader(source: RowValues(table: table, stream: blocks[entry.block], source: entry.block < sources.count ? sources[entry.block] : nil, entry: entry)))
         }
     }
 
@@ -651,12 +664,15 @@ public struct TableContext: LTPContext {
     final class RowValues: PropertySource {
         let table: TableContext
         let stream: DataStream
+        /// Where the row matrix block holding the row is in the file.
+        let source: ByteSpan?
         let entry: Rows.Entry
         let ids: [UInt16]
 
-        init(table: TableContext, stream: DataStream, entry: Rows.Entry) {
+        init(table: TableContext, stream: DataStream, source: ByteSpan?, entry: Rows.Entry) {
             self.table = table
             self.stream = stream
+            self.source = source
             self.entry = entry
             self.ids = entry.columns.map(\.tag.id)
         }
@@ -692,6 +708,29 @@ public struct TableContext: LTPContext {
             var stream = self.stream
             return try table.readValue(column: column, blockDataStream: &stream, rowOffset: entry.rowOffset, codePage: entry.codePage)
         }
+
+        /// [MS-PST] 2.3.4.4.2: a cell holds a value of 8 bytes or fewer itself; any other is in the heap allocation
+        /// or subnode the cell's HNID names, and a PtypObject value in the subnode that allocation names.
+        func location(id: UInt16) throws -> ValueLocation? {
+            guard let column = column(id: id) else {
+                return nil
+            }
+            let cell = source?.narrowed(from: entry.rowOffset + Int(column.ibData), count: Int(column.cbData))
+            if column.tag.type.isInCell {
+                return ValueLocation(storage: .inCell, holder: cell, spans: cell.map { [$0] } ?? [])
+            }
+
+            var stream = self.stream
+            try stream.seek(to: entry.rowOffset + Int(column.ibData))
+            let hnid = try HNID(dataStream: &stream, type: table.ndb.type)
+            let heap = column.valuesNid.flatMap { table.valueHeaps[$0.rawValue] } ?? table.heapOnNode
+            if column.tag.type == .objectOrEmbeddedTable, hnid.rawValue != 0, hnid.hidType == .hid {
+                var objectStream = try heap.getDataStream(hid: try hnid.hid)
+                let nid = try NID(dataStream: &objectStream)
+                return try table.ndb.subnodeLocation(nid, in: table.subNodeTree, holder: cell)
+            }
+            return try heap.location(of: hnid, subnodes: table.subNodeTree, holder: cell)
+        }
     }
     
     /// One row of a table.
@@ -711,11 +750,14 @@ public struct TableContext: LTPContext {
         public let buffer: [UInt8]
         public let offset: Int
         public let count: Int
-        
-        public init(buffer: [UInt8]) {
+        /// Where `buffer` starts in the file.
+        public let source: ByteSpan?
+
+        public init(buffer: [UInt8], source: ByteSpan?) {
             self.buffer = buffer
             self.offset = 0
             self.count = buffer.count
+            self.source = source
         }
     }
 }
