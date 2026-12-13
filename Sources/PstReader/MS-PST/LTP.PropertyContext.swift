@@ -341,7 +341,14 @@ internal extension LTP {
             case .time:
                 return try readData { (dataStream, count) in try FILETIME(dataStream: &dataStream).date }
             case .guid:
-                return try readData { (dataStream, count) in try GUID(dataStream: &dataStream) }
+                // [MS-OXCDATA] 2.11.1: a PtypGuid is 16 bytes. MSPST32 returns a GUID pointer made of the first
+                // bytes of a value of another size, which crashes whoever reads it (OutlookBugs.md).
+                return try readData { (dataStream, count) in
+                    guard count == 16 else {
+                        throw PstReadError.invalidPropertySize(expected: 16, actual: UInt8(clamping: count))
+                    }
+                    return try GUID(dataStream: &dataStream)
+                }
             case .serverId:
                 return try readData { (dataStream, count) in
                     let _: UInt16 = try dataStream.read(endianess: .littleEndian)

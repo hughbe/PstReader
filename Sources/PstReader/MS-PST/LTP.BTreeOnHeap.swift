@@ -19,9 +19,19 @@ internal extension LTP {
     struct BTreeOnHeap<T> where T: BTH {
         public let bthList: [T]
         
-        public init(heapOnNode: HN, hid: HID, type: PstFileType) throws {
+        /// Reads a BTH whose header must give `sizes`, by default its records' own ([MS-PST] 2.3.2.1).
+        public init(heapOnNode: HN, hid: HID, type: PstFileType, sizes: (cbKey: UInt8, cbEnt: UInt8)? = nil) throws {
             var dataStream = try heapOnNode.getDataStream(hid: hid)
             let header = try BTHHEADER(dataStream: &dataStream, type: type)
+            // Records are read at their own layout, so a header giving other sizes would misread every one of
+            // them. Outlook 97's MSPST32 can't read such a BTH either.
+            let sizes = sizes ?? T.sizes(type: type)
+            guard header.cbKey == sizes.cbKey else {
+                throw PstReadError.invalidCbKey(cbKey: header.cbKey)
+            }
+            guard header.cbEnt == sizes.cbEnt else {
+                throw PstReadError.invalidCbEnt(cbEnt: header.cbEnt)
+            }
 
             func readBTHIndexHelper(hid: HID, level: UInt8, bthList: inout [T]) throws {
                 // An empty BTH has hidRoot set to zero. [MS-PST] 2.3.2.1

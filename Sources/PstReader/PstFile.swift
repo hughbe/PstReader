@@ -98,11 +98,16 @@ public class PstFile {
     public init(dataStream: inout DataStream, password: PasswordOption, options: ReadingOptions = []) throws {
         self.ndb = try NDB(dataStream: &dataStream, checksIntegrity: !options.contains(.skipIntegrityChecks))
 
-        // Outlook's MSPST32 reads the message store, the root folder and the receive folder table (NID 0x62B,
-        // [MS-PST] 2.4.1) when it logs on, so it rejects a file in which any of them is damaged.
+        // Outlook's MSPST32 reads the message store and the receive folder table (NID 0x62B, [MS-PST] 2.4.1) when
+        // it logs on, so it rejects a file in which either is damaged: not only their blocks, but also their
+        // heaps, BTHs, table headers and values. It also checks the root folder's blocks.
         if !options.contains(.skipIntegrityChecks) {
-            for nid in [NID.SpecialInternal.messageStore, NID.SpecialInternal.rootFolder, NID(rawValue: 0x62B)] {
+            for nid in [NID.SpecialInternal.messageStore, NID.SpecialInternal.rootFolder, PstFile.receiveFolderTableNid] {
                 try ndb.checkBlocks(nid: nid)
+            }
+            _ = try LTP.PropertyContext.read(ndb: ndb, nid: NID.SpecialInternal.messageStore).properties.getAllProperties()
+            for row in try LTP.TableContext(ndb: ndb, nid: PstFile.receiveFolderTableNid).rows() {
+                _ = try row.properties.getAllProperties()
             }
         }
 
@@ -117,6 +122,9 @@ public class PstFile {
             }
         }
     }
+
+    /// The receive folder table's NID ([MS-PST] 2.4.1).
+    static let receiveFolderTableNid = NID(rawValue: 0x62B)
 
     /// Whether the file has a password ([MS-PST] 2.4.3.3). A file opened with `.ignoreProtection` can be
     /// checked against a password later with `isPassword(_:)`.
@@ -232,17 +240,18 @@ public class PstFile {
             return Folder.Subfolders(children: [], searchFolders: [], error: nil)
         }
         
-        let table: LTP.TableContext
+        // [MS-PST] 2.4.4.4: each row's PidTagLtpRowId is a subfolder's NID.
+        let rows: LTP.TableContext.Rows
         do {
-            table = try LTP.TableContext(ndb: ndb, nid: NID(type: .hierachyTable, nid: folder.nid))
+            rows = try LTP.TableContext(ndb: ndb, nid: NID(type: .hierachyTable, nid: folder.nid)).objectRows()
         } catch {
             return Folder.Subfolders(children: [], searchFolders: [], error: error)
         }
 
         var children: [Folder] = []
         var searchFolders: [Folder] = []
-        for tableRow in table.bTreeOnHeap.bthList {
-            let type = tableRow.dwRowID.type
+        for tableRow in rows {
+            let type = tableRow.nid.type
             guard type == .normalFolder || type == .searchFolder else {
                 continue
             }
@@ -251,9 +260,9 @@ public class PstFile {
             // is still listed, without properties or subfolders, so the rest of the tree is still read.
             let child: Folder
             do {
-                child = try getFolder(nid: tableRow.dwRowID)
+                child = try getFolder(nid: tableRow.nid)
             } catch {
-                child = Folder(nid: tableRow.dwRowID, properties: CalculatedProperties.folder(PropertiesReader(propertyFactories: [:]), store: calculationStore, nid: tableRow.dwRowID), file: self, propertiesError: error, subfolders: Folder.Subfolders(children: [], searchFolders: [], error: error))
+                child = Folder(nid: tableRow.nid, properties: CalculatedProperties.folder(PropertiesReader(propertyFactories: [:]), store: calculationStore, nid: tableRow.nid), file: self, propertiesError: error, subfolders: Folder.Subfolders(children: [], searchFolders: [], error: error))
             }
             if type == .normalFolder {
                 children.append(child)
@@ -364,7 +373,7 @@ public class PstFile {
         }
 
         private func readTable(nid tableNid: NID) throws -> Messages {
-            return Messages(folder: self, rows: try LTP.TableContext(ndb: file.ndb, nid: tableNid).rows())
+            return Messages(folder: self, rows: try LTP.TableContext(ndb: file.ndb, nid: tableNid).objectRows())
         }
 
         /// The folder's associated (FAI) messages. Search folders have none.
@@ -592,7 +601,7 @@ public class PstFile {
                 /// Attachment objects.
                 do {
                     let attachmentTableContext = try LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.attachmentTable, subNodeTree: subNodeTree)
-                    let rows = try attachmentTableContext.getRows()
+                    let rows = try attachmentTableContext.objectRows()
                     message.attachments.reserveCapacity(rows.count)
                     
                     /// [MS-PST] 2.4.6.1.2 Message Object Attachment Tables
@@ -606,6 +615,9 @@ public class PstFile {
                         /// Attachment Table uses the RowIndex in the TC to map rows to Attachment object subnodes. In
                         /// particular, each dwRowID value contains the subnode NID of the Attachment object subnode that
                         /// corresponds to the row specified by dwRowIndex.
+                        ///
+                        /// The row's own PidTagLtpRowId holds the same NID ([MS-PST] 2.3.4.4.1). Where a damaged
+                        /// file has them differ, this follows Outlook's MSPST32, which uses the row's own.
                         let attachment = Attachment(message: message, nid: row.nid, subNodeTree: subNodeTree, properties: CalculatedProperties.attachment(row.properties, store: file.calculationStore, nid: row.nid))
                         message.attachments.append(attachment)
                     }
