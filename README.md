@@ -75,7 +75,8 @@ PstReader checks a file as Outlook does. Its behaviour on damaged files was comp
 
 **What is checked** ([MS-PST] sections 2.2.2.6–2.2.2.8):
 - The header's `dwCRCPartial` and, in Unicode files, `dwCRCFull`.
-- That the file is at least as long as the header's `ibFileEof`.
+- That the file is at least as long as the header's `ibFileEof`, and that its `fAMapValid` is one of the values MS-PST defines.
+- The first PMap's trailer, at `0x4600` ([MS-PST] 2.2.2.7.3), unless `fAMapValid` says the maps aren't valid: MSPST32 refuses the file otherwise. PstReader doesn't use the PMap, and checks only the first, as MSPST32 does; `FileCheck` checks them all.
 - Each node and block BTree page's CRC, and its header: `cbEnt` must hold an entry, `cEntMax` must be the number of entries of that size the page holds, and `cEnt` can't be more ([MS-PST] 2.2.2.7.7.1).
 - Each block's trailer: its `cb` and `bid` must be the block's, and its `dwCRC` must match the block's data.
 
@@ -83,7 +84,7 @@ PstReader checks a file as Outlook does. Its behaviour on damaged files was comp
 
 | Damaged | Result |
 |---|---|
-| Header, or a root BTree page | `PstFile` throws (`invalidHeaderCRC`, `fileTruncated`, `invalidPage`) |
+| Header, a root BTree page, or the first PMap | `PstFile` throws (`invalidHeaderCRC`, `fileTruncated`, `invalidPage`, `invalidPageMap`) |
 | The message store or the receive folder table (NID `0x62B`) | `PstFile` throws. MSPST32 reads both when it logs on, so PstReader reads them in full when it opens a file: their blocks, heaps, BTHs, table definitions, rows and values |
 | The root folder's blocks | `PstFile` throws `invalidBlock`. Damage inside the root folder's property context only sets its `propertiesError` |
 | A BTree page below the root | Only the nodes or blocks below it are lost; whatever needs one throws `invalidPage` |
@@ -115,6 +116,8 @@ PstReader checks a file as Outlook does. Its behaviour on damaged files was comp
 - When MSPST32 opens a file that lacks some default folders, such as Inbox or Sent Items, it creates them. PstReader only reads, so it reports such a file as it is.
 - MSPST32 also rejects a page whose trailer has a different BID from the header or parent page entry that points to it. PstReader only checks pages' CRCs, because Aspose.Email writes files like this: when it rewrites a page, it leaves the old BID in whatever points to it. The pages are otherwise intact.
 - MSPST32 reads some folders when it logs on, so in some files it rejects a damaged hierarchy table that PstReader only reports in `subfoldersError`.
+- MSPST32 allocates space in some files as it opens them, and then checks the AMap it allocates from, and some of the PMap's bits. A damaged AMap trailer, or an AMap that doesn't mark itself allocated, makes it refuse such a file. Which files it does this for, and which PMap bits it checks, depend on what it writes, so PstReader, which only reads, doesn't check the AMaps when opening a file. `FileCheck` does.
+- MSPST32 opens a file whose `fAMapValid` isn't one MS-PST defines. PstReader doesn't, as MS-PST says it MUST be one; `.recover` opens it, taking the AMaps as invalid.
 - MSPST32 reads the recipient and attachment table templates (nodes `0x692` and `0x671`) whenever it opens a message's recipients or attachments, so damage to a template fails those tables for every message. PstReader doesn't use the templates, so it still reads the tables.
 - When one of an object's values can't be read, MSPST32's `GetProps` fails for the whole object, unless the value is too large for `GetProps` to return. PstReader returns every value it can still read, and `getAllProperties(unreadable:)` says which it couldn't. PstReader also still gives an object's calculated properties, such as its entry ID, when its stored ones can't be read.
 - MSPST32 leaves a message out of a folder's contents when a value in the message's row of the contents table can't be read. PstReader still lists the message; the value is an error when it's read.
@@ -137,6 +140,7 @@ The rules above make PstReader strict by default, which suits code that writes P
 - A data tree whose `lcbTotal` is wrong returns all of its blocks' data, neither cut short nor padded, and data blocks an XXBLOCK names are read as they are.
 - A BTH or row matrix with a partial record or row at its end gives the whole ones, and a BTH index record that points nowhere loses only the records below it.
 - A value in a subnode that isn't there is left out, and the object's other values are still read.
+- A damaged first PMap, or an `fAMapValid` MS-PST doesn't define, is ignored. The AMaps are then taken as invalid.
 
 Each piece of damage read past is listed in `problems`, with the error it would otherwise have been and what was done instead. PstReader reads only what's used, so `problems` grows as more of the file is read. Values read from damaged parts may be wrong.
 
@@ -170,7 +174,7 @@ for recovered in items.messages {
 - **Deleted or earlier version:** a message is an earlier version of the message with the same search key, if there is one, and deleted if not. Anything else is identified by the NBT entry left in an unused page slot, when there is one, and otherwise its status is `.unknown`.
 - **Inferred links:** most recovered PCs no longer say which subnode BTree holds their values. PstReader picks the surviving tree that holds every subnode the PC refers to, and `subnodesFoundBy` says whether that was the only such tree or the closest of several.
 - **Lower level:** `items.carving`, or `nodeDatabase.carve()`, gives:
-  - every block the BBT doesn't reference: its BID, offset, trailer, and whether the BBT lists an other copy;
+  - every block the BBT doesn't reference: its BID, offset, trailer, whether the BBT lists an other copy, and whether its AMap marks its space `.free` or `.allocated`. A deleted object's blocks are usually in free space, which Outlook may reuse at any time. Unreferenced blocks in allocated space were never freed, as MS-PST requires ([MS-PST] 2.6.1.1.3): in `enron.pst`, 396 of them, holding old versions of objects;
   - every heap, PC and TC read from them;
   - a view of the node database that also finds them by BID.
 
@@ -186,6 +190,7 @@ PstReader reads a file in the three layers MS-PST describes, and each is public.
   - every node, with its data block, subnode block and parent;
   - every block, with its offset, size and reference count, its data as stored and decoded, and its trailer;
   - data trees and subnode BTrees.
+- **The allocation maps** ([MS-PST] 2.2.2.7.2–2.2.2.7.5), `nodeDatabase.allocationMaps()`: every AMap, PMap and FMap, with its trailer and bits, the DList, and whether any range of the file is marked allocated. Whether the header says they can be trusted is in `areValid`.
 - **Heaps, property contexts and table contexts** ([MS-PST] 2.3): `Heap`, `PropertyContext` and `TableContext` read any node's or subnode's heap, PC or TC. Each gives its raw structures: allocations, PC records, columns, row index, and each row's index entry.
 - **The messaging layer** ([MS-PST] 2.4): each folder, message and attachment gives its node's `nid`.
 
@@ -249,7 +254,10 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
   - BTree pages: keys in order, inside their parent's range and not repeated, each page one level below its parent, and none reached twice;
   - pages and blocks inside the file, not overlapping;
   - every reference to a block finds it, and each block's reference count is one for its BBT entry plus one for each reference, with none left unreferenced;
-  - data trees hold the `lcbTotal` they give, an XXBLOCK's entries are XBLOCKs, and no subnode BTree holds itself.
+  - data trees hold the `lcbTotal` they give, an XXBLOCK's entries are XBLOCKs, and no subnode BTree holds itself;
+  - every AMap, PMap and FMap: its trailer, and an ANSI page's `dwPadding`;
+  - the header's `ibAMapLast` is the last AMap, and its `cbAMapFree` is the free space the AMaps give;
+  - when `fAMapValid` says the AMaps are valid, they mark every page, block and map page allocated, and nothing else. Space they mark allocated that nothing uses is listed once for each AMap, with its size: carving recovers the blocks in it. The PMap's reserved pages ([MS-PST] 2.2.2.7.3) aren't counted. Outlook 2013 doesn't maintain `fAMapValid` ([MS-PST] 2.6.1.3.7, note 23), so in its files the AMaps are checked even if they're stale.
 - **Heaps, PCs and TCs** ([MS-PST] 2.3):
   - every PC value and table cell is read, and every value stored in a subnode finds it;
   - every property's type is one [MS-OXCDATA] defines;
@@ -282,6 +290,8 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 | Refused the file | 572 | 571 |
 | Crashed | 14 | 14 |
 
+The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and PstReader now does too; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
+
 The one refusal it doesn't report is a change to the stored password, which MSPST32 rightly asks for. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
 
 The check also compares a row's subject with its message's without the prefix marker ([MS-PST] 2.5.3.1.1.1), since some tables leave the marker out. It leaves out `PidTagLtpRowId` and `PidTagLtpRowVer`, which belong to the row, not the object.
@@ -293,6 +303,7 @@ The check also compares a row's subject with its message's without the prefix ma
 - **Damaged files:** `.skipIntegrityChecks` is gone. `.recover` replaces it: it reads past damage, as `.skipIntegrityChecks` did, and more, and lists what it read past in `problems`. See [Recovering damaged files](#recovering-damaged-files).
 - **Errors:** `PstReadError` has new cases, so a `switch` over it needs a `default` or cases for `invalidCEntMax`, `entryOutOfOrder`, `missingRowID` and `subnodeTreeNotFound`. `invalidLcbTotal`'s second value is now `capacity:`, the most the data tree can hold, where it was `actual:`.
 - **Messages:** a message's `folder` is optional, since a recovered message's folder is often unknown. A message in a folder, or embedded in one, still has it.
+- **Allocation maps:** a file whose first PMap's trailer is damaged is now refused, with `invalidPageMap`, as MSPST32 refuses it. `ROOT.fAMapValid` is `.invalid` for a value MS-PST doesn't define, which only `.recover` reads past; `fAMapValidRawValue` is the byte as stored.
 
 ## Upgrading from 1.x
 

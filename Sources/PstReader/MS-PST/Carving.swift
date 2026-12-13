@@ -29,6 +29,10 @@ public struct CarvedBlock: Hashable, CustomStringConvertible {
     /// The BBT's entry for the same BID, when the BBT lists it at another offset: this is then an older copy of that
     /// block.
     public let listedElsewhere: BlockEntry?
+    /// Whether the AMaps mark the block's space as allocated ([MS-PST] 2.2.2.7.2). Free space is what's left of a
+    /// block that was freed, and the next write may reuse it. Allocated space that nothing references was never
+    /// freed: a block Outlook lost track of, perhaps when it closed without finishing a write.
+    public let space: Allocation
 
     /// Whether this is an internal block (an XBLOCK, XXBLOCK, SLBLOCK or SIBLOCK) rather than a data block.
     public var isInternal: Bool {
@@ -339,6 +343,7 @@ public extension NodeDatabase {
             }
         }
 
+        let maps = try? allocationMaps()
         return try candidates.map { start, end in
             var stream = dataStream
             try stream.seek(to: end - trailerSize)
@@ -346,7 +351,8 @@ public extension NodeDatabase {
             // In the 4 KiB layout the trailer gives the inflated size, as the BBT does. A few unreferenced blocks give 0:
             // their data isn't compressed.
             let inflatedSize = type == .unicode4K && trailer.cbInflated ?? 0 != 0 ? Int(trailer.cbInflated!) : Int(trailer.bb)
-            return CarvedBlock(bid: trailer.bid, offset: UInt64(start), size: Int(trailer.bb), inflatedSize: inflatedSize, trailer: trailer, listedElsewhere: listed[trailer.bid.rawValue & ~1])
+            let space = maps?.allocation(of: UInt64(start) ..< UInt64(end)) ?? .unknown
+            return CarvedBlock(bid: trailer.bid, offset: UInt64(start), size: Int(trailer.bb), inflatedSize: inflatedSize, trailer: trailer, listedElsewhere: listed[trailer.bid.rawValue & ~1], space: space)
         }
     }
 

@@ -15,6 +15,10 @@ public enum PstReadError: Error, Hashable {
     case invalidBPlatformCreate(bPlatformCreate: UInt8)
     case invalidBPlatformAccess(bPlatformAccess: UInt8)
     case invalidFAMapValid(fAMapValid: UInt8)
+    /// [MS-PST] 2.2.2.7.3: the first PMap, at 0x4600, doesn't have a valid trailer: its ptype isn't 0x83, its wSig
+    /// isn't 0, its BID isn't its offset, or its CRC doesn't match. Its contents are deprecated, but MS-PST requires
+    /// it to be present and valid, and MSPST32 refuses the file without it.
+    case invalidPageMap(offset: UInt64)
     case invalidBSentinel(bSentinel: UInt8)
     case invalidBCryptMethod(bCryptMethod: UInt8)
     case unsupportedWindowsInformationProtection
