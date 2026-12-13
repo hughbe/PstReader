@@ -374,7 +374,7 @@ The check also compares a row's subject with its message's without the prefix ma
 
 ## Development
 
-- **Tests:** `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged and Outlook 97 samples.
+- **Tests:** `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged and Outlook 97 samples. CI runs them on macOS and on Linux, and runs the tests that read one file from several threads with the thread sanitizer: `swift test --sanitize=thread --filter LazyAndConcurrentReadingTests`.
 - **Outlook 97 samples:** [Tools/Outlook97](Tools/Outlook97/README.md) has Outlook 97's own Personal Folders provider write PSTs with known contents, and makes the damaged samples. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in that provider.
 - **Benchmarks:** `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:
 

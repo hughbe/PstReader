@@ -96,11 +96,22 @@ final class NativeRoutineTests: XCTestCase {
         XCTAssertNotEqual(source, copied)
     }
 
-    @available(macOS 10.15, *)
+    /// `original`, compressed with zlib as a raw deflate stream (level 9, no zlib header), as a 4 KiB layout block
+    /// holds after its header. It's stored here, rather than compressed when the test runs, so the test is the same
+    /// on every platform.
+    private static let deflatedBase64 =
+        "7dHnW40BGAfgU53GaUkiM0J2SoRQyN4zUSFJZMuotFAqUqEoQsqmjagUhUqUmZWiUJFCCU350IcuV5rnQ+/7/P6E+7o5AoJCXGER" +
+        "UTGeuISklHQrmdaybeTatpNv36Fjp85dFLp2U+zeo6dSr959+vbrP0B5oIrqILXBQ9SHDhuuMWLkKE2t0WPGao8bP2HipMlTpk6b" +
+        "PmPmrNlz5s6br7NAd+EiPX2DxUuWGi4zWm68wmTlKtPVa9auW79h4yazzVu2bjO3sNxuZW1ja7dj5y57h92OTs579rrsc3Vz33/g" +
+        "oIfnocNe3keO+hw7fsL3pJ//qdNnzp47f+HipYDAoOCQ0LDLV66GX7seERl1Izrm5q3YuNt37sYnJN5Luv8gOeXho8dPnj5Lff7i" +
+        "5avXaW/SM96+y8x6/+Fjdk7up895X/ILvn77Xlj0o/jnr98lpRzQQadC/ysvo5sOOug06NXycrrpoIPOfnoNeQXddNBBZzf9H3kl" +
+        "3XTQQWcvvRb5H7rpoIPOTvp/5By66aCDzj56HXIBuumgg84uej1yQbrpoIPOHnoD5EJ000EHnR30Bsq5dNNBB5359EbIhemmgw46" +
+        "s+mNlIvQTQcddObSmyAXpZsOOujMpDdRLkY3HXTQmUdvhpxHNx100JlFb6ZcnG466KAzh84HuQTddNBBZwadT3JJuumgg97y6XyU" +
+        "S9FNBx30lk2vAg=="
+
     func testInflate() throws {
         let original = Data((0..<20_000).map { UInt8(truncatingIfNeeded: $0 % 251 + $0 / 1000) })
-        // NSData's zlib compression is a raw deflate stream, as a 4 KiB layout block holds after its header.
-        let deflated = [UInt8](try (original as NSData).compressed(using: .zlib) as Data)
+        let deflated = [UInt8](try XCTUnwrap(Data(base64Encoded: Self.deflatedBase64)))
 
         func inflate(_ source: [UInt8], capacity: Int) -> (Int, [UInt8]) {
             var destination = [UInt8](repeating: 0, count: capacity)
