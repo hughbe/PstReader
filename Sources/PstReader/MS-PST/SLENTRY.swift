@@ -17,14 +17,14 @@ import MAPI
 /// node.
 /// [MS-PST] 2.2.2.8.3.3.1.1 SLENTRY (Leaf Block Entry)
 /// SLENTRY are records that refer to internal subnodes of a node.
-internal struct SLENTRY: CustomDebugStringConvertible {
+public struct SLENTRY: CustomDebugStringConvertible {
     public let type: PstFileType
     public let nid: NID
     public let dwNidPadding: UInt32?
     public let bidData: BID
     public let bidSub: BID
 
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         self.type = type
 
         /// nid (Unicode: 8 bytes; ANSI: 4 bytes): Local NID of the subnode. This NID is guaranteed to be

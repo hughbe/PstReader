@@ -7,7 +7,7 @@
 
 /// ptype (1 byte): This value indicates the type of data contained within the page. This field MUST
 /// contain one of the following values.
-internal enum PageType: UInt8 {
+public enum PageType: UInt8 {
     /// Block BTree page. wSig value: Block or page signature (section 5.5).
     case blockBTree = 0x80
     

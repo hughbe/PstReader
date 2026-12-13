@@ -16,3 +16,13 @@
 /// on top of each NDB node.
 internal class LTP {
 }
+
+extension LTP {
+    typealias HN = Heap
+    typealias PropertyContext = PstReader.PropertyContext
+    typealias TableContext = PstReader.TableContext
+}
+
+/// The heap-on-node's name in MS-PST, used throughout the reader.
+typealias HN = Heap
+typealias BTreeOnHeap<T: BTH> = LTP.BTreeOnHeap<T>

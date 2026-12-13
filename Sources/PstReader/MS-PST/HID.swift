@@ -21,19 +21,34 @@ import MAPI
 /// [MS-PST] 2.3.1.1 HID
 /// An HID is a 4-byte value that identifies an item allocated from the heap. The value is unique only
 /// within the heap itself. The following is the structure of an HID.
-internal struct HID {
+public struct HID {
     public let wValue1: UInt16
     public let wValue2: UInt16
     public let hidType: NIDType
     public let hidIndex: UInt16
     public let hidBlockIndex: UInt16
     
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         let wValue1: UInt16 = try dataStream.read(endianess: .littleEndian)
         let wValue2: UInt16 = try dataStream.read(endianess: .littleEndian)
         try self.init(wValue1: wValue1, wValue2: wValue2, type: type)
     }
     
+    /// The HID of a heap's allocation `hidIndex` (counted from 1) in its block `hidBlockIndex` (counted from 0).
+    public init(hidBlockIndex: UInt16, hidIndex: UInt16, type: PstFileType) {
+        self.hidType = .hid
+        self.hidIndex = hidIndex
+        self.hidBlockIndex = hidBlockIndex
+        switch type {
+        case .ansi, .unicode:
+            self.wValue1 = hidIndex << 5
+            self.wValue2 = hidBlockIndex
+        case .unicode4K:
+            self.wValue1 = (hidIndex & 0x07FF) << 5
+            self.wValue2 = (hidBlockIndex << 3) | (hidIndex >> 11)
+        }
+    }
+
     public init(wValue1: UInt16, wValue2: UInt16, type: PstFileType) throws {
         self.wValue1 = wValue1
         self.wValue2 = wValue2

@@ -15,7 +15,11 @@ import MAPI
 /// they're used, so opening a large file is quick. A `PstFile`, and the objects read from it, can be used from
 /// several threads at once.
 public class PstFile {
-    private var ndb: NDB
+    /// The file's node database: its nodes, blocks and BTree pages, which everything else is read from.
+    public let nodeDatabase: NodeDatabase
+    private var ndb: NodeDatabase {
+        return nodeDatabase
+    }
     
     /// How to treat a file's password ([MS-PST] 2.4.3.3).
     ///
@@ -100,17 +104,17 @@ public class PstFile {
     /// Throws `PstReadError.passwordRequired` or `.incorrectPassword` if the file is password-protected and
     /// `password` isn't `.ignoreProtection` or its password.
     public init(dataStream: inout DataStream, password: PasswordOption, options: ReadingOptions = []) throws {
-        self.ndb = try NDB(dataStream: &dataStream, checksIntegrity: !options.contains(.skipIntegrityChecks), recovers: options.contains(.recover))
+        self.nodeDatabase = try NodeDatabase(dataStream: &dataStream, checksIntegrity: !options.contains(.skipIntegrityChecks), recovers: options.contains(.recover))
 
         // Outlook's MSPST32 reads the message store and the receive folder table (NID 0x62B, [MS-PST] 2.4.1) when
         // it logs on, so it rejects a file in which either is damaged: not only their blocks, but also their
         // heaps, BTHs, table headers and values. It also checks the root folder's blocks.
         if !options.contains(.skipIntegrityChecks) && !options.contains(.recover) {
             for nid in [NID.SpecialInternal.messageStore, NID.SpecialInternal.rootFolder, PstFile.receiveFolderTableNid] {
-                try ndb.checkBlocks(nid: nid)
+                try nodeDatabase.checkBlocks(nid: nid)
             }
-            _ = try LTP.PropertyContext.read(ndb: ndb, nid: NID.SpecialInternal.messageStore).properties.getAllProperties()
-            for row in try LTP.TableContext(ndb: ndb, nid: PstFile.receiveFolderTableNid).rows() {
+            _ = try PropertyContext.read(nodeDatabase, nid: NID.SpecialInternal.messageStore).properties.getAllProperties()
+            for row in try TableContext(nodeDatabase, nid: PstFile.receiveFolderTableNid).rows() {
                 _ = try row.properties.getAllProperties()
             }
         }
@@ -212,7 +216,7 @@ public class PstFile {
 
     /// The message store PC's stored properties.
     private var storeProperties: PropertiesReader? {
-        return storePropertiesCache.get { (try? LTP.PropertyContext(ndb: ndb, nid: NID.SpecialInternal.messageStore))?.properties }
+        return storePropertiesCache.get { (try? PropertyContext(ndb: ndb, nid: NID.SpecialInternal.messageStore))?.properties }
     }
 
     /// [MS-PST] 2.5: what calculated properties take from the message store and node tree.
@@ -222,7 +226,7 @@ public class PstFile {
     
     /// Reads a folder. Its subfolders are read when they're first needed.
     public func getFolder(nid: NID) throws -> Folder {
-        guard try ndb.lookupNode(nid: nid) != nil else {
+        guard try nodeDatabase.node(nid) != nil else {
             throw PstReadError.noSuchNode(nid: nid.rawValue)
         }
 
@@ -231,9 +235,9 @@ public class PstFile {
         var propertiesError: Error? = nil
         var hasDetails = false
         do {
-            let propertyContext = try LTP.PropertyContext.read(ndb: ndb, nid: nid)
+            let propertyContext = try PropertyContext.read(nodeDatabase, nid: nid)
             stored = propertyContext.properties
-            propertiesError = propertyContext.subNodeTreeError
+            propertiesError = propertyContext.subnodesError
             hasDetails = true
         } catch {
             stored = PropertiesReader(propertyFactories: [:])
@@ -254,7 +258,7 @@ public class PstFile {
         // [MS-PST] 2.4.4.4: each row's PidTagLtpRowId is a subfolder's NID.
         let rows: LTP.TableContext.Rows
         do {
-            rows = try LTP.TableContext(ndb: ndb, nid: NID(type: .hierachyTable, nid: folder.nid)).objectRows()
+            rows = try TableContext(nodeDatabase, nid: NID(type: .hierachyTable, nid: folder.nid)).objectRows()
         } catch {
             return Folder.Subfolders(children: [], searchFolders: [], error: error)
         }
@@ -307,7 +311,8 @@ public class PstFile {
     /// A folder. Its subfolders and messages are read when they're first needed, and a folder can be used from
     /// several threads at once.
     public final class Folder: MessageStorageInternal, CustomStringConvertible {
-        internal let nid: NID
+        /// The folder's node in the node database.
+        public let nid: NID
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
@@ -372,7 +377,7 @@ public class PstFile {
         /// contents table). PidTagContentCount is a stored counter, so the table is read even when it is zero.
         public func messages() throws -> Messages {
             let tableNid = NID(type: isSearchFolder ? .searchContentsTable : .contentsTable, nid: nid)
-            guard try file.ndb.lookupNode(nid: tableNid) != nil else {
+            guard try file.nodeDatabase.node(tableNid) != nil else {
                 if (contentCount ?? 0) == 0 {
                     return Messages(folder: self, rows: nil)
                 }
@@ -384,7 +389,7 @@ public class PstFile {
         }
 
         private func readTable(nid tableNid: NID) throws -> Messages {
-            return Messages(folder: self, rows: try LTP.TableContext(ndb: file.ndb, nid: tableNid).objectRows())
+            return Messages(folder: self, rows: try TableContext(file.nodeDatabase, nid: tableNid).objectRows())
         }
 
         /// The folder's associated (FAI) messages. Search folders have none.
@@ -395,7 +400,7 @@ public class PstFile {
         /// The folder's associated (FAI) messages, each read when it's used. Search folders have none.
         public func associatedContents() throws -> Messages {
             let tableNid = NID(type: .assocContentsTable, nid: nid)
-            if isSearchFolder, try file.ndb.lookupNode(nid: tableNid) == nil {
+            if isSearchFolder, try file.nodeDatabase.node(tableNid) == nil {
                 return Messages(folder: self, rows: nil)
             }
 
@@ -409,8 +414,8 @@ public class PstFile {
                 return self
             }
 
-            let propertyContext = try LTP.PropertyContext.read(ndb: file.ndb, nid: nid)
-            return Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: file.calculationStore, nid: nid), file: file, hasDetails: true, propertiesError: propertyContext.subNodeTreeError)
+            let propertyContext = try PropertyContext.read(file.nodeDatabase, nid: nid)
+            return Folder(nid: nid, properties: CalculatedProperties.folder(propertyContext.properties, store: file.calculationStore, nid: nid), file: file, hasDetails: true, propertiesError: propertyContext.subnodesError)
         }
         
         /// The first subfolder with this display name, or nil if there's none.
@@ -482,13 +487,15 @@ public class PstFile {
             /// A top-level node in the NBT.
             case node
             /// [MS-PST] 2.4.6.2.2: a subnode of an attachment, in the attachment's subnode tree.
-            case embedded(parentSubNodeTree: BTree<Node>)
+            case embedded(parentSubNodeTree: SubnodeTree)
         }
 
         /// The folder the message is in. For an embedded message, which has no folder of its own,
         /// this is the folder of the top-level message it is attached to.
         public let folder: Folder
-        internal let nid: NID
+        /// The message's node: a node in the node database or, for an embedded message, a subnode of the
+        /// attachment it's embedded in.
+        public let nid: NID
         internal let location: Location
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
@@ -538,12 +545,12 @@ public class PstFile {
                 return self
             }
             
-            let propertyContext: LTP.PropertyContext
+            let propertyContext: PropertyContext
             switch location {
             case .node:
-                propertyContext = try LTP.PropertyContext.read(ndb: file.ndb, nid: nid)
+                propertyContext = try PropertyContext.read(file.nodeDatabase, nid: nid)
             case .embedded(let parentSubNodeTree):
-                propertyContext = try LTP.PropertyContext.read(ndb: file.ndb, nid: nid, parentSubNodeTree: parentSubNodeTree)
+                propertyContext = try PropertyContext.read(file.nodeDatabase, nid: nid, in: parentSubNodeTree)
             }
 
             // SPGET_MSGSTATUS: PidTagMessageStatus comes from the contents table row, not the PC.
@@ -551,8 +558,8 @@ public class PstFile {
             var message = Message(folder: folder, nid: nid, location: location, properties: CalculatedProperties.message(propertyContext.properties, store: file.calculationStore, nid: nid, isEmbedded: isEmbedded, messageStatus: messageStatus))
             message.hasDetails = true
 
-            guard let subNodeTree = propertyContext.subNodeTree else {
-                if let error = propertyContext.subNodeTreeError {
+            guard let subNodeTree = propertyContext.subnodes else {
+                if let error = propertyContext.subnodesError {
                     message.propertiesError = error
                     message.recipientsError = error
                     message.attachmentsError = error
@@ -565,12 +572,12 @@ public class PstFile {
             /// NID_TYPE_RECIPIENT_TABLE. With the exception of the recipient table template a Recipient Table
             /// resides in the subnode of a Message object node. It contains the list of Recipients of the Message
             /// object (one row per Recipient). A Recipient Table MUST exist for any Message object.
-            if let _ = subNodeTree.lookup(key: UInt64(NID.SpecialInternal.recipientTable.rawValue)) {
+            if let _ = subNodeTree.node(NID.SpecialInternal.recipientTable) {
                 /// [MS-PST] 2.4.5.3.2 Message Object Recipient Tables
                 /// Recipient Tables in actual Message objects contain all the columns in the recipient table template,
                 /// plus a number of extra properties about its Recipients. Recipient properties are specified in [MSOXPROPS].
                 do {
-                    let recipientTableContext = try LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.recipientTable, subNodeTree: subNodeTree)
+                    let recipientTableContext = try TableContext(file.nodeDatabase, nid: NID.SpecialInternal.recipientTable, in: subNodeTree)
                     let rows = try recipientTableContext.getRows()
                     message.recipients.reserveCapacity(rows.count)
                     for row in rows {
@@ -603,7 +610,7 @@ public class PstFile {
             /// Attachment object, including a property that contains the actual binary data of the Attachment object.
             /// The number of Attachment object subnodes MUST match the number of rows in the Attachment Table.
             // The table is read whenever it exists, rather than trusting MSGFLAG_HASATTACH.
-            if let _ = subNodeTree.lookup(key: UInt64(NID.SpecialInternal.attachmentTable.rawValue)) {
+            if let _ = subNodeTree.node(NID.SpecialInternal.attachmentTable) {
                 /// [MS-PST] 2.4.6.1 Attachment Table
                 /// The Attachment Table is a standard TC structure where each of its rows maps to an Attachment
                 /// object. Each row contains sufficient metadata to identify or display a representation of the
@@ -611,7 +618,7 @@ public class PstFile {
                 /// Attachment table is optional, and can be absent from Message objects that do not contain any
                 /// Attachment objects.
                 do {
-                    let attachmentTableContext = try LTP.TableContext(ndb: file.ndb, nid: NID.SpecialInternal.attachmentTable, subNodeTree: subNodeTree)
+                    let attachmentTableContext = try TableContext(file.nodeDatabase, nid: NID.SpecialInternal.attachmentTable, in: subNodeTree)
                     let rows = try attachmentTableContext.objectRows()
                     message.attachments.reserveCapacity(rows.count)
                     
@@ -691,8 +698,9 @@ public class PstFile {
     public struct Attachment: MessageStorageInternal, CustomStringConvertible {
         /// The message the attachment belongs to.
         public let message: Message
-        internal let nid: NID
-        internal let subNodeTree: BTree<Node>
+        /// The attachment's subnode, in its message's subnode BTree.
+        public let nid: NID
+        internal let subNodeTree: SubnodeTree
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
@@ -703,13 +711,13 @@ public class PstFile {
         /// Whether all of the attachment's properties have been read, by `getAttachmentDetails()`.
         public private(set) var hasDetails: Bool = false
         /// The attachment's own subnode tree and PtypObject references, once its PC has been read.
-        private var attachmentSubNodeTree: BTree<Node>? = nil
+        private var attachmentSubNodeTree: SubnodeTree? = nil
         private var storedValues: LTP.PropertyContext.Values? = nil
         /// Why some of the attachment's properties couldn't be read, once its details have been read: values
         /// stored in its subnodes, such as its data or embedded message, are then missing.
         public private(set) var propertiesError: Error? = nil
 
-        internal init(message: Message, nid: NID, subNodeTree: BTree<Node>, properties: PropertiesReader) {
+        internal init(message: Message, nid: NID, subNodeTree: SubnodeTree, properties: PropertiesReader) {
             self.message = message
             self.nid = nid
             self.subNodeTree = subNodeTree
@@ -730,11 +738,11 @@ public class PstFile {
             /// Attachment object node (which is itself a subnode of the Message object node), and often, a data
             /// tree is used to store the binary content. The number of Attachment object subnodes in a Message
             /// object MUST equal the number of rows in the Attachment Table.
-            let propertyContext = try LTP.PropertyContext.read(ndb: file.ndb, nid: nid, parentSubNodeTree: subNodeTree)
+            let propertyContext = try PropertyContext.read(file.nodeDatabase, nid: nid, in: subNodeTree)
             var attachment = Attachment(message: message, nid: nid, subNodeTree: subNodeTree, properties: CalculatedProperties.attachment(propertyContext.properties, store: file.calculationStore, nid: nid))
             attachment.hasDetails = true
-            attachment.propertiesError = propertyContext.subNodeTreeError
-            attachment.attachmentSubNodeTree = propertyContext.subNodeTree
+            attachment.propertiesError = propertyContext.subnodesError
+            attachment.attachmentSubNodeTree = propertyContext.subnodes
             attachment.storedValues = propertyContext.values
             return attachment
         }

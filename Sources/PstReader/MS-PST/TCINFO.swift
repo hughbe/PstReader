@@ -12,7 +12,7 @@ import MAPI
 /// TCINFO is the header structure for the TC. The TCINFO is accessed using the hidUserRoot field in the
 /// HNHDR structure of the containing HN. The header contains the column definitions and other relevant
 /// data.
-internal struct TCINFO: CustomDebugStringConvertible {
+public struct TCINFO: CustomDebugStringConvertible {
     public let bType: ClientSignature
     public let cCols: UInt16
     public let rgib: (b4: UInt16, b2: UInt16, b1: UInt16, bm: UInt16)
@@ -21,7 +21,7 @@ internal struct TCINFO: CustomDebugStringConvertible {
     public let hidIndex: HID
     public let rgTCOLDESC: [TCOLDESC]
 
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         /// bType (1 byte): TC signature; MUST be set to bTypeTC.
         let bTypeRaw: UInt8 = try dataStream.read()
         guard let bType = ClientSignature(rawValue: bTypeRaw), bType == .tc else {

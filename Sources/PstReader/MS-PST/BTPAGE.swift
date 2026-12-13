@@ -10,7 +10,7 @@ import DataStream
 /// [MS-PST] 2.2.2.7.7.1 BTPAGE
 /// A page in the Node BTree or Block BTree. MS-PST describes 512-byte pages.
 /// The Unicode 4 KiB OST variant uses a larger entry area and wider entry counts.
-internal struct BTPAGE: CustomDebugStringConvertible {
+public struct BTPAGE: CustomDebugStringConvertible {
     public var type: PstFileType
     public var rgentries: [UInt8]
     public var cEnt: UInt16
@@ -22,7 +22,7 @@ internal struct BTPAGE: CustomDebugStringConvertible {
     public var dwPadding3: UInt16?
     public var pageTrailer: PAGETRAILER
     
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         self.type = type
 
         /// rgentries (Unicode: 488 bytes; ANSI: 496 bytes): Entries of the BTree array. The entries in the

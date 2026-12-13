@@ -20,14 +20,14 @@ import DataStream
 /// [MS-PST] 2.3.1.2 HNHDR
 /// The HNHDR record resides at the beginning of the first data block in the HN (an HN can span several
 /// blocks), which contains root information about the HN.
-internal struct HNHDR: CustomDebugStringConvertible {
+public struct HNHDR: CustomDebugStringConvertible {
     public let ibHnpm: UInt16
     public let bSig: UInt8
     public let bClientSig: ClientSignature
     public let hidUserRoot: HID
     public let rgbFillLevel: [FillLevel]
     
-    public init(dataStream: inout DataStream, type: PstFileType) throws {
+    init(dataStream: inout DataStream, type: PstFileType) throws {
         /// ibHnpm (2 bytes): The byte offset to the HN page Map record (section 2.3.1.5), with respect to the
         /// beginning of the HNHDR structure.
         self.ibHnpm = try dataStream.read(endianess: .littleEndian)

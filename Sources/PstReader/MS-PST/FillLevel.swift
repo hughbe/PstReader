@@ -11,7 +11,7 @@ import Foundation
 /// the fill level for each of the first 8 data blocks (including this header block). If the HN has fewer
 /// than 8 data blocks, then the values corresponding to the non-existent data blocks MUST be set to
 /// zero. The following table explains the values indicated by each 4-bit value.
-internal enum FillLevel: UInt8 {
+public enum FillLevel: UInt8 {
     /// At least 3584 bytes free / data block does not exist
     case empty = 0x0
     
