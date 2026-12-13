@@ -10,6 +10,8 @@ import Foundation
 internal extension LTP {
     /// PidTagMessageCodepage: the code page of a message's PtypString8 values.
     static let messageCodepagePropertyId: UInt16 = 0x3FFD
+    /// PidTagLtpRowId ([MS-PST] 2.3.4.1): a table row's ID, which for an object's row is the object's NID.
+    static let ltpRowIdPropertyId: UInt16 = 0x67F2
     /// Reads `count` bytes as a binary value. A whole value that a stream shares with large `Data` isn't copied;
     /// anything else is copied into `Data` of its own that starts at index 0.
     static func readBinary(_ dataStream: inout DataStream, count: Int) throws -> Data {

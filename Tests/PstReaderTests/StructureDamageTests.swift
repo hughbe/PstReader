@@ -136,6 +136,23 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertEqual(Data(count: 1000), data.suffix(1000))
     }
 
+    /// An lcbTotal more than the tree's 7 blocks could hold (7 × 8,180 = 57,260 bytes) is an error, not
+    /// gigabytes of zeros. MSPST32 still tries to return it. The differential fuzzer found that 0xFFFFFFFE here
+    /// made PstReader run for minutes.
+    func testDataTreeLongerThanItsBlocksCouldHoldIsAnError() throws {
+        let full = try XCTUnwrap(try bigAttachment(try damaged { setLcbTotal(&$0, 57260) }).attachDataBinary)
+        XCTAssertEqual(57260, full.count)
+
+        for lcbTotal: UInt32 in [57261, 1 << 20, 0xFFFF_FFFE] {
+            let attachment = try bigAttachment(try damaged { setLcbTotal(&$0, lcbTotal) })
+            var unreadable: [UInt16: Error] = [:]
+            _ = attachment.properties.getAllProperties(unreadable: &unreadable)
+            guard case PstReadError.invalidLcbTotal(lcbTotal: lcbTotal, capacity: 57260) = try XCTUnwrap(unreadable[0x3701]) else {
+                return XCTFail("Unexpected error for \(lcbTotal): \(String(describing: unreadable[0x3701]))")
+            }
+        }
+    }
+
     /// A data tree with no blocks is an error, as it is for MSPST32.
     func testDataTreeWithoutBlocksIsAnError() throws {
         let attachment = try bigAttachment(try damaged { $0[25344 + 2] = 0; $0[25344 + 3] = 0 })
@@ -208,6 +225,119 @@ final class StructureDamageTests: XCTestCase {
             XCTAssertFalse(String(describing: folder).isEmpty)
         }
         XCTAssertEqual(7, damaged)
+    }
+
+    // MARK: - Damage with matching CRCs
+
+    /// outlook97_attachments.pst with `change` made, then the CRCs of the ANSI blocks at `blocks` (offset, cb)
+    /// and the pages at `pages` recomputed, as if Outlook had written the damage. It gets past the integrity
+    /// checks, so the file is read with the default options.
+    private func rewritten(blocks: [(ib: Int, cb: Int)] = [], pages: [Int] = [], _ change: (inout [UInt8]) -> Void) throws -> Data {
+        var bytes = [UInt8](try getData(name: "outlook97_attachments"))
+        change(&bytes)
+        func store(_ crc: UInt32, at offset: Int) {
+            for i in 0..<4 { bytes[offset + i] = UInt8(truncatingIfNeeded: crc >> (8 * i)) }
+        }
+        for (ib, cb) in blocks {
+            // [MS-PST] 2.2.2.8.1: an ANSI block is padded to a multiple of 64 bytes, with its 12-byte trailer
+            // (cb, wSig, bid, dwCRC) at the end.
+            let size = (cb + 12 + 63) / 64 * 64
+            store(bytes[ib..<ib + cb].withUnsafeBytes { CRC32.compute($0) }, at: ib + size - 4)
+        }
+        for offset in pages {
+            // [MS-PST] 2.2.2.7.1: an ANSI page's CRC covers its first 500 bytes, and is its last 4.
+            store(bytes[offset..<offset + 500].withUnsafeBytes { CRC32.compute($0) }, at: offset + 508)
+        }
+        return Data(bytes)
+    }
+
+    // The message store's (NID 0x21) data block is at 30784 and holds 336 bytes. The receive folder table's (NID
+    // 0x62B) is at 30208 and holds 202. Both are unencrypted heaps: bClientSig, 3 bytes in, is 0xBC for a PC and
+    // 0x7C for a TC.
+
+    func testIntactFileOpens() throws {
+        // Recomputing the CRCs of intact blocks changes nothing.
+        XCTAssertNoThrow(try PstFile(data: try rewritten(blocks: [(30784, 336), (30208, 202)], pages: [21504]) { _ in }))
+    }
+
+    /// MSPST32 reads the message store when it logs on (ConfigureMsgService fails), so a file whose store's heap
+    /// is damaged is refused, even though its blocks are intact.
+    func testDamagedMessageStoreRefusesTheFile() throws {
+        let data = try rewritten(blocks: [(30784, 336)]) { $0[30784 + 3] = 0x7C }
+        XCTAssertThrowsError(try PstFile(data: data))
+        XCTAssertNoThrow(try PstFile(data: data, options: .skipIntegrityChecks))
+    }
+
+    /// MSPST32 reads the receive folder table when it logs on (OpenMsgStore fails).
+    func testDamagedReceiveFolderTableRefusesTheFile() throws {
+        let data = try rewritten(blocks: [(30208, 202)]) { $0[30208 + 3] = 0xBC }
+        XCTAssertThrowsError(try PstFile(data: data))
+        XCTAssertNoThrow(try PstFile(data: data, options: .skipIntegrityChecks))
+    }
+
+    // The NBT leaf page at 21504 holds 28 entries of 16 bytes, out of 31 (cEntMax), for NIDs 0x21 to 0x806E.
+
+    /// MSPST32 checks a page's cEntMax and cbEnt against its type ([MS-PST] 2.2.2.7.7.1). This page holds the
+    /// message store, so the file is refused.
+    func testPageWithWrongCEntMaxRefusesTheFile() throws {
+        assertError(try PstFile(data: try rewritten(pages: [21504]) { $0[21504 + 497] = 30 })) {
+            if case .invalidCEntMax(cEntMax: 30) = $0 { return true }
+            return false
+        }
+        assertError(try PstFile(data: try rewritten(pages: [21504]) { $0[21504 + 498] = 12 })) {
+            if case .invalidCbEnt(cbEnt: 12) = $0 { return true }
+            return false
+        }
+    }
+
+    /// The NBT's root, at 26624, is a branch page whose first entry's key is 0x21. Raised to 0x64C, a binary
+    /// search for 0x21 finds no entry with a key at or below it. MSPST32 still finds 0x21 in the first child page,
+    /// and so does PstReader.
+    func testDamagedFirstKeyOfABranchPageStillReachesItsChild() throws {
+        let pst = try PstFile(data: try rewritten(pages: [26624]) { $0[26624] = 0x4C; $0[26625] = 0x06 })
+        XCTAssertEqual("Inbox", try folder(nid: 0x8082, in: pst).displayName)
+    }
+
+    /// Top of Personal Folders' hierarchy table (NID 0x802D) is the block at 56128, holding 258 bytes. Its row
+    /// index's keys start 90 bytes in, 6 bytes apart: 0x8042, 0x8082 (the Inbox), 0x80A2 and 0x80C2. MSPST32
+    /// takes each row's folder from its PidTagLtpRowId cell, not from the row index ([MS-PST] 2.3.4.4.1), so with
+    /// the Inbox's key changed to 0x8083 the Inbox is still listed and its messages still read.
+    func testRowIndexKeyDoesNotChooseTheFolder() throws {
+        let pst = try PstFile(data: try rewritten(blocks: [(56128, 258)]) { $0[56128 + 96] = 0x83 })
+        let inbox = try folder(nid: 0x8082, in: pst)
+        XCTAssertEqual("Inbox", inbox.displayName)
+        XCTAssertEqual(1, try inbox.getMessages().count)
+    }
+
+    // MARK: - Outlook bugs (OutlookBugs.md)
+
+    /// The root folder's (NID 0x122) property context is the block at 24256, holding 62 bytes; its BTH header is
+    /// 12 bytes in. With the BTH's cbKey 4 instead of 2, MSPST32 can't read the root's properties, and MAPI32
+    /// crashes on a NULL pointer when it opens the store. PstReader opens the file, reports the root's
+    /// properties in `propertiesError`, and still reads the folders below it.
+    func testDamagedRootFolderStillListsItsFolders() throws {
+        let pst = try PstFile(data: try rewritten(blocks: [(24256, 62)]) { $0[24256 + 13] = 0x04 })
+        let root = try pst.getRootFolder()
+        XCTAssertNotNil(root.propertiesError)
+        XCTAssertEqual("Inbox", try folder(nid: 0x8082, in: pst).displayName)
+    }
+
+    /// The receive folder table's first column, 0x001A001E (PidTagMessageClass), has cbData 4, 48 bytes into
+    /// its block at 30208. With cbData 0x84, MSPST32 copies 132 bytes into a 4-byte slot on its stack, overwriting
+    /// a pointer it then writes through. A string column's cell is always a 4-byte HNID ([MS-PST] 2.3.4.4), so
+    /// PstReader reads it as one, as MSPST32 does in other tables with a wrong cbData.
+    func testOversizedStringColumnIsReadAsAnHnid() throws {
+        let pst = try PstFile(data: try rewritten(blocks: [(30208, 202)]) { $0[30208 + 48] = 0x84 })
+        XCTAssertEqual("Inbox", try folder(nid: 0x8082, in: pst).displayName)
+    }
+
+    /// With Deleted Items' comment (0x3004) retyped PT_CLSID (0x0048), its value is a 4-byte HNID of a string,
+    /// not 16 bytes. MSPST32 returns a GUID pointer made of the string's bytes, which crashes whoever reads it.
+    /// PstReader reports the value as unreadable and keeps the folder's other values.
+    func testClsidOfTheWrongSizeIsAnError() throws {
+        let deletedItems = try folder(nid: 0x8042, in: try damaged { $0[25408 + 30] = 0x48; $0[25408 + 31] = 0x00 })
+        XCTAssertThrowsError(try deletedItems.properties.getProperty(id: 0x3004))
+        XCTAssertEqual("Deleted Items", deletedItems.displayName)
     }
 
     func testBinarySearchReachable() {

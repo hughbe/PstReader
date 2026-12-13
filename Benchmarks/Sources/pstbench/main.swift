@@ -7,10 +7,20 @@
 // With no mode it times opening every file, reading the folder tree, reading every property, and describing
 // everything. `values` and `dump` print every value and every description, to compare two builds byte for byte;
 // `fuzz`, `parsers`, `accessors`, `describe`, `calc` and `store` are narrower checks and timings.
+//
+//     .build/release/pstbench oracle IN.pst OUT.json [password]
+//
+// writes everything PstReader reads from one file as JSON, to compare with Outlook 97's MSPST32 (Tools/Outlook97).
 
 import Foundation
 import MAPI
 @testable import PstReader
+
+if CommandLine.arguments.count > 3 && CommandLine.arguments[1] == "oracle" {
+    // pstbench oracle IN.pst OUT.json [password]
+    try runOracle(input: CommandLine.arguments[2], output: CommandLine.arguments[3], password: CommandLine.arguments.count > 4 ? CommandLine.arguments[4] : nil)
+    exit(0)
+}
 
 let root = URL(fileURLWithPath: CommandLine.arguments[1])
 let runs = CommandLine.arguments.count > 2 ? Int(CommandLine.arguments[2])! : 5

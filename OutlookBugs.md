@@ -27,3 +27,57 @@ mov   word ptr [esi + 0xEE], ax   ; rows per block
 **What PstReader does:** it throws `PstReadError.invalidRgib` for that table, which a folder reports in `subfoldersError`, and reads the rest of the file normally.
 
 **Sample:** `Tests/PstReaderTests/Resources/outlook97/outlook97_zero_row_size.pst` is `outlook97_attachments.pst` with one byte changed, at offset 22,556. That byte is the row size of the hierarchy table that every folder without subfolders shares, so the first of them, Deleted Items, crashes MSPST32. The block's CRC is recomputed, so the file passes PstReader's integrity checks too. `Tools/Outlook97/generate.py zero_row_size` makes it. `StructureDamageTests.testZeroRowSizeDoesNotCrash` opens it with the default options and reads and describes every folder, message and attachment. The tests that read every sample file read it too.
+
+## Outlook 97: a root folder whose properties can't be read crashes MAPI32
+
+**Where:** `MAPI32.DLL` from the Outlook 97 CD, at offset `0x3A095` in its image, in `OpenMsgStore`.
+
+**What goes wrong:** after MSPST32 logs on, MAPI32 asks the store's root folder for its entry ID with `HrGetOneProp(PR_ENTRYID)`. When that fails, MAPI32 still calls a method on an interface pointer the call was meant to fill, which is NULL:
+
+```nasm
+mov   ecx, dword ptr [esp + 0x18]   ; the interface, NULL after the failed call
+mov   eax, dword ptr [ecx]          ; access violation
+call  dword ptr [eax + 0xC]
+```
+
+**What sets it off:** damage inside the root folder's (NID `0x122`) property context that MSPST32 can't read past, such as its heap header or BTH header, with the block's CRC recomputed. MSPST32 itself opens the store. The differential fuzzer found 40 of its first 49 crashes here; a few more came from damage to the root's hierarchy table (`0x12D`), Top of Personal Folders (`0x8022`) and the search root (`0x8062`).
+
+**What happens:** `OpenMsgStore` raises an access violation (`0xC0000005`) with no handler active, so the program that called MAPI crashes.
+
+**What PstReader does:** it opens the file and reports the root folder's damage in its `propertiesError`. The folders below the root still read. `StructureDamageTests.testDamagedRootFolderStillListsItsFolders` checks this.
+
+## Outlook 97: a string column with a large cbData overflows MSPST32's stack
+
+**Where:** `MSPST32.DLL` 5.0.1457.3, at offsets `0x19824` and `0x64BCA` in its image.
+
+**What goes wrong:** a table's string and binary cells hold a 4-byte HNID, so a valid `TCOLDESC` for such a column has `cbData` 4 ([MS-PST] 2.3.4.2). When MSPST32 reads a row of a table it reads at logon, it copies `cbData` bytes of the cell into a 4-byte slot on its stack, without checking `cbData`. A larger `cbData` overwrites the stack after the slot, including a pointer MSPST32 then writes through.
+
+**What sets it off:** a `cbData` of 0x84 or 0x8D for the message class column (`0x001A001E`) of the receive folder table (`0x62B`), or for the display name column (`0x3001001E`) of the root folder's hierarchy table (`0x12D`), with the block's CRC recomputed.
+
+**What happens:** a write to whatever address the overwritten pointer holds. In the emulator that was an unmapped address and the program crashed; on Windows it could just as well corrupt memory silently.
+
+**What PstReader does:** it reads the cell as a 4-byte HNID, as MSPST32 does in tables it reads later, and reads the file normally. `StructureDamageTests.testOversizedStringColumnIsReadAsAnHnid` checks this.
+
+## Outlook 97: a GUID value of the wrong size gives a pointer made of its bytes
+
+**Where:** `MSPST32.DLL` 5.0.1457.3, in `GetProps`.
+
+**What goes wrong:** a `PtypGuid` value is 16 bytes, stored in the heap ([MS-OXCDATA] 2.11.1). MSPST32 doesn't check the size of the heap item before returning it, and for some values of another size it returns an `SPropValue` whose `lpguid` is made of the item's first bytes instead of pointing at them.
+
+**What sets it off:** a property record whose type is changed to `PT_CLSID` (`0x0048`) while its value is something else. In the fuzzer's example, Deleted Items' comment string, `"Deleted Items folder"`, gave `lpguid` = `0x656C6544`, the bytes `"Dele"`.
+
+**What happens:** `GetProps` succeeds. Any program that reads the GUID dereferences that address and crashes.
+
+**What PstReader does:** a GUID value that isn't 16 bytes is an error (`invalidPropertySize`), and the object's other values still read. `StructureDamageTests.testClsidOfTheWrongSizeIsAnError` checks this.
+
+## Outlook 97: a data tree with a large lcbTotal returns memory it never filled
+
+**Where:** `MSPST32.DLL` 5.0.1457.3, reading a value stored in a data tree (an XBLOCK and its data blocks).
+
+**What goes wrong:** MSPST32 allocates `lcbTotal` bytes for the value and copies each data block's contents in. When `lcbTotal` is more than the blocks hold, it copies past the end of the last block's data, returning that block's padding and trailer, and then leaves the rest of the buffer as it was allocated.
+
+**What sets it off:** an XBLOCK or XXBLOCK whose `lcbTotal` is more than its data blocks hold, with the block's CRC recomputed. A large attachment or body is the usual victim. (In the emulator, an `lcbTotal` above a few megabytes made the value disappear instead, because the emulated heap couldn't allocate it.)
+
+**What happens:** the value is returned with the right length, but its end is the block trailer followed by whatever was in that heap memory before.
+
+**What PstReader does:** up to what the tree's blocks could hold, the value is `lcbTotal` bytes with zeros after the data. More than that is an error (`invalidLcbTotal`); before, PstReader produced up to 4 GB of zeros. `StructureDamageTests.testDataTreeLongerThanItsBlocksIsZeroFilled` and `testDataTreeLongerThanItsBlocksCouldHoldIsAnError` check this.

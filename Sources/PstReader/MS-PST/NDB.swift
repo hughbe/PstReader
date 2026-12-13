@@ -129,9 +129,30 @@ internal class NDB {
             }
         }
         
-        // [MS-PST] 2.2.2.7.7.1: entries can be padded, so implementations MUST advance by cbEnt.
-        guard page.cbEnt > 0, Int(page.cEnt) * Int(page.cbEnt) <= page.rgentries.count else {
+        // [MS-PST] 2.2.2.7.7.1: a page's cLevel is 0 for a leaf and more for an intermediate page. Outlook 97's
+        // MSPST32 also refuses a child page whose cLevel isn't below its parent's, but this doesn't: Aspose.Email
+        // leaves pages like that in files it writes (destination.pst has a level-3 page below a level-2 one), whose
+        // entries are otherwise intact. The depth check above still stops a tree that loops.
+        // [MS-PST] 2.2.2.7.7.1: entries can be padded, so implementations MUST advance by cbEnt, which can't be less
+        // than an entry; cEntMax is how many entries of that size fit in the page, and cEnt how many there are.
+        // MSPST32 refuses a page whose cbEnt isn't exactly an entry's size, or whose cEntMax isn't what fits.
+        let entrySize: Int
+        switch (page.cLevel > 0, ptype, type) {
+        case (true, _, .ansi): entrySize = 12
+        case (true, _, _): entrySize = 24
+        case (false, .nodeBTree, .ansi): entrySize = 16
+        case (false, .nodeBTree, _): entrySize = 32
+        case (false, _, .ansi): entrySize = 12
+        case (false, _, _): entrySize = 24
+        }
+        guard Int(page.cbEnt) >= entrySize else {
             throw PstReadError.invalidCbEnt(cbEnt: page.cbEnt)
+        }
+        guard Int(page.cEntMax) == page.rgentries.count / Int(page.cbEnt) else {
+            throw PstReadError.invalidCEntMax(cEntMax: page.cEntMax)
+        }
+        guard page.cEnt <= page.cEntMax else {
+            throw PstReadError.invalidCEnt(cEnt: UInt16(page.cEnt))
         }
 
         var entriesDataStream = DataStream(page.rgentries)
@@ -438,8 +459,19 @@ internal class NDB {
         }
 
         // [MS-PST] 2.2.2.8.3.1, 2.2.2.8.3.2: lcbTotal is the size of all the data the tree refers to. When
-        // it isn't, MSPST32 trusts lcbTotal: it cuts the data short, or fills the rest with zeros. A block
+        // it isn't, MSPST32 trusts lcbTotal: it cuts the data short, or reads on past the last block (into the
+        // block's padding and trailer, then memory it never filled). Here the rest is zeros instead. A block
         // that's cut off entirely isn't read, as MSPST32 doesn't read it.
+        //
+        // An lcbTotal more than the tree's blocks could ever hold isn't a size at all: MSPST32 still trusts it,
+        // up to whatever it can allocate, but here it's an error, so a damaged size can't make a reader produce
+        // gigabytes of zeros.
+        let blockCapacity = Int(type.blockSize) - Int(type.blockTrailerSize)
+        let capacity = segments[start...].reduce(0) { $0 + max($1.count, blockCapacity) }
+        guard Int(lcbTotal) <= capacity else {
+            throw PstReadError.invalidLcbTotal(lcbTotal: lcbTotal, capacity: capacity)
+        }
+
         var readCount = segments[start...].reduce(0) { $0 + $1.count }
         while readCount > Int(lcbTotal) {
             let excess = readCount - Int(lcbTotal)

@@ -24,6 +24,11 @@ import MAPI
 /// record is 6 bytes in size, where cbKey is set to 4 and cEnt is set to 2. The following is the binary
 /// layout of the TCROWID structure.
 internal struct TCROWID: BTH, CustomDebugStringConvertible {
+    /// [MS-PST] 2.3.4.3: a row index's keys are 4 bytes, and its data 4 bytes in a Unicode PST or 2 in an ANSI one.
+    static func sizes(type: PstFileType) -> (cbKey: UInt8, cbEnt: UInt8) {
+        return (4, type == .ansi ? 2 : 4)
+    }
+
     public let dwRowID: NID
     public let dwRowIndex: UInt32
 

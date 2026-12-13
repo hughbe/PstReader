@@ -91,7 +91,10 @@ internal extension LTP {
             /// the implementation to decide what value to use for the primary key. However, an NID value is used as
             /// the primary key because of its uniqueness within a PST.
             /// The following is the layout of the BTH data record used in the RowIndex.
-            self.bTreeOnHeap = try BTreeOnHeap<TCROWID>(heapOnNode: heapOnNode, hid: tcInfo.hidRowIndex, type: ndb.type)
+            // 0xAC tables, which later Outlooks write, have 4-byte dwRowIndex values even in ANSI files
+            // (aspose_Outlook.pst). Reading the first 2 bytes of each still gives the row's index.
+            let rowIndexSizes = firstBlock.bClientSig! == .ac ? (cbKey: UInt8(4), cbEnt: UInt8(4)) : TCROWID.sizes(type: ndb.type)
+            self.bTreeOnHeap = try BTreeOnHeap<TCROWID>(heapOnNode: heapOnNode, hid: tcInfo.hidRowIndex, type: ndb.type, sizes: rowIndexSizes)
 
             // MSPST32 refuses to open a table with no columns, or whose row matrix can't be found, even when the
             // table has no rows.
@@ -109,6 +112,14 @@ internal extension LTP {
         public func getRows() throws -> [TableRow] {
             let rows = try self.rows()
             return rows.indices.map { rows[$0] }
+        }
+
+        /// The rows of a table whose rows are objects (folders, messages or attachments), each with the object's
+        /// NID: [MS-PST] 2.4.4.4, 2.4.4.5 and 2.4.6.2 say a row's PidTagLtpRowId cell holds it. Outlook's MSPST32
+        /// takes the object from that cell, not from the row index's dwRowID, and a row without the cell has no
+        /// object it can open, so it's left out here.
+        public func objectRows() throws -> Rows {
+            return try rows().objects()
         }
 
         /// The table's rows, each one's values decoded when they're read. Every row is checked here, so reading
@@ -535,7 +546,14 @@ internal extension LTP {
                     }
                 }
 
-                entries.append(Rows.Entry(nid: index.dwRowID, block: blockNum, rowOffset: rowOffset, codePage: codePage, columns: columns))
+                // [MS-PST] 2.3.4.1: every row has PidTagLtpRowId, which for an object's row is its NID.
+                var rowID: NID? = nil
+                if let column = columns.first(where: { $0.tag.id == LTP.ltpRowIdPropertyId && $0.tag.type == .integer32 }) {
+                    var blockDataStream = blocks[blockNum]
+                    rowID = (try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: nil) as? Int32).map { NID(rawValue: UInt32(bitPattern: $0)) }
+                }
+
+                entries.append(Rows.Entry(nid: rowID ?? index.dwRowID, hasRowID: rowID != nil, block: blockNum, rowOffset: rowOffset, codePage: codePage, columns: columns))
             }
             
             return Rows(table: self, blocks: blocks, entries: entries)
@@ -553,7 +571,9 @@ internal extension LTP {
         /// A table's rows. A row's values are decoded when they're read.
         public struct Rows: RandomAccessCollection {
             struct Entry {
+                /// The row's PidTagLtpRowId, or the row index's dwRowID for a row without one.
                 let nid: NID
+                let hasRowID: Bool
                 let block: Int
                 let rowOffset: Int
                 let codePage: UInt32?
@@ -564,6 +584,11 @@ internal extension LTP {
             let table: TableContext
             let blocks: [DataStream]
             let entries: [Entry]
+
+            /// The rows that have a PidTagLtpRowId.
+            func objects() -> Rows {
+                return Rows(table: table, blocks: blocks, entries: entries.filter(\.hasRowID))
+            }
 
             public var startIndex: Int { entries.startIndex }
             public var endIndex: Int { entries.endIndex }

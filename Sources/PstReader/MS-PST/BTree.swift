@@ -19,38 +19,57 @@ internal struct BTree<T> : CustomDebugStringConvertible where T: TreeNode {
         return try lookupTreeNode(parent: root, key: key, readDeferred: readDeferred) as? T
     }
     
+    /// [MS-PST] 2.2.2.7.7: a page's entries are sorted by key. Outlook's MSPST32 finds a key by binary search, as
+    /// this does: in an intermediate page, the last entry whose key is at most the one sought; in a leaf page, the
+    /// entry with that key. In a damaged page whose entries are out of order, the search may miss an entry, which is
+    /// then not found, as it isn't for MSPST32.
     private func lookupTreeNode(parent: TreeIntermediate, key: UInt64, readDeferred: ((TreeIntermediate) throws -> Void)?) rethrows -> TreeNode? {
         if parent.readDeferred {
             try readDeferred!(parent)
         }
 
-        var next: TreeIntermediate? = nil
-        for child in parent.children {
-            if key > child.key {
-                next = child as? TreeIntermediate
-            } else if key < child.key {
-                guard let next = next else {
-                    // Key does not exist.
-                    return nil
-                }
-                
-                return try lookupTreeNode(parent: next, key: key, readDeferred: readDeferred)
-            } else {
-                // Key matches
-                if let childIntermediate = child as? TreeIntermediate {
-                    return try lookupTreeNode(parent: childIntermediate, key: key, readDeferred: readDeferred)
-                }
-                
-                return child
-            }
-        }
-        
-        guard let nextNode = next else {
-            // Key does not exist
+        let children = parent.children
+        guard let first = children.first else {
             return nil
         }
-        
-        return try lookupTreeNode(parent: nextNode, key: key, readDeferred: readDeferred)
+
+        var low = 0
+        var high = children.count - 1
+        if first is TreeIntermediate {
+            // A key below every child's goes to the first child, as in Outlook 97's MSPST32: it never compares
+            // with the first entry's btkey, so a damaged one there loses nothing. In an intact page that key is
+            // the lowest in the subtree ([MS-PST] 2.2.2.7.7.2), so nothing below it can be found anyway.
+            var found = first as? TreeIntermediate
+            low = 1
+            while low <= high {
+                let middle = (low + high) / 2
+                if children[middle].key <= key {
+                    found = children[middle] as? TreeIntermediate
+                    low = middle + 1
+                } else {
+                    high = middle - 1
+                }
+            }
+
+            guard let next = found else {
+                return nil
+            }
+
+            return try lookupTreeNode(parent: next, key: key, readDeferred: readDeferred)
+        }
+
+        while low <= high {
+            let middle = (low + high) / 2
+            if children[middle].key == key {
+                return children[middle]
+            } else if children[middle].key < key {
+                low = middle + 1
+            } else {
+                high = middle - 1
+            }
+        }
+
+        return nil
     }
     
     public var debugDescription: String {

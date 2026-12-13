@@ -18,6 +18,11 @@ import MAPI
 /// following data structure illustrates.
 /// [MS-PST] 2.3.3.3 PC BTH Record
 internal struct PCBTH: BTH, CustomDebugStringConvertible {
+    /// [MS-PST] 2.3.3: "the PC is simply a BTH with cbKey set to 2 and cbEnt set to 6".
+    static func sizes(type: PstFileType) -> (cbKey: UInt8, cbEnt: UInt8) {
+        return (2, 6)
+    }
+
     public let wPropId: UInt16
     public let wPropType: PropertyType
     public let dwValueHnid: HNID

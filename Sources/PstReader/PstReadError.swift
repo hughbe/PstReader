@@ -25,6 +25,10 @@ public enum PstReadError: Error {
     case invalidBtype(btype: UInt8)
     case invalidCLevel(cLevel: UInt8)
     case invalidCEnt(cEnt: UInt16)
+    /// A BTree page's cEntMax isn't how many entries fit in it ([MS-PST] 2.2.2.7.7.1).
+    case invalidCEntMax(cEntMax: UInt16)
+    /// A data tree's lcbTotal is more than its blocks could hold ([MS-PST] 2.2.2.8.3.1, 2.2.2.8.3.2).
+    case invalidLcbTotal(lcbTotal: UInt32, capacity: Int)
     case invalidBSig(bSig: UInt8)
     case invalidBClientSig(bClientSig: UInt8)
     case invalidFillLevel(fillLevel: UInt8)
@@ -51,7 +55,6 @@ public enum PstReadError: Error {
     case invalidContext(expected: UInt8, actual: UInt8)
     case offsetOutOfRange(offset: UInt64)
     case bTreeTooDeep
-    case invalidLcbTotal(lcbTotal: UInt32, actual: Int)
     case invalidHid(hidBlockIndex: UInt16, hidIndex: UInt16)
     case invalidMultiValuedProperty
     case invalidCEBBit(iBit: UInt16)
