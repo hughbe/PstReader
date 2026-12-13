@@ -50,14 +50,26 @@ internal class NDB {
     /// Whether to check the header's CRCs and the file's size, and each page and block trailer's BID, size
     /// and CRC, as Outlook does. Off, damaged pages and blocks are read as they are.
     private let checksIntegrity: Bool
+    /// Whether to read past damage that would otherwise be an error, recording each in `problems`
+    /// (`PstFile.ReadingOptions.recover`).
+    let recovers: Bool
+    /// What `.recover` has read past so far, in the order it was found, each once.
+    private var problemList: [ReadProblem] = []
+    private var problemSet = Set<ReadProblem>()
+    /// Guards the problems, which are recorded while `lock` may be held.
+    private let problemLock = Lock()
+    /// Every node and block of the NBT and BBT, by key, built the first time a binary search misses in recovery.
+    private var recoveryNodes: [UInt64: Node]? = nil
+    private var recoveryBlocks: [UInt64: Block]? = nil
     /// Blocks whose trailers have been checked, so a block read again isn't checked again.
     private var checkedBlocks = Set<UInt64>()
     /// Guards `checkedBlocks` and the BTrees, whose pages are read the first time a lookup needs them.
     private let lock = Lock()
 
-    init(dataStream: inout DataStream, checksIntegrity: Bool = true) throws {
+    init(dataStream: inout DataStream, checksIntegrity: Bool = true, recovers: Bool = false) throws {
         self.dataStream = dataStream
         self.checksIntegrity = checksIntegrity
+        self.recovers = recovers
         let header = try HEADER(dataStream: &dataStream)
         guard header.bCryptMethod != .windowsInformationProtection else {
             throw PstReadError.unsupportedWindowsInformationProtection
@@ -65,7 +77,11 @@ internal class NDB {
         self.header = header
 
         if checksIntegrity {
-            try checkHeader()
+            do {
+                try checkHeader()
+            } catch let error as PstReadError {
+                try recover(error, by: .readAnyway)
+            }
         }
 
         try readBTPage(dataStream: &dataStream, offset: header.root.BREFNBT.ib, bid: header.root.BREFNBT.bid, ptype: .nodeBTree, parent: nodeTree.root)
@@ -123,10 +139,8 @@ internal class NDB {
         guard page.pageTrailer.ptype == ptype else {
             throw PstReadError.invalidPageEntryType(pageEntryType: page.pageTrailer.ptype.rawValue)
         }
-        if checksIntegrity {
-            guard page.pageTrailer.dwCRC == pageCRC else {
-                throw PstReadError.invalidPage(bid: bid.rawValue, offset: offset.rawValue)
-            }
+        if checksIntegrity && page.pageTrailer.dwCRC != pageCRC {
+            try recover(.invalidPage(bid: bid.rawValue, offset: offset.rawValue), by: .readAnyway)
         }
         
         // [MS-PST] 2.2.2.7.7.1: a page's cLevel is 0 for a leaf and more for an intermediate page. Outlook 97's
@@ -145,19 +159,23 @@ internal class NDB {
         case (false, _, .ansi): entrySize = 12
         case (false, _, _): entrySize = 24
         }
-        guard Int(page.cbEnt) >= entrySize else {
-            throw PstReadError.invalidCbEnt(cbEnt: page.cbEnt)
+        var stride = Int(page.cbEnt)
+        if stride < entrySize {
+            try recover(.invalidCbEnt(cbEnt: page.cbEnt), by: .usedRequiredSize)
+            stride = entrySize
         }
-        guard Int(page.cEntMax) == page.rgentries.count / Int(page.cbEnt) else {
-            throw PstReadError.invalidCEntMax(cEntMax: page.cEntMax)
+        if Int(page.cEntMax) != page.rgentries.count / stride {
+            try recover(.invalidCEntMax(cEntMax: page.cEntMax), by: .ignored)
         }
-        guard page.cEnt <= page.cEntMax else {
-            throw PstReadError.invalidCEnt(cEnt: UInt16(page.cEnt))
+        var count = Int(page.cEnt)
+        if count > page.rgentries.count / stride || page.cEnt > page.cEntMax {
+            try recover(.invalidCEnt(cEnt: UInt16(page.cEnt)), by: .readWhatFits)
+            count = min(count, page.rgentries.count / stride)
         }
 
         var entriesDataStream = DataStream(page.rgentries)
-        for i in 0..<Int(page.cEnt) {
-            try entriesDataStream.seek(to: i * Int(page.cbEnt))
+        for i in 0..<count {
+            try entriesDataStream.seek(to: i * stride)
             if page.cLevel > 0 {
                 let entry = try BTENTRY(dataStream: &entriesDataStream, type: type)
                 let intermediate = TreeIntermediate(key: entry.btkey, depth: parent.depth + 1)
@@ -198,8 +216,64 @@ internal class NDB {
     
     /// Look up a node in the main node b-tree
     public func lookupNode(nid: NID) throws -> Node? {
-        return try lock.withLock {
-            try nodeTree.lookup(key: UInt64(nid.rawValue)) { try self.readDeferred(intermediate: $0, ptype: .nodeBTree) }
+        let key = UInt64(nid.rawValue)
+        let found = try lock.withLock {
+            try nodeTree.lookup(key: key) { try self.readDeferred(intermediate: $0, ptype: .nodeBTree) }
+        }
+        guard found == nil, recovers else {
+            return found
+        }
+
+        // A binary search misses an entry whose page's keys are out of order. Recovery searches every entry.
+        let all = lock.withLock { () -> [UInt64: Node] in
+            if recoveryNodes == nil {
+                recoveryNodes = everyEntry(of: nodeTree, ptype: .nodeBTree)
+            }
+            return recoveryNodes!
+        }
+        guard let node = all[key] else {
+            return nil
+        }
+        try recover(.entryOutOfOrder(key: key), by: .searchedEveryEntry)
+        return node
+    }
+
+    /// Every entry of `tree`, by key, keeping the first of any repeated key. Pages that can't be read are left out.
+    private func everyEntry<T: TreeNode>(of tree: BTree<T>, ptype: PageType) -> [UInt64: T] {
+        var entries: [UInt64: T] = [:]
+        func visit(_ intermediate: TreeIntermediate) {
+            if intermediate.readDeferred {
+                guard (try? readDeferred(intermediate: intermediate, ptype: ptype)) != nil else {
+                    return
+                }
+            }
+            for child in intermediate.children {
+                if let child = child as? TreeIntermediate {
+                    visit(child)
+                } else if let entry = child as? T, entries[entry.key] == nil {
+                    entries[entry.key] = entry
+                }
+            }
+        }
+        visit(tree.root)
+        return entries
+    }
+
+    /// What `.recover` has read past so far.
+    var problems: [ReadProblem] {
+        return problemLock.withLock { problemList }
+    }
+
+    /// Throws `error` or, in recovery, records it with what was done instead, so the caller can read on.
+    func recover(_ error: PstReadError, by recovery: ReadProblem.Recovery) throws {
+        guard recovers else {
+            throw error
+        }
+        let problem = ReadProblem(error: error, recovery: recovery)
+        problemLock.withLock {
+            if problemSet.insert(problem).inserted {
+                problemList.append(problem)
+            }
         }
     }
     
@@ -237,7 +311,11 @@ internal class NDB {
             return
         }
 
-        try checkTrailer(block: block)
+        do {
+            try checkTrailer(block: block)
+        } catch let error as PstReadError {
+            try recover(error, by: .readAnyway)
+        }
         lock.withLock { _ = checkedBlocks.insert(block.key) }
     }
     
@@ -304,14 +382,12 @@ internal class NDB {
         // of order in a damaged block is left out when such a search wouldn't find it.
         case 0x00:
             let slBlock = try SLBLOCK(dataStream: &blockDataStream, type: type)
-            let reachable = binarySearchReachable(slBlock.rgentries.map(\.nid.rawValue))
-            for (entry, isReachable) in zip(slBlock.rgentries, reachable) where isReachable {
+            for entry in try searchable(slBlock.rgentries, key: { UInt64($0.nid.rawValue) }) {
                 parent.children.append(Node(entry: entry))
             }
         case 0x01:
             let siBlock = try SIBLOCK(dataStream: &blockDataStream, type: type)
-            let reachable = binarySearchReachable(siBlock.rgentries.map(\.nid.rawValue))
-            for (entry, isReachable) in zip(siBlock.rgentries, reachable) where isReachable {
+            for entry in try searchable(siBlock.rgentries, key: { UInt64($0.nid.rawValue) }) {
                 let intermediate = TreeIntermediate(key: UInt64(entry.nid.rawValue))
                 parent.children.append(intermediate)
                 
@@ -326,9 +402,45 @@ internal class NDB {
     // Look up a block in the main data block b-tree
     public func lookupBlock(bid: BID) throws -> Block? {
         // [MS-PST] 2.2.2.2: clear only the r bit (bit 0), which is reserved but sometimes set.
-        return try lock.withLock {
-            try blockTree.lookup(key: bid.rawValue & ~1) { try self.readDeferred(intermediate: $0, ptype: .blockBTree) }
+        let key = bid.rawValue & ~1
+        let found = try lock.withLock {
+            try blockTree.lookup(key: key) { try self.readDeferred(intermediate: $0, ptype: .blockBTree) }
         }
+        guard found == nil, recovers else {
+            return found
+        }
+
+        let all = lock.withLock { () -> [UInt64: Block] in
+            if recoveryBlocks == nil {
+                recoveryBlocks = everyEntry(of: blockTree, ptype: .blockBTree)
+            }
+            return recoveryBlocks!
+        }
+        guard let block = all[key] else {
+            return nil
+        }
+        try recover(.entryOutOfOrder(key: key), by: .searchedEveryEntry)
+        return block
+    }
+
+    /// [MS-PST] 2.2.2.7.7, 2.2.2.8.3.3, 2.3.2: a level's entries are sorted by key, and MSPST32 finds them by binary
+    /// search, so an entry out of order in a damaged level is left out when such a search wouldn't find it. In
+    /// recovery the others are kept too, after the ones a search finds, and the result is sorted so a binary
+    /// search finds them all.
+    func searchable<Entry>(_ entries: [Entry], key: (Entry) -> UInt64) throws -> [Entry] {
+        let keys = entries.map(key)
+        let reachable = binarySearchReachable(keys)
+        var result = zip(entries, reachable).filter { $0.1 }.map { $0.0 }
+        guard recovers, result.count < entries.count else {
+            return result
+        }
+
+        var seen = Set(result.map(key))
+        for (entry, isReachable) in zip(entries, reachable) where !isReachable && seen.insert(key(entry)).inserted {
+            try recover(.entryOutOfOrder(key: key(entry)), by: .searchedEveryEntry)
+            result.append(entry)
+        }
+        return result.enumerated().sorted { (key($0.element), $0.offset) < (key($1.element), $1.offset) }.map(\.element)
     }
     
     /// The data a data tree refers to ([MS-PST] 2.2.2.8.3), one array for each data block, as a heap or a table's
@@ -440,8 +552,8 @@ internal class NDB {
         if cLevel == 0x01 {
             let xBlock = try XBLOCK(dataStream: &blockDataStream, type: type)
             // A data tree with no blocks holds nothing lcbTotal could describe: MSPST32 fails it.
-            guard xBlock.cEnt > 0 else {
-                throw PstReadError.invalidCEnt(cEnt: xBlock.cEnt)
+            if xBlock.cEnt == 0 {
+                try recover(.invalidCEnt(cEnt: xBlock.cEnt), by: .readEveryBlock)
             }
             lcbTotal = xBlock.lcbTotal
             for bid in xBlock.rgbid {
@@ -449,8 +561,8 @@ internal class NDB {
             }
         } else {
             let xxBlock = try XXBLOCK(dataStream: &blockDataStream, type: type)
-            guard xxBlock.cEnt > 0 else {
-                throw PstReadError.invalidCEnt(cEnt: xxBlock.cEnt)
+            if xxBlock.cEnt == 0 {
+                try recover(.invalidCEnt(cEnt: xxBlock.cEnt), by: .readEveryBlock)
             }
             lcbTotal = xxBlock.lcbTotal
             for bid in xxBlock.rgbid {
@@ -466,13 +578,19 @@ internal class NDB {
         // An lcbTotal more than the tree's blocks could ever hold isn't a size at all: MSPST32 still trusts it,
         // up to whatever it can allocate, but here it's an error, so a damaged size can't make a reader produce
         // gigabytes of zeros.
+        //
+        // In recovery, a wrong lcbTotal reads every block's data as it is, neither cut short nor padded.
         let blockCapacity = Int(type.blockSize) - Int(type.blockTrailerSize)
         let capacity = segments[start...].reduce(0) { $0 + max($1.count, blockCapacity) }
+        var readCount = segments[start...].reduce(0) { $0 + $1.count }
+        if recovers && readCount != Int(lcbTotal) {
+            try recover(.invalidLcbTotal(lcbTotal: lcbTotal, capacity: capacity), by: .readEveryBlock)
+            return
+        }
         guard Int(lcbTotal) <= capacity else {
             throw PstReadError.invalidLcbTotal(lcbTotal: lcbTotal, capacity: capacity)
         }
 
-        var readCount = segments[start...].reduce(0) { $0 + $1.count }
         while readCount > Int(lcbTotal) {
             let excess = readCount - Int(lcbTotal)
             if segments[segments.count - 1].count <= excess {

@@ -121,10 +121,25 @@ PstReader checks a file as Outlook does. Its behaviour on damaged files was comp
   - a GUID value that isn't 16 bytes;
   - a data tree whose `lcbTotal` is more than its blocks hold.
 
-To read a damaged file as it is, for example to recover what is left of it, open it with `.skipIntegrityChecks`. Damaged pages and blocks are then read without being checked, so values read from them may be wrong:
+### Recovering damaged files
+
+The rules above make PstReader strict by default, which suits code that writes PSTs and wants invalid files rejected. For forensics and recovery, open a file with `.recover` instead. PstReader then reads past damage wherever it can, and gets back more than Outlook would:
+
+- A file is opened even if Outlook would refuse it.
+- Pages and blocks whose CRCs are wrong are read as they are.
+- An entry that's out of order is still found. This applies to the node and block BTrees, subnode trees and property records.
+- A BTree page or BTH header that gives the wrong entry size is read with the size MS-PST requires.
+- A table row without a `PidTagLtpRowId` cell gives its object by the row index's key.
+- A data tree whose `lcbTotal` is wrong returns all of its blocks' data, neither cut short nor padded.
+
+Each piece of damage read past is listed in `problems`, with the error it would otherwise have been and what was done instead. PstReader reads only what's used, so `problems` grows as more of the file is read. Values read from damaged parts may be wrong.
 
 ```swift
-let file = try PstFile(contentsOf: url, options: .skipIntegrityChecks)
+let file = try PstFile(contentsOf: url, options: .recover)
+// … read what you need …
+for problem in file.problems {
+    print(problem.error, problem.recovery)
+}
 ```
 
 ## Upgrading from 1.x
@@ -132,7 +147,7 @@ let file = try PstFile(contentsOf: url, options: .skipIntegrityChecks)
 2.0.0 reads files more correctly, as Outlook does, and only reads what you use. Some of that changes public API:
 
 - **Passwords:** a password-protected file throws `passwordRequired` or `incorrectPassword` unless you give its password. Open it with `password: .ignoreProtection` to read it anyway. See [Password-protected files](#password-protected-files).
-- **Damaged files:** pages and blocks are checked as Outlook checks them, so a damaged item is left out or reported instead of read as if it were intact. `.skipIntegrityChecks` reads them unchecked. See [Damaged files](#damaged-files).
+- **Damaged files:** pages and blocks are checked as Outlook checks them, so a damaged item is left out or reported instead of read as if it were intact. `.recover` reads past damage instead, and lists what it read past in `problems`. See [Damaged files](#damaged-files) and [Recovering damaged files](#recovering-damaged-files).
 - **SwiftMAPI 2.1:** property values use SwiftMAPI 2.1's types, which fix many values 1.x read wrongly (dates, counters, flags). Integers are signed, as MS-OXCDATA defines them, so `emailCount`, `unreadCount` and `sizeInBytes` are `Int32?`. SwiftMAPI's README lists every change.
 - **Folders:** `Folder` is a class, and its `children` and `searchFolders` are read the first time they're used. `getRootFolder()` throws where `rootFolder` returns nil. `folder.messages()` reads messages one at a time; see [Large files](#large-files).
 - **Errors:** a folder, message or attachment that can't be fully read reports why, in `propertiesError`, `recipientsError`, `attachmentsError` or `subfoldersError`, rather than being dropped.

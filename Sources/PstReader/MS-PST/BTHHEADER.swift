@@ -19,7 +19,8 @@ import DataStream
 /// The BTHHEADER contains the BTH metadata, which instructs the reader how to access the other
 /// objects of the BTH structure.
 internal struct BTHHEADER: CustomDebugStringConvertible {
-    public let bType: ClientSignature
+    /// MUST be bTypeBTH (0xB5). `LTP.BTreeOnHeap` checks it, and the sizes, so recovery can read past them.
+    public let bType: UInt8
     public let cbKey: UInt8
     public let cbEnt: UInt8
     public let bIdxLevels: UInt8
@@ -27,29 +28,14 @@ internal struct BTHHEADER: CustomDebugStringConvertible {
 
     public init(dataStream: inout DataStream, type: PstFileType) throws {
         /// bType (1 byte): MUST be bTypeBTH.
-        let bTypeRaw: UInt8 = try dataStream.read()
-        guard let bType = ClientSignature(rawValue: bTypeRaw), bType == .bth else {
-            throw PstReadError.invalidBtype(btype: bTypeRaw)
-        }
-        
-        self.bType = bType
-        
+        self.bType = try dataStream.read()
+
         // cbKey (1 byte): Size of the BTree Key value, in bytes. This value MUST be set to 2, 4, 8, or 16.
-        let cbKey: UInt8 = try dataStream.read()
-        if cbKey != 2 && cbKey != 4 && cbKey != 8 && cbKey != 16 {
-            throw PstReadError.invalidCbKey(cbKey: cbKey)
-        }
-        
-        self.cbKey = cbKey
-        
+        self.cbKey = try dataStream.read()
+
         /// cbEnt (1 byte): Size of the data value, in bytes. This MUST be greater than zero and less than or
         /// equal to 32.
-        let cbEnt: UInt8 = try dataStream.read()
-        if cbEnt == 0 || cbEnt > 32 {
-            throw PstReadError.invalidCbEnt(cbEnt: cbEnt)
-        }
-        
-        self.cbEnt = cbEnt
+        self.cbEnt = try dataStream.read()
         
         /// bIdxLevels (1 byte): Index depth. This number indicates how many levels of intermediate indices
         /// exist in the BTH. Note that this number is zero-based, meaning that a value of zero actually

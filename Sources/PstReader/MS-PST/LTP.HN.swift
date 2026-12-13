@@ -20,7 +20,7 @@ internal extension LTP {
     /// higher layer than the NDB, the heap structures are written to the external data sections of data blocks
     /// and do not use any information from the data block's NDB structure.
     struct HN {
-        private var ndb: NDB
+        let ndb: NDB
         public var type: PstFileType {
             return ndb.type
         }

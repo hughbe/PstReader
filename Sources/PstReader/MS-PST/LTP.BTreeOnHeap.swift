@@ -22,15 +22,23 @@ internal extension LTP {
         /// Reads a BTH whose header must give `sizes`, by default its records' own ([MS-PST] 2.3.2.1).
         public init(heapOnNode: HN, hid: HID, type: PstFileType, sizes: (cbKey: UInt8, cbEnt: UInt8)? = nil) throws {
             var dataStream = try heapOnNode.getDataStream(hid: hid)
+            // bType is checked before the rest of the header is read, so it's the error reported when both are wrong.
+            let ndb = heapOnNode.ndb
+            var bTypeStream = dataStream
+            let bType: UInt8 = try bTypeStream.read()
+            if bType != ClientSignature.bth.rawValue {
+                try ndb.recover(.invalidBtype(btype: bType), by: .ignored)
+            }
             let header = try BTHHEADER(dataStream: &dataStream, type: type)
             // Records are read at their own layout, so a header giving other sizes would misread every one of
-            // them. Outlook 97's MSPST32 can't read such a BTH either.
+            // them. Outlook 97's MSPST32 can't read such a BTH either. Recovery reads them at the sizes MS-PST
+            // requires instead.
             let sizes = sizes ?? T.sizes(type: type)
-            guard header.cbKey == sizes.cbKey else {
-                throw PstReadError.invalidCbKey(cbKey: header.cbKey)
+            if header.cbKey != sizes.cbKey {
+                try ndb.recover(.invalidCbKey(cbKey: header.cbKey), by: .usedRequiredSize)
             }
-            guard header.cbEnt == sizes.cbEnt else {
-                throw PstReadError.invalidCbEnt(cbEnt: header.cbEnt)
+            if header.cbEnt != sizes.cbEnt {
+                try ndb.recover(.invalidCbEnt(cbEnt: header.cbEnt), by: .usedRequiredSize)
             }
 
             func readBTHIndexHelper(hid: HID, level: UInt8, bthList: inout [T]) throws {
@@ -47,7 +55,7 @@ internal extension LTP {
                     /// Leaf BTH records contain the actual data associated with each key entry. The BTH records are tightly
                     /// packed (that is, byte-aligned), and each record is exactly cbKey + cbEnt bytes in size. The number of
                     /// data records can be determined based on the size of the heap allocation.
-                    let recordSize = Int(header.cbKey) + Int(header.cbEnt)
+                    let recordSize = Int(sizes.cbKey) + Int(sizes.cbEnt)
                     let recCount = allocationSize / recordSize
                     bthList.reserveCapacity(bthList.count + recCount)
 
@@ -62,12 +70,12 @@ internal extension LTP {
                     /// Index records do not contain actual data, but point to other index records or leaf records. The format
                     /// of the intermediate index record is as follows. The number of index records can be determined based
                     /// on the size of the heap allocation. The key is cbKey bytes, followed by a 4-byte hidNextLevel.
-                    let recordSize = Int(header.cbKey) + 4
+                    let recordSize = Int(sizes.cbKey) + 4
                     let recCount = allocationSize / recordSize
                     var dataStream = try heapOnNode.getDataStream(hid: hid)
                     for i in 0..<recCount {
                         try dataStream.seek(to: start + i * recordSize)
-                        let intermediate = try IntermediateBTH(dataStream: &dataStream, cbKey: header.cbKey, type: heapOnNode.type)
+                        let intermediate = try IntermediateBTH(dataStream: &dataStream, cbKey: sizes.cbKey, type: heapOnNode.type)
                         try readBTHIndexHelper(hid: intermediate.hidNextLevel, level: level - 1, bthList: &bthList)
                     }
                 }

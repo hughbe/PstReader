@@ -53,7 +53,9 @@ private func props(_ reader: PropertiesReader) -> [String: Any] {
 func runOracle(input: String, output: String, password: String?) throws {
     let pst: PstFile
     do {
-        pst = try PstFile(contentsOf: URL(fileURLWithPath: input), password: password.map { .password($0) } ?? .ignoreProtection)
+        // PSTBENCH_RECOVER reads with `.recover`, to compare recovery with the default.
+        let options: PstFile.ReadingOptions = ProcessInfo.processInfo.environment["PSTBENCH_RECOVER"] != nil ? .recover : []
+        pst = try PstFile(contentsOf: URL(fileURLWithPath: input), password: password.map { .password($0) } ?? .ignoreProtection, options: options)
     } catch {
         let data = try JSONSerialization.data(withJSONObject: ["openError": "\(error)"], options: [.sortedKeys])
         try data.write(to: URL(fileURLWithPath: output))

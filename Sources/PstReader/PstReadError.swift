@@ -8,7 +8,7 @@
 import MAPI
 
 /// Why a file, or part of one, couldn't be read. Most cases name the [MS-PST] structure field that is wrong.
-public enum PstReadError: Error {
+public enum PstReadError: Error, Hashable {
     case invalidDwMagic(dwMagic: UInt32)
     case invalidWMagicClient(wMagicClient: UInt16)
     case invalidWVer(wVer: UInt16)
@@ -50,6 +50,12 @@ public enum PstReadError: Error {
     case missingProperty(property: PstPropertyId)
     
     case noSuchNode(nid: UInt32)
+    /// A B-tree, subnode tree or property context's entry, with this key, is out of order, so a binary search
+    /// doesn't find it ([MS-PST] 2.2.2.7.7, 2.3.2). Only `.recover` reports it, after finding the entry anyway.
+    case entryOutOfOrder(key: UInt64)
+    /// A table row has no PidTagLtpRowId cell ([MS-PST] 2.3.4.4.1), so it names no object. Only `.recover`
+    /// reports it, after taking the object from the row index's key, dwRowID.
+    case missingRowID(dwRowID: UInt32)
     case noSuchBlock(bid: UInt64)
     case corruptedHeapNode(dataBid: UInt64)
     case invalidContext(expected: UInt8, actual: UInt8)

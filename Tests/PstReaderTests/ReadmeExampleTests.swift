@@ -48,7 +48,10 @@ final class ReadmeExampleTests: XCTestCase {
         if file.isPasswordProtected && !file.isPassword(input) {
             // Your app decides what to do.
         }
-        _ = try PstFile(contentsOf: url, options: .skipIntegrityChecks)
+        let recovered = try PstFile(contentsOf: url, options: .recover)
+        for problem in recovered.problems {
+            print(problem.error, problem.recovery)
+        }
     }
 
     /// The other APIs the README names, by the names it gives them.
