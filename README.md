@@ -349,6 +349,44 @@ The one refusal it doesn't report is a change to the stored password, which MSPS
 
 The check also compares a row's subject with its message's without the prefix marker ([MS-PST] 2.5.3.1.1.1), since some tables leave the marker out. It leaves out `PidTagLtpRowId` and `PidTagLtpRowVer`, which belong to the row, not the object.
 
+### Inspecting a file from the command line
+
+`pstinspect` prints any level of a file, from its folders and messages down to its blocks, and checks it, carves it and saves its attachments, without writing any Swift:
+
+```bash
+swift run -c release pstinspect folders Archive.pst
+```
+
+| Command | What it prints |
+|---|---|
+| `info <file>` | The file's type, encryption, header, and how many nodes and blocks it has |
+| `folders <file>` | The folder tree, with each folder's NID and message counts |
+| `messages <file> <folder>` | A folder's messages: NID, class, subject, sender, date and size. `--associated` for its associated contents |
+| `message <file> <message>` | A message's properties, recipients and attachments |
+| `save-attachment <file> <message> <attachment> --output <path>` | Writes an attachment's data to a file, a piece at a time |
+| `names <file>` | The named-property map: each ID's GUID and name or LID |
+| `check <file>` | Everything [Checking a file](#checking-a-file) finds, with where it is and the MS-PST section it breaks |
+| `carve <file>` | What [Recovering deleted items](#recovering-deleted-items) finds: each item's status, block, offset, and whether its space is free |
+| `nodes <file>`, `blocks <file>`, `pages <file>`, `maps <file>` | The NBT, the BBT, their pages, and the allocation maps |
+| `node <file> <node>` | A node's entry, data tree and subnodes |
+| `block <file> <bid>` | A block's entry, trailer and data as a hex dump. `--stored` for the bytes as stored, still encoded or compressed |
+| `properties <file> <node>` | A node's property context: each record's ID, name, type, value, and [where the value is](#where-each-value-is) |
+| `table <file> <node>` | A node's table context: its columns, and each row's cells |
+| `heap <file> <node>` | A node's heap: its client signature, user root and allocations |
+
+A NID is given in hex, like `0x200024`, or decimal. A subnode is its node's NID and then its own, with a slash between them, so `properties Archive.pst 0x200024/0x8025` prints the properties of attachment `0x8025` of message `0x200024`.
+
+Every command takes these options:
+- `--json`: write JSON instead of text, keeping the same fields in the same order;
+- `--password <password>` or `--ignore-password`: open a password-protected file;
+- `--recover`: read past damage, as `.recover` does, and list what was read past under `readProblems`;
+- `--full`: don't shorten long strings and binary values in text (JSON always has them whole);
+- `--limit <n>`: list at most n items.
+
+`pstinspect` exits with 0 on success, 1 when `check` finds problems, 2 when it doesn't understand its arguments, and 3 when the file, or what was asked for, can't be read. So `pstinspect check` can fail a script or a CI job.
+
+The commands are in the `PstInspectCore` module, so other tools can run them too: `PstInspect.run(arguments, output:error:)` returns the exit status, and passes the report to `output`.
+
 ## Upgrading to 2.0.1
 
 2.0.1 reads damaged files as Outlook's MSPST32 does, recovers deleted items, and makes the lower layers public. These changes can break code written for 2.0.0:
