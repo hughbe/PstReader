@@ -77,6 +77,23 @@ final class ReadmeExampleTests: XCTestCase {
         XCTAssertEqual(6_001, try Data(contentsOf: folderURL.appendingPathComponent("file1.bin")).count)
     }
 
+    /// "Checking a file", as written.
+    private func checkExample(url: URL) throws -> [FileCheck.Problem] {
+        let check = try FileCheck(contentsOf: url)  // or try file.check()
+        for problem in check.problems {
+            print(problem)  // node 0x12D, property 0x3001: invalidColumn(wrongSize(cbData: 8, expected: 4)) ([MS-PST] 2.3.4.2, 2.3.4.4.2)
+        }
+        return check.problems
+    }
+
+    func testCheckExampleRuns() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "outlook97_zero_row_size", withExtension: "pst", subdirectory: "outlook97") ?? Bundle.module.url(forResource: "outlook97_zero_row_size", withExtension: "pst"))
+        let problems = try checkExample(url: url)
+        XCTAssertEqual(problems.count, 8)
+        XCTAssertEqual(problems.first?.section, nil)
+        XCTAssertEqual(try PstFile(contentsOf: url).check().problems, problems)
+    }
+
     /// "Reading the file's structure", as written.
     private func structureExample(url: URL) throws {
         let file = try PstFile(contentsOf: url)

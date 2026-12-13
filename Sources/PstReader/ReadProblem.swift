@@ -27,6 +27,9 @@ public struct ReadProblem: Hashable, CustomStringConvertible {
         case usedRowIndexKey
         /// A data tree's `lcbTotal` doesn't match its blocks, so all of their data was read, as it is.
         case readEveryBlock
+        /// Something a structure refers to isn't there, such as a subnode a value is in or the next level of a
+        /// BTH, so it was left out.
+        case leftOut
     }
 
     /// The error reading without `.recover` would have thrown.

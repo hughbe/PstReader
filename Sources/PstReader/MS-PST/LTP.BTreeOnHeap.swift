@@ -56,6 +56,9 @@ internal extension LTP {
                     /// packed (that is, byte-aligned), and each record is exactly cbKey + cbEnt bytes in size. The number of
                     /// data records can be determined based on the size of the heap allocation.
                     let recordSize = Int(sizes.cbKey) + Int(sizes.cbEnt)
+                    if allocationSize % recordSize != 0 {
+                        try ndb.recover(.invalidBthAllocation(size: allocationSize, recordSize: recordSize), by: .readWhatFits)
+                    }
                     let recCount = allocationSize / recordSize
                     bthList.reserveCapacity(bthList.count + recCount)
 
@@ -71,12 +74,24 @@ internal extension LTP {
                     /// of the intermediate index record is as follows. The number of index records can be determined based
                     /// on the size of the heap allocation. The key is cbKey bytes, followed by a 4-byte hidNextLevel.
                     let recordSize = Int(sizes.cbKey) + 4
+                    if allocationSize % recordSize != 0 {
+                        try ndb.recover(.invalidBthAllocation(size: allocationSize, recordSize: recordSize), by: .readWhatFits)
+                    }
                     let recCount = allocationSize / recordSize
                     var dataStream = try heapOnNode.getDataStream(hid: hid)
                     for i in 0..<recCount {
                         try dataStream.seek(to: start + i * recordSize)
                         let intermediate = try IntermediateBTH(dataStream: &dataStream, cbKey: sizes.cbKey, type: heapOnNode.type)
-                        try readBTHIndexHelper(hid: intermediate.hidNextLevel, level: level - 1, bthList: &bthList)
+                        if intermediate.hidNextLevel.hidIndex == 0 {
+                            try ndb.recover(.emptyIndexRecord, by: .leftOut)
+                            continue
+                        }
+                        do {
+                            try readBTHIndexHelper(hid: intermediate.hidNextLevel, level: level - 1, bthList: &bthList)
+                        } catch let error as PstReadError where ndb.recovers {
+                            // In recovery, a level that can't be read loses only the records under it.
+                            try ndb.recover(error, by: .leftOut)
+                        }
                     }
                 }
             }

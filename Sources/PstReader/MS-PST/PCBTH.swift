@@ -25,6 +25,8 @@ public struct PCBTH: BTH, CustomDebugStringConvertible {
 
     public let wPropId: UInt16
     public let wPropType: PropertyType
+    /// wPropType as stored. `wPropType` is `.unknown` when this isn't a type [MS-OXCDATA] 2.11.1 defines.
+    public let rawPropType: UInt16
     public let dwValueHnid: HNID
 
     init(dataStream: inout DataStream, type: PstFileType) throws {
@@ -37,6 +39,7 @@ public struct PCBTH: BTH, CustomDebugStringConvertible {
         /// identifies the type of data that is associated with the property. The complete list of property type
         /// values and their data sizes are specified in [MS-OXCDATA] section 2.11.1.
         let wPropTypeRaw: UInt16 = try dataStream.read(endianess: .littleEndian)
+        self.rawPropType = wPropTypeRaw
         if let wPropTypeRaw = PropertyType(rawValue: wPropTypeRaw) {
             self.wPropType = wPropTypeRaw
         } else {

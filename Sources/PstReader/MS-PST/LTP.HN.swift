@@ -69,23 +69,39 @@ public struct Heap {
         public let index: Int
         public let buffer: [UInt8]
         public let rgbidAlloc: [UInt16]
-        
+        /// The block's page map ([MS-PST] 2.3.1.5): its allocation and free counts, and where each allocation
+        /// starts.
+        public let pageMap: HNPAGEMAP
+
         // In first block only
         public let bClientSig: ClientSignature?
         public let hidUserRoot: HID?
         
-        init(index: Int, buffer: [UInt8], rgbidAlloc: [UInt16], bClientSig: ClientSignature, hidUserRoot: HID) {
+        init(index: Int, buffer: [UInt8], pageMap: HNPAGEMAP, bClientSig: ClientSignature, hidUserRoot: HID) {
             self.index = index
             self.buffer = buffer
-            self.rgbidAlloc = rgbidAlloc
+            self.rgbidAlloc = pageMap.rgibAlloc
+            self.pageMap = pageMap
             self.bClientSig = bClientSig
             self.hidUserRoot = hidUserRoot
         }
         
+        /// A block with a page map made from its allocations, with no freed items.
+        init(index: Int, buffer: [UInt8], rgbidAlloc: [UInt16], bClientSig: ClientSignature, hidUserRoot: HID) {
+            let pageMap = HNPAGEMAP(cAlloc: UInt16(max(rgbidAlloc.count - 1, 0)), cFree: 0, rgibAlloc: rgbidAlloc)
+            self.init(index: index, buffer: buffer, pageMap: pageMap, bClientSig: bClientSig, hidUserRoot: hidUserRoot)
+        }
+
+        /// A block with a page map made from its allocations, with no freed items.
         init(index: Int, buffer: [UInt8], rgbidAlloc: [UInt16]) {
+            self.init(index: index, buffer: buffer, pageMap: HNPAGEMAP(cAlloc: UInt16(max(rgbidAlloc.count - 1, 0)), cFree: 0, rgibAlloc: rgbidAlloc))
+        }
+
+        init(index: Int, buffer: [UInt8], pageMap: HNPAGEMAP) {
             self.index = index
             self.buffer = buffer
-            self.rgbidAlloc = rgbidAlloc
+            self.rgbidAlloc = pageMap.rgibAlloc
+            self.pageMap = pageMap
             self.bClientSig = nil
             self.hidUserRoot = nil
         }
@@ -102,7 +118,7 @@ public struct Heap {
                 try bufferDataStream.seek(to: Int(header.ibHnpm))
                 let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
-                let block = HNDataBlock(index: entry.offset, buffer: entry.element, rgbidAlloc: pageMap.rgibAlloc, bClientSig: header.bClientSig, hidUserRoot: header.hidUserRoot)
+                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap, bClientSig: header.bClientSig, hidUserRoot: header.hidUserRoot)
                 blocks.append(block)
             }
             // Blocks 8, 136, then every 128th contains a HNBITMAPHDR
@@ -111,7 +127,7 @@ public struct Heap {
                 try bufferDataStream.seek(to: Int(header.ibHnpm))
                 let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
-                let block = HNDataBlock(index: entry.offset, buffer: entry.element, rgbidAlloc: pageMap.rgibAlloc)
+                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap)
                 blocks.append(block)
             }
             // All other blocks contain a HNPAGEHDR
@@ -120,7 +136,7 @@ public struct Heap {
                 try bufferDataStream.seek(to: Int(header.ibHnpm))
                 let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
-                let block = HNDataBlock(index: entry.offset, buffer: entry.element, rgbidAlloc: pageMap.rgibAlloc)
+                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap)
                 blocks.append(block)
             }
         }
@@ -180,11 +196,14 @@ public struct Heap {
         }
 
         guard let subNodeTree = subNodeTree else {
+            try ndb.missingSubnode(hnid.nid)
             return nil
         }
 
         // A stream over 16 KiB or more of Data shares it, so a large value isn't copied again.
-        let data = try ndb.readSubNodeData(subNodeTree: subNodeTree, nid: hnid.nid)
+        guard let data = try ndb.readSubNodeData(subNodeTree: subNodeTree, nid: hnid.nid) else {
+            return nil
+        }
         var dataStream = DataStream(data)
         return try readFunc(&dataStream, data.count)
     }

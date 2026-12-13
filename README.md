@@ -105,6 +105,10 @@ PstReader checks a file as Outlook does. Its behaviour on damaged files was comp
 - **BTree pages are binary-searched**, as MSPST32 does. The first entry of a branch page covers every key before the second's, so a damaged first key loses nothing.
 - **A table's rows give their object by their `PidTagLtpRowId` cell**, not by the row index's key. MS-PST says the two must match ([MS-PST] 2.3.4.4.1); MSPST32 uses the cell, so a row whose index key is damaged still gives the right folder, message or attachment, and a row without the cell is left out.
 - **A GUID value that isn't 16 bytes** is an error (`invalidPropertySize`).
+- **A value naming a subnode its node doesn't have** is an error when it's read (`noSuchNode`). MSPST32 refuses a message store with one.
+- **A BTH allocation that isn't a whole number of records, or a row matrix in a heap that isn't a whole number of rows,** is an error (`invalidBthAllocation`, `invalidRowMatrixRemainder`). MSPST32 refuses a store whose receive folder table has either. Neither appears in any of the 73 sample files.
+- **A BTH index record whose `hidNextLevel` is 0** is an error (`emptyIndexRecord`): only `hidRoot` may be 0, in an empty BTH ([MS-PST] 2.3.2.1, 2.3.2.2).
+- **An XXBLOCK that names data blocks instead of XBLOCKs** is an error (`dataBlockInXXBlock`), as MSPST32 can't read the data either ([MS-PST] 2.2.2.8.3.2).
 
 **Where PstReader differs from MSPST32:**
 - MSPST32 also rejects a branch page entry whose child page has a `cLevel` that isn't below its own. PstReader doesn't, because Aspose.Email writes files like this (`destination.pst` has a level-3 page below a level-2 one) with intact entries.
@@ -130,7 +134,9 @@ The rules above make PstReader strict by default, which suits code that writes P
 - An entry that's out of order is still found. This applies to the node and block BTrees, subnode trees and property records.
 - A BTree page or BTH header that gives the wrong entry size is read with the size MS-PST requires.
 - A table row without a `PidTagLtpRowId` cell gives its object by the row index's key.
-- A data tree whose `lcbTotal` is wrong returns all of its blocks' data, neither cut short nor padded.
+- A data tree whose `lcbTotal` is wrong returns all of its blocks' data, neither cut short nor padded, and data blocks an XXBLOCK names are read as they are.
+- A BTH or row matrix with a partial record or row at its end gives the whole ones, and a BTH index record that points nowhere loses only the records below it.
+- A value in a subnode that isn't there is left out, and the object's other values are still read.
 
 Each piece of damage read past is listed in `problems`, with the error it would otherwise have been and what was done instead. PstReader reads only what's used, so `problems` grows as more of the file is read. Values read from damaged parts may be wrong.
 
@@ -222,6 +228,63 @@ for row in try hierarchy.rows() {
     print(row.nid, try row.properties.getProperty(id: 0x3001) ?? "")
 }
 ```
+
+### Checking a file
+
+`FileCheck` reads the whole file and lists everything MS-PST says is wrong with it, rather than stopping at the first problem. It's for checking the files a PST writer makes.
+
+```swift
+let check = try FileCheck(contentsOf: url)  // or try file.check()
+for problem in check.problems {
+    print(problem)  // node 0x12D, property 0x3001: invalidColumn(wrongSize(cbData: 8, expected: 4)) ([MS-PST] 2.3.4.2, 2.3.4.4.2)
+}
+```
+
+Each problem gives what's wrong, where it is (the header, a BTree page, a block, a node or a subnode), the property and table row it's in, if any, and the section of MS-PST that gives the rule. Only an unreadable header throws.
+
+**What it checks:**
+
+- **The node database** ([MS-PST] 2.2):
+  - every page's and block's CRC, signature and trailer;
+  - BTree pages: keys in order, inside their parent's range and not repeated, each page one level below its parent, and none reached twice;
+  - pages and blocks inside the file, not overlapping;
+  - every reference to a block finds it, and each block's reference count is one for its BBT entry plus one for each reference, with none left unreferenced;
+  - data trees hold the `lcbTotal` they give, an XXBLOCK's entries are XBLOCKs, and no subnode BTree holds itself.
+- **Heaps, PCs and TCs** ([MS-PST] 2.3):
+  - every PC value and table cell is read, and every value stored in a subnode finds it;
+  - every property's type is one [MS-OXCDATA] defines;
+  - heap page maps, and values of fixed-size types longer than 4 bytes are in allocations of their size;
+  - BTHs: keys in order, allocations holding whole records, no index record pointing nowhere, and no levels in an empty one;
+  - table columns: in tag order, the size their type needs, inside their part of the row, not overlapping, each with its own Cell Existence bit, and `PidTagLtpRowId` and `PidTagLtpRowVer` where they must be, as PtypInteger32;
+  - the Cell Existence Block's size, the row matrix holds whole rows, and the deprecated `hidIndex` is zero;
+  - each row index entry gives its own row, and that row has a `PidTagLtpRowId` cell holding the entry's ID.
+- **The messaging layer** ([MS-PST] 2.4, 2.7):
+  - the nodes every file must have, and the message store's required properties, their types, and the folders its entry IDs name;
+  - each folder's and message's parent is a folder, and other nodes have none;
+  - the properties folders, messages and attachments must have;
+  - each folder's hierarchy, contents and associated contents tables list exactly its children, and each row's copies of their properties match theirs;
+  - each folder's counts of its messages, unread messages and subfolders;
+  - each message's attachment table lists exactly its attachments.
+
+**Where Outlook departs from MS-PST**, the check follows Outlook, so the files Outlook 97's MSPST32 writes check clean:
+
+- MS-PST 2.4.5.1.1 lists `PidTagMessageStatus` as a property every message has, but 2.5.2.3 and 2.5.3.1 say to read it from the folder's contents table, and Outlook stores it only there.
+- MS-PST 2.4.5.3 says every message has a recipient table, but Outlook writes none for a message without recipients.
+
+**Compared with Outlook 97.** The check was run on 4,000 copies of 16 PSTs, each with one random change inside a real structure and its CRCs recomputed, and so was MSPST32:
+
+| What MSPST32 did | Copies | The check found a problem in |
+|---|---|---|
+| Read the file as before | 1,643 | 1,473 |
+| Read different values | 743 | 691 |
+| Read a different structure | 478 | 477 |
+| Lost an object | 550 | 550 |
+| Refused the file | 572 | 571 |
+| Crashed | 14 | 14 |
+
+The one refusal it doesn't report is a change to the stored password, which MSPST32 rightly asks for. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
+
+The check also compares a row's subject with its message's without the prefix marker ([MS-PST] 2.5.3.1.1.1), since some tables leave the marker out. It leaves out `PidTagLtpRowId` and `PidTagLtpRowVer`, which belong to the row, not the object.
 
 ## Upgrading to 2.0.1
 
