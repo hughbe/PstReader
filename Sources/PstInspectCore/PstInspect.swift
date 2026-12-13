@@ -20,7 +20,7 @@ public enum PstInspect: Sendable {
       info                      The file's type, encryption, header and size
       folders                   The folder tree
       messages <folder>         A folder's messages (--associated for its associated contents)
-      message <message>         A message's properties, recipients and attachments
+      message <message>         A message's properties, best body, recipients and attachments
       save-attachment <message> <attachment> --output <path>
                                 Write an attachment's data to a file
       names                     The named-property map
@@ -566,6 +566,17 @@ struct Inspector {
         ]
         if let error = message.propertiesError {
             fields.append(("propertiesError", Self.describe(error)))
+        }
+        // [MS-OXBBODY] The body most like the original, with HTML or text that RTF was made from read out of it.
+        switch message.bestBody {
+        case .html(let html)?:
+            fields.append(("body", .object([("format", .string("html")), ("content", value(html))])))
+        case .text(let text)?:
+            fields.append(("body", .object([("format", .string("text")), ("content", value(text))])))
+        case .rtf(let rtf)?:
+            fields.append(("body", .object([("format", .string("rtf")), ("content", value(rtf))])))
+        case nil:
+            fields.append(("body", .null))
         }
         fields.append(("recipients", .array(message.recipients.map { recipient in
             .object([

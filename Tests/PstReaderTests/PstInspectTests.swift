@@ -9,6 +9,7 @@ import Foundation
 import XCTest
 import MAPI
 import PstInspectCore
+import PstReader
 @testable import PstReader
 
 /// `pstinspect`, run as a library: each command's text and JSON on Outlook 97's samples, whose contents are known,
@@ -166,6 +167,23 @@ final class PstInspectTests: XCTestCase {
         XCTAssertEqual("tagSubject", subject["name"] as? String)
         XCTAssertEqual("Details 0", subject["value"] as? String)
         XCTAssertEqual(true, properties.first { $0["name"] as? String == "tagHasAttachments" }?["value"] as? Bool)
+
+        // The best body, as SwiftMAPI's bestBody gives it.
+        let body = try XCTUnwrap(message["body"] as? [String: Any])
+        let pst = try PstFile(contentsOf: URL(fileURLWithPath: details), password: .ignoreProtection)
+        func folders(_ folder: PstFile.Folder) -> [PstFile.Folder] { [folder] + folder.children.flatMap(folders) }
+        let listed = try XCTUnwrap(folders(try pst.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.first { $0.nid.rawValue == 0x200024 })
+        let expected = try XCTUnwrap(try listed.getMessageDetails().bestBody)
+        switch expected {
+        case .html(let html):
+            XCTAssertEqual("html", body["format"] as? String)
+            XCTAssertEqual(html, body["content"] as? String)
+        case .text(let text):
+            XCTAssertEqual("text", body["format"] as? String)
+            XCTAssertEqual(text, body["content"] as? String)
+        case .rtf:
+            XCTAssertEqual("rtf", body["format"] as? String)
+        }
 
         let recipients = try XCTUnwrap(message["recipients"] as? [[String: Any]])
         XCTAssertEqual(8, recipients.count)

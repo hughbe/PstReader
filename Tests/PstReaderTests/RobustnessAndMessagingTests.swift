@@ -283,7 +283,7 @@ final class RobustnessAndMessagingTests: XCTestCase {
         }
     }
 
-    /// PidTagHtml is in the PidTagInternetCodepage code page, which isn't always UTF-8.
+    /// PidTagHtml is in the PidTagInternetCodepage code page, which isn't always UTF-8. SwiftMAPI's htmlBody decodes it.
     func testHtmlBodyUsesInternetCodepage() throws {
         let pst = try PstFile(data: try getData(name: "Outlook_enc"), password: .ignoreProtection)
         let root = try XCTUnwrap(pst.rootFolder)
@@ -292,7 +292,7 @@ final class RobustnessAndMessagingTests: XCTestCase {
         for folder in allFolders(root) where !folder.isSearchFolder {
             for message in try folder.getMessages() {
                 let details = try message.getMessageDetails()
-                guard let html = details.bodyHtmlString, details.internetCodepage == 1252 else {
+                guard details.bodyHtml != nil, let html = details.htmlBody, details.internetCodepage == 1252 else {
                     continue
                 }
 

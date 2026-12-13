@@ -14,6 +14,27 @@ import PstReader
 /// The README's examples, as written. They must compile against the public API, and the attachment example runs on a
 /// sample file.
 final class ReadmeExampleTests: XCTestCase {
+    private func bodiesExample(listed: PstFile.Message) throws {
+        let message = try listed.getMessageDetails()
+        switch message.bestBody {
+        case .html(let html)?:
+            print(html)
+        case .text(let text)?:
+            print(text)
+        case .rtf(let rtf)?:
+            print(rtf.count, "bytes of RTF")
+        case nil:
+            print("No body")
+        }
+    }
+
+    func testBodiesExampleRuns() throws {
+        let pst = try PstFile(contentsOf: try getURL(name: "outlook97_many_messages"))
+        func folders(_ folder: PstFile.Folder) -> [PstFile.Folder] { [folder] + folder.children.flatMap(folders) }
+        let message = try XCTUnwrap(folders(try pst.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.first)
+        try bodiesExample(listed: message)
+    }
+
     private func basicExample() throws {
         let file = try PstFile(contentsOf: URL(fileURLWithPath: "<path-to-file>.pst"))
         if let rootFolder = file.rootFolder {

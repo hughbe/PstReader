@@ -17,8 +17,7 @@ let package = Package(
         .package(url: "https://github.com/hughbe/DataStream", from: "2.1.2"),
         // The versions whose types are Sendable.
         .package(url: "https://github.com/hughbe/WindowsDataTypes", from: "1.2.0"),
-        .package(url: "https://github.com/hughbe/SwiftMAPI", from: "2.4.0"),
-        .package(url: "https://github.com/hughbe/CompressedRtf", from: "1.2.0"),
+        .package(url: "https://github.com/hughbe/SwiftMAPI", branch: "best-body"),
     ],
     targets: [
         .target(
@@ -28,7 +27,6 @@ let package = Package(
             name: "PstReader",
             dependencies: [
                 "CPstReader",
-                "CompressedRtf",
                 "DataStream",
                 .product(name: "MAPI", package: "SwiftMAPI"),
                 "WindowsDataTypes",
