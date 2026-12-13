@@ -118,6 +118,27 @@ final class ReadmeExampleTests: XCTestCase {
         XCTAssertEqual(1, try locationExample(message: message))
     }
 
+    /// "Named properties", as written.
+    private func namedPropertiesExample(file: PstFile, message: PstFile.Message) throws -> UInt16? {
+        let map = try file.namedPropertyMap()
+        for id in message.properties.propertyIds where id >= 0x8000 {
+            print(String(id, radix: 16), map.name(of: id) as Any)
+        }
+        let keywords = map.id(of: NamedProperty(set: .publicStrings, name: "Keywords"))
+        for entry in map.entries {
+            print(entry.id, entry.nameid, entry.name as Any, entry.nameError as Any)
+        }
+        return keywords
+    }
+
+    func testNamedPropertiesExampleRuns() throws {
+        let file = try PstFile(data: try getData(name: "sample2"))
+        func folders(_ folder: PstFile.Folder) -> [PstFile.Folder] { [folder] + folder.children.flatMap(folders) }
+        let messages = folders(try file.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.compactMap { try? $0.getMessageDetails() }
+        let message = try XCTUnwrap(messages.first { $0.properties.propertyIds.contains { $0 >= 0x8000 } })
+        XCTAssertNotNil(try namedPropertiesExample(file: file, message: message))
+    }
+
     private func structureExample(url: URL) throws {
         let file = try PstFile(contentsOf: url)
         let nodeDatabase = file.nodeDatabase

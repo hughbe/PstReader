@@ -141,6 +141,7 @@ The rules above make PstReader strict by default, which suits code that writes P
 - A BTH or row matrix with a partial record or row at its end gives the whole ones, and a BTH index record that points nowhere loses only the records below it.
 - A value in a subnode that isn't there is left out, and the object's other values are still read.
 - A damaged first PMap, or an `fAMapValid` MS-PST doesn't define, is ignored. The AMaps are then taken as invalid.
+- A Name-to-ID-Map whose bucket count MS-PST doesn't allow is read, and names are found in it by searching. A string name of odd length is read as MSPST32 reads it, with the next byte as its last character's high byte.
 
 Each piece of damage read past is listed in `problems`, with the error it would otherwise have been and what was done instead. PstReader reads only what's used, so `problems` grows as more of the file is read. Values read from damaged parts may be wrong.
 
@@ -202,6 +203,34 @@ if let location = try message.properties.location(id: 0x0037) {  // PidTagSubjec
 - `location.unfilled` counts zero bytes at the end of a value that aren't in the file, which a data tree with a damaged `lcbTotal` adds.
 
 Every stored value PstReader returns as stored, of every folder, message, contents table row, recipient, attachment and embedded message in the 73 sample files was read back from the bytes its location gives: 558,307 values. All but 4 decode, independently of the reader, to the value the reader returns. The 4 are in `pstreadertests@outlook.com.ost`: contents table rows whose `PidTagSentRepresentingName` cell names an allocation holding a conversation index, which isn't valid UTF-16. The reader reads those same bytes, and returns an empty string for them.
+
+### Named properties
+
+Properties with IDs 0x8000 and up are named properties: each file gives them its own IDs, and its Name-to-ID-Map ([MS-PST] 2.4.7) maps each ID to a name, which is a GUID and either a number or a string. `getProperty(name:)`, and SwiftMAPI's accessors for named properties such as `appointmentStartWhole`, look IDs up in it. `file.namedPropertyMap()` gives the map itself:
+
+```swift
+let map = try file.namedPropertyMap()
+for id in message.properties.propertyIds where id >= 0x8000 {
+    print(String(id, radix: 16), map.name(of: id) as Any)
+}
+let keywords = map.id(of: NamedProperty(set: .publicStrings, name: "Keywords"))
+for entry in map.entries {
+    print(entry.id, entry.nameid, entry.name as Any, entry.nameError as Any)
+}
+```
+
+- **An ID's name** is the entry at its position in the Entry Stream, as in MSPST32: ID 0x8000 is the first entry.
+- **A name's ID** is looked up in the hash table, as MS-PST describes, and a record found there is used only if the entry it names has that name. Otherwise the Entry Stream is searched, so a name is found even when the hash table is wrong.
+- **The map as stored:** `map.guids`, `map.stringStream` and `map.buckets` are its GUID Stream, String Stream and hash buckets. Each entry's `nameid` is its record as stored, and `hashRecord` is the record the hash table should hold for it. `NamedPropertyMap.bucket(of:count:)` gives the bucket a record belongs in.
+- **An entry whose name can't be read** has `nameError` instead: a GUID index past the GUID Stream, a numeric name without a GUID, or a string outside the String Stream, not on a 4-byte boundary, or of odd length. Only that entry is lost.
+- **A bucket count MS-PST doesn't allow** makes `namedPropertyMap()` throw, as no name can be hashed. MSPST32 then finds no name, and looks up no ID. `.recover` reads such a map.
+
+**Compared with Outlook 97.** In seven undamaged ANSI PSTs, every name and ID PstReader reads matched MSPST32's `GetNamesFromIDs` and `GetIDsFromNames`, in both directions: 1,311 named properties. The two were also compared on 39 copies of two of those files, each with one change to the map and its block's CRC recomputed. MSPST32 neither crashed nor hung on any of them. They agree on what each change loses, except here:
+- MSPST32 finds a name only through the hash table. When the hash table is wrong, it doesn't find the name; PstReader does, by searching. The hash table can be wrong because of a damaged record, a bucket count other than the one the records were hashed with, or a string whose CRC no longer matches it.
+- A hash record whose `wPropIdx` names another entry gives MSPST32 that entry's ID, even an ID past the end of the Entry Stream. PstReader ignores the record.
+- When MSPST32 lists every named property, it lists an entry whose `wPropIdx` isn't its position under `0x8000 + wPropIdx`. Yet looking up that ID doesn't find the entry, and looking up its position does. PstReader always uses the position.
+- When any entry's name can't be read, MSPST32 can't list any named property (`MAPI_E_CORRUPT_STORE`), though it still looks up each of the other IDs on its own. PstReader lists the rest.
+- An odd string length is an error. MSPST32 reads the byte after the string too, as `.recover` does.
 
 ### Reading the file's structure
 
@@ -295,7 +324,8 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
   - the properties folders, messages and attachments must have;
   - each folder's hierarchy, contents and associated contents tables list exactly its children, and each row's copies of their properties match theirs;
   - each folder's counts of its messages, unread messages and subfolders;
-  - each message's attachment table lists exactly its attachments.
+  - each message's attachment table lists exactly its attachments;
+  - the Name-to-ID-Map ([MS-PST] 2.4.7): its streams hold whole records, and its bucket count is one MS-PST allows. Each entry's GUID and string are inside their streams, its string is aligned and of even length, and its `wPropIdx` is its position. No name is stored twice, and the hash table holds exactly one record for each entry, in the bucket the record hashes to. Two writers break the hash table's rules: Aspose.Email stores two records with the wrong `wPropIdx`, and the writer of `enron.pst` and `albert_meyers_000_1_1.pst` put string names' records in the bucket of their string's offset rather than its CRC.
 
 **Where Outlook departs from MS-PST**, the check follows Outlook, so the files Outlook 97's MSPST32 writes check clean:
 
@@ -327,6 +357,7 @@ The check also compares a row's subject with its message's without the prefix ma
 - **Errors:** `PstReadError` has new cases, so a `switch` over it needs a `default` or cases for `invalidCEntMax`, `entryOutOfOrder`, `missingRowID` and `subnodeTreeNotFound`. `invalidLcbTotal`'s second value is now `capacity:`, the most the data tree can hold, where it was `actual:`.
 - **Messages:** a message's `folder` is optional, since a recovered message's folder is often unknown. A message in a folder, or embedded in one, still has it.
 - **Value locations:** `PropertiesReader` gains `location(id:)` and `isCalculated(id:)`. `HID` is now `Hashable`. Nothing that existed changes.
+- **Named properties:** `file.namedPropertyMap()` gives the Name-to-ID-Map, and `NAMEID` is public. `PstReadError` gains `invalidNamedProperty`, and `FileCheck.Kind` gains `namedPropertyMap`. A map whose bucket count MS-PST doesn't allow is now refused, so `getProperty(name:)` finds no name in such a file, as MSPST32 finds none; `.recover` reads it.
 - **Allocation maps:** a file whose first PMap's trailer is damaged is now refused, with `invalidPageMap`, as MSPST32 refuses it. `ROOT.fAMapValid` is `.invalid` for a value MS-PST doesn't define, which only `.recover` reads past; `fAMapValidRawValue` is the byte as stored.
 
 ## Upgrading from 1.x

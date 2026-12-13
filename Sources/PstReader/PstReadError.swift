@@ -52,6 +52,8 @@ public enum PstReadError: Error, Hashable {
     case invalidPropertySize(expected: UInt8, actual: UInt8)
     
     case missingProperty(property: PstPropertyId)
+    /// A named property's name can't be read from the Name-to-ID-Map ([MS-PST] 2.4.7).
+    case invalidNamedProperty(NamedPropertyProblem)
     
     case noSuchNode(nid: UInt32)
     /// A B-tree, subnode tree or property context's entry, with this key, is out of order, so a binary search
