@@ -16,9 +16,13 @@ jobs:
         run: swift test
 
   # Off Apple platforms the locks use NSLock and the cipher plain C, which only this job builds and tests.
+  # Swift 6.0 is the oldest Swift that builds PstReader.
   linux:
     runs-on: ubuntu-latest
-    container: swift:6.4-noble
+    strategy:
+      matrix:
+        swift: ["6.0", "6.4"]
+    container: swift:${{ matrix.swift }}-noble
     steps:
       - name: Install zlib
         run: apt-get update && apt-get install -y zlib1g-dev
@@ -28,10 +32,10 @@ jobs:
       - name: Test
         run: swift test
 
-  # PstReader says a file can be read from several threads at once. The thread sanitizer checks the tests that do.
+  # PstReader says a file can be read from several threads or tasks at once. The thread sanitizer checks the tests that do.
   thread-sanitizer:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Test with the thread sanitizer
-        run: swift test --sanitize=thread --filter LazyAndConcurrentReadingTests
+        run: swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"

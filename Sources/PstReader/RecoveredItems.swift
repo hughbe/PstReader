@@ -91,7 +91,7 @@ public extension PstFile {
 }
 
 /// What `PstFile.recoverDeletedItems()` found.
-public struct RecoveredItems {
+public struct RecoveredItems: Sendable {
     /// The blocks the BBT doesn't reference, and the PCs and TCs read from them.
     public let carving: Carving
     /// The messages recovered, with their recipients and attachments, in the order their data is in the file. A
@@ -108,7 +108,7 @@ public struct RecoveredItems {
     public let others: [Object]
 
     /// Whether a recovered object is gone from the file, or an earlier version of one that's still there.
-    public enum Status: Equatable {
+    public enum Status: Equatable, Sendable {
         /// Nothing in the file is this object now. For a message, no message in the file has its search key; for
         /// anything else, the node it belonged to is gone.
         case deleted
@@ -121,7 +121,7 @@ public struct RecoveredItems {
     }
 
     /// A recovered message.
-    public struct Message {
+    public struct Message: Sendable {
         /// The message, as its PC and subnodes have it.
         public let message: PstFile.Message
         /// The PC it was read from.
@@ -131,7 +131,7 @@ public struct RecoveredItems {
     }
 
     /// A recovered folder, attachment or other object.
-    public struct Object {
+    public struct Object: Sendable {
         /// The PC it was read from, with its properties.
         public let recovered: RecoveredPropertyContext
         /// Whether it was deleted, or is an earlier version of an object still in the file.

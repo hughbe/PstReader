@@ -14,7 +14,7 @@ import MAPI
 /// [MS-PST] 2.6.1.3.1: the node database is never changed in place. A changed node's data is written to new blocks,
 /// and the old ones are only dropped from the BBT, so they stay in the file until their space is used again. So do
 /// the blocks of a deleted message or folder.
-public struct CarvedBlock: Hashable, CustomStringConvertible {
+public struct CarvedBlock: Hashable, CustomStringConvertible, Sendable {
     /// The block's ID, from its trailer.
     public let bid: BID
     /// Where the block starts in the file.
@@ -63,7 +63,7 @@ public struct CarvedBlock: Hashable, CustomStringConvertible {
 /// Each recovered PC or TC is a node's data that the file no longer refers to: a deleted message, folder or
 /// attachment, or an older version of one that's since been changed. BIDs only increase ([MS-PST] 2.2.2.2), so of two
 /// copies of the same object, the one with the higher BID was written later.
-public final class Carving {
+public final class Carving: Sendable {
     /// The blocks the BBT doesn't reference, in the order they're in the file.
     public let blocks: [CarvedBlock]
     /// A view of the node database that also finds these blocks by BID, so a data tree or subnode BTree made of
@@ -251,7 +251,7 @@ struct SubnodeIndex {
 }
 
 /// A property context read from a carved heap.
-public struct RecoveredPropertyContext {
+public struct RecoveredPropertyContext: Sendable {
     /// The heap's first block.
     public let block: CarvedBlock
     /// The PC, read from the carved blocks. Its values in subnodes can be read only if `subnodeBid` was found;
@@ -266,7 +266,7 @@ public struct RecoveredPropertyContext {
     public let subnodesFoundBy: SubnodeSource?
 
     /// How a recovered PC's subnode BTree was found.
-    public enum SubnodeSource: Equatable {
+    public enum SubnodeSource: Equatable, Sendable {
         /// The node's entry, left in an unused slot of the NBT, names it.
         case nodeEntry
         /// It's the only carved subnode BTree that holds every subnode the PC's records refer to. This is inferred,
@@ -279,7 +279,7 @@ public struct RecoveredPropertyContext {
 }
 
 /// A table context read from a carved heap.
-public struct RecoveredTableContext {
+public struct RecoveredTableContext: Sendable {
     /// The heap's first block.
     public let block: CarvedBlock
     /// The TC, read from the carved blocks.

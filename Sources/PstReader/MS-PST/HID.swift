@@ -21,7 +21,7 @@ import MAPI
 /// [MS-PST] 2.3.1.1 HID
 /// An HID is a 4-byte value that identifies an item allocated from the heap. The value is unique only
 /// within the heap itself. The following is the structure of an HID.
-public struct HID: Hashable {
+public struct HID: Hashable, Sendable {
     public let wValue1: UInt16
     public let wValue2: UInt16
     public let hidType: NIDType

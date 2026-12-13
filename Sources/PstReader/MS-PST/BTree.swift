@@ -78,7 +78,9 @@ internal struct BTree<T> : CustomDebugStringConvertible where T: TreeNode {
 }
 
 /// The only thing that a tree node must have is a key
-internal class TreeNode: CustomDebugStringConvertible {
+/// Safe to share between threads: a node is changed only while it's being built, before anything else can see it,
+/// except the NBT's and BBT's deferred pages, which a lookup reads in while holding `NodeDatabase`'s lock.
+internal class TreeNode: CustomDebugStringConvertible, @unchecked Sendable {
     var key: UInt64
     
     public init(key: UInt64) {
@@ -91,7 +93,7 @@ internal class TreeNode: CustomDebugStringConvertible {
 }
 
 /// Non-terminal tree nodes have children
-internal class TreeIntermediate: TreeNode {
+internal class TreeIntermediate: TreeNode, @unchecked Sendable {
     var children: [TreeNode] = []
     /// The page holding this subtree's entries, when it hasn't been read yet.
     var pageRef: BREF? = nil
@@ -116,7 +118,7 @@ internal class TreeIntermediate: TreeNode {
     }
 }
 
-internal class Node: TreeNode {
+internal class Node: TreeNode, @unchecked Sendable {
     public var type: NIDType
     public var dataBid: BID
     public var subDataBid: BID
@@ -151,7 +153,7 @@ internal class Node: TreeNode {
     }
 }
 
-internal class Block: TreeNode {
+internal class Block: TreeNode, @unchecked Sendable {
     var bid: BID
     var offset: IB
     var length: UInt16

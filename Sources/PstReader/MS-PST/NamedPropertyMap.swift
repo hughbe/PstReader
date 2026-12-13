@@ -25,9 +25,9 @@ import WindowsDataTypes
 ///
 /// An entry whose name can't be read keeps its `NAMEID` and an error, and only that entry's name is lost, as only
 /// that entry's lookups fail in MSPST32.
-public struct NamedPropertyMap {
+public struct NamedPropertyMap: Sendable {
     /// [MS-PST] 2.4.7.3: one record of the Entry Stream.
-    public struct Entry {
+    public struct Entry: Sendable {
         /// The record as stored.
         public let nameid: NAMEID
         /// The property's ID: 0x8000 plus the entry's position in the Entry Stream.
@@ -286,7 +286,7 @@ public struct NamedPropertyMap {
 }
 
 /// What's wrong with the Name-to-ID-Map ([MS-PST] 2.4.7).
-public enum NamedPropertyProblem: Error, Hashable {
+public enum NamedPropertyProblem: Error, Hashable, Sendable {
     /// `wGuid` is 3 or more, and past the GUID Stream's end ([MS-PST] 2.4.7.1).
     case guidNotInStream(wGuid: UInt16)
     /// A numeric name has `wGuid` 0, NAMEID_GUID_NONE, which only a string name may have ([MS-PST] 2.4.7.1).

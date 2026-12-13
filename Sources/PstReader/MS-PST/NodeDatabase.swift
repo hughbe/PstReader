@@ -32,7 +32,9 @@ import MAPI
 /// `PstFile.nodeDatabase` gives a file's node database. Through it, every node, block and BTree page of the file can
 /// be looked up and read as it is stored, which the messaging layer (`PstFile`) and the LTP layer (`Heap`,
 /// `PropertyContext`, `TableContext`) are built on.
-public final class NodeDatabase {
+/// Safe to share between threads: each read takes its own copy of `dataStream`, and the BTrees, the blocks
+/// checked so far and the problems found are only read and written while holding `lock` or `problemLock`.
+public final class NodeDatabase: @unchecked Sendable {
     /// The file's layout: ANSI, Unicode, or the 4 KiB Unicode layout of newer OSTs.
     public var type: PstFileType {
         return header.type
@@ -52,7 +54,7 @@ public final class NodeDatabase {
     /// Whether a BTree page below the root is read only when a lookup first needs it, rather than when the file is
     /// opened. Opening then takes the same time however large the file is, and only the pages that are needed are
     /// ever read. A damaged page is reported when a lookup needs it, either way.
-    var deferReadingNodes = true
+    let deferReadingNodes: Bool
     /// Whether to check the header's CRCs and the file's size, and each page and block trailer's BID, size
     /// and CRC, as Outlook does. Off, damaged pages and blocks are read as they are.
     private let checksIntegrity: Bool
@@ -78,6 +80,7 @@ public final class NodeDatabase {
     init(dataStream: inout DataStream, checksIntegrity: Bool = true, recovers: Bool = false) throws {
         self.lock = Lock()
         self.carvedBlocks = [:]
+        self.deferReadingNodes = true
         self.dataStream = dataStream
         self.checksIntegrity = checksIntegrity
         self.recovers = recovers

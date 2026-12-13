@@ -17,7 +17,7 @@ import MAPI
 /// subnodes that a node can reference by chaining SLBLOCKS.
 /// [MS-PST] 2.2.2.8.3.3.2.1 SIENTRY (Intermediate Block Entry)
 /// SIENTRY are intermediate records that point to SLBLOCKs.
-public struct SIENTRY: CustomDebugStringConvertible {
+public struct SIENTRY: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let nid: NID
     public let dwNidPadding: UInt32?

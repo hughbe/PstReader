@@ -15,7 +15,7 @@ import DataStream
 /// An SLBLOCK is a block that contains an array of SLENTRYs. It is used to reference the subnodes of a
 /// node.
 /// [MS-PST] 2.2.2.8.3.3.1.2 SLBLOCK
-public struct SLBLOCK: CustomDebugStringConvertible {
+public struct SLBLOCK: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let btype: UInt8
     public let cLevel: UInt8

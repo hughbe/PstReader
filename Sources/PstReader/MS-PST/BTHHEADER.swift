@@ -18,7 +18,7 @@ import DataStream
 /// [MS-PST] 2.3.2.1 BTHHEADER
 /// The BTHHEADER contains the BTH metadata, which instructs the reader how to access the other
 /// objects of the BTH structure.
-public struct BTHHEADER: CustomDebugStringConvertible {
+public struct BTHHEADER: CustomDebugStringConvertible, Sendable {
     /// MUST be bTypeBTH (0xB5). `LTP.BTreeOnHeap` checks it, and the sizes, so recovery can read past them.
     public let bType: UInt8
     public let cbKey: UInt8

@@ -5,7 +5,7 @@
 //  Created by Hugh Bellamy on 20/10/2020.
 //
 
-public enum PstFileType {
+public enum PstFileType: Sendable {
     case ansi
     case unicode
     case unicode4K

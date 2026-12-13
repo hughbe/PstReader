@@ -83,9 +83,9 @@ internal enum CalculatedProperties {
         let ipmSubtree: NID?
         let isUnicode: Bool
         /// The node's parent NID from the node BTree, or nil if it isn't a node there.
-        let parentOf: (NID) -> NID?
+        let parentOf: @Sendable (NID) -> NID?
 
-        init(providerUid: Data?, storeEntryId: Data?, hasSearches: Bool, ipmSubtree: NID?, isUnicode: Bool, parentOf: @escaping (NID) -> NID?) {
+        init(providerUid: Data?, storeEntryId: Data?, hasSearches: Bool, ipmSubtree: NID?, isUnicode: Bool, parentOf: @escaping @Sendable (NID) -> NID?) {
             self.providerUid = providerUid
             self.storeEntryId = storeEntryId
             self.hasSearches = hasSearches
@@ -158,15 +158,15 @@ internal enum CalculatedProperties {
     /// Collects calculated properties, keeping any the file stores.
     private struct Builder {
         let properties: PropertiesReader
-        var listed: [UInt16: () throws -> Any?] = [:]
-        var unlisted: [UInt16: () throws -> Any?] = [:]
+        var listed: [UInt16: @Sendable () throws -> Any?] = [:]
+        var unlisted: [UInt16: @Sendable () throws -> Any?] = [:]
 
         init(_ properties: PropertiesReader) {
             self.properties = properties
         }
 
         /// Adds a property listed in enumerations (List behavior ALWAYS), unless it's stored.
-        mutating func always(_ id: UInt16, _ value: @escaping () throws -> Any?) {
+        mutating func always(_ id: UInt16, _ value: @escaping @Sendable () throws -> Any?) {
             if !properties.hasProperty(id: id) {
                 listed[id] = value
             }
@@ -174,14 +174,14 @@ internal enum CalculatedProperties {
 
         /// Adds a property that can be read but isn't listed (List behavior NEVER, or ALLOW for a
         /// property that isn't stored), unless it's stored.
-        mutating func never(_ id: UInt16, _ value: @escaping () throws -> Any?) {
+        mutating func never(_ id: UInt16, _ value: @escaping @Sendable () throws -> Any?) {
             if !properties.hasProperty(id: id) {
                 unlisted[id] = value
             }
         }
 
         /// Replaces a stored property with a value calculated from it.
-        mutating func replace(_ id: UInt16, _ value: @escaping () throws -> Any?) {
+        mutating func replace(_ id: UInt16, _ value: @escaping @Sendable () throws -> Any?) {
             listed[id] = value
         }
 
@@ -257,7 +257,7 @@ internal enum CalculatedProperties {
             }
         }
 
-        let isDescendant = { store.isIpmSubtreeDescendant(nid) }
+        let isDescendant: @Sendable () -> Bool = { store.isIpmSubtreeDescendant(nid) }
         builder.never(pstIpmsubTreeDescendant) { isDescendant() }
         return builder.build()
     }
@@ -267,7 +267,7 @@ internal enum CalculatedProperties {
     /// - isEmbedded: an embedded message has no node in the node BTree, so no parent EntryID.
     /// - messageStatus: PidTagMessageStatus from the row of the parent folder's contents table
     ///   (SPGET_MSGSTATUS), when the message came from one.
-    static func message(_ properties: PropertiesReader, store: Store, nid: NID, isEmbedded: Bool, messageStatus: (() throws -> Any?)?) -> PropertiesReader {
+    static func message(_ properties: PropertiesReader, store: Store, nid: NID, isEmbedded: Bool, messageStatus: (@Sendable () throws -> Any?)?) -> PropertiesReader {
         var builder = Builder(properties)
         addCommon(&builder, store: store, objectType: .message, nid: nid, parent: isEmbedded ? nil : store.parentOf(nid))
         if let providerUid = store.providerUid {
@@ -279,7 +279,7 @@ internal enum CalculatedProperties {
         if properties.hasProperty(id: subject) {
             // Split once, for all three.
             let split = Cached<SubjectParts?>()
-            let parts = { () throws -> SubjectParts? in
+            let parts: @Sendable () throws -> SubjectParts? = {
                 try split.get { (try properties.getProperty(id: subject) as? String).map(SubjectParts.init(stored:)) }
             }
             builder.replace(subject) { try parts()?.subject }

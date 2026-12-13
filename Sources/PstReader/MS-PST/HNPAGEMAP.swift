@@ -26,7 +26,7 @@ import DataStream
 /// The HNPAGEMAP structure contains the information about the allocations in the page. The
 /// HNPAGEMAP is located using the ibHnpm field in the HNHDR, HNPAGEHDR and HNBITMAPHDR
 /// records.
-public struct HNPAGEMAP: CustomDebugStringConvertible {
+public struct HNPAGEMAP: CustomDebugStringConvertible, Sendable {
     public let cAlloc: UInt16
     public let cFree: UInt16
     public let rgibAlloc: [UInt16]

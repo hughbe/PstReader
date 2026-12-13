@@ -23,7 +23,7 @@ import MAPI
 /// An HNID that refers to an HID indicates that the item is stored in the data block. An HNID that refers
 /// to an NID indicates that the item is stored in the subnode block, and the NID is the local NID under
 /// the subnode where the raw data is located.
-public struct HNID {
+public struct HNID: Sendable {
     private let type: PstFileType
     public let wValue1: UInt16
     public let wValue2: UInt16

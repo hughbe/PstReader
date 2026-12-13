@@ -19,7 +19,7 @@ import DataStream
 /// Index records do not contain actual data, but point to other index records or leaf records. The format
 /// of the intermediate index record is as follows. The number of index records can be determined based
 /// on the size of the heap allocation.
-public struct IntermediateBTH: CustomDebugStringConvertible {
+public struct IntermediateBTH: CustomDebugStringConvertible, Sendable {
     public let key: [UInt8]
     public let hidNextLevel: HID
 

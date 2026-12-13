@@ -10,7 +10,7 @@ import Foundation
 
 /// A map page: an AMap, PMap or FMap ([MS-PST] 2.2.2.7.2, 2.2.2.7.3, 2.2.2.7.5), as it's stored. Its trailer's
 /// fields are read as they are, so a damaged one can still be inspected.
-public struct MapPage {
+public struct MapPage: Sendable {
     /// What the page should be, from where it is in the file.
     public let expectedType: PageType
     /// Where the page starts in the file.
@@ -43,7 +43,7 @@ public struct MapPage {
 }
 
 /// An AMap: which units of its data section are allocated ([MS-PST] 2.2.2.7.2).
-public struct AllocationMap {
+public struct AllocationMap: Sendable {
     /// The AMap page itself.
     public let page: MapPage
     /// The data section the AMap maps, which starts with the AMap itself. The last AMap's section may run past the
@@ -64,7 +64,7 @@ public struct AllocationMap {
 }
 
 /// Whether a range of the file is marked as allocated.
-public enum Allocation: Equatable {
+public enum Allocation: Equatable, Sendable {
     /// Every unit the range touches is allocated.
     case allocated
     /// No unit it touches is allocated: the space is free, and could be reused at any time.
@@ -78,7 +78,7 @@ public enum Allocation: Equatable {
 
 /// The DList ([MS-PST] 2.2.2.7.4): AMaps with the most free space first. It's optional, may be stale, and MUST NOT
 /// be used if its CRC is wrong.
-public struct DensityList {
+public struct DensityList: Sendable {
     /// The page's offset: 0x4200.
     public let offset: UInt64
     public let bFlags: UInt8
@@ -90,7 +90,7 @@ public struct DensityList {
 }
 
 /// The file's allocation maps.
-public struct AllocationMaps {
+public struct AllocationMaps: Sendable {
     /// The header's fAMapValid: whether the AMaps can be trusted ([MS-PST] 2.2.2.5, 2.6.1.3.7). When they can't,
     /// `allocation(of:)` is `.unknown` everywhere.
     public let areValid: Bool

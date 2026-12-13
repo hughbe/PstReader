@@ -10,7 +10,7 @@ import Foundation
 import MAPI
 
 /// A node: an entry of the NBT ([MS-PST] 2.2.2.7.7.4), or of a node's subnode BTree (an SLENTRY, 2.2.2.8.3.3.1.1).
-public struct NodeEntry: Hashable, CustomStringConvertible {
+public struct NodeEntry: Hashable, CustomStringConvertible, Sendable {
     /// The node's ID. Within a subnode BTree it's unique only among that node's subnodes.
     public let nid: NID
     /// The block holding the node's data, or the root of the data tree holding it.
@@ -41,7 +41,7 @@ public struct NodeEntry: Hashable, CustomStringConvertible {
 }
 
 /// A block: an entry of the BBT ([MS-PST] 2.2.2.7.7.3).
-public struct BlockEntry: Hashable, CustomStringConvertible {
+public struct BlockEntry: Hashable, CustomStringConvertible, Sendable {
     /// The block's ID. Its i bit says whether it's an internal block (an XBLOCK, XXBLOCK, SLBLOCK or SIBLOCK) rather
     /// than a data block.
     public let bid: BID
@@ -75,7 +75,7 @@ public struct BlockEntry: Hashable, CustomStringConvertible {
 }
 
 /// A page of the NBT or BBT ([MS-PST] 2.2.2.7.7.1).
-public struct BTreePage {
+public struct BTreePage: Sendable {
     /// Where the page starts in the file.
     public let offset: UInt64
     /// The page's ID, as the page that points to it gives it.
@@ -92,7 +92,7 @@ public struct BTreePage {
 
     /// A page's entries: an intermediate page's point to the pages below it, and a leaf page's are the NBT's nodes
     /// or the BBT's blocks.
-    public enum Entries {
+    public enum Entries: Sendable {
         case intermediate([BTENTRY])
         case nodes([NBTENTRY])
         case blocks([BBTENTRY])
@@ -108,7 +108,7 @@ public struct BTreePage {
 }
 
 /// The blocks a data tree is made of ([MS-PST] 2.2.2.8.3.1, 2.2.2.8.3.2).
-public struct DataTree {
+public struct DataTree: Sendable {
     /// The tree's first block: a data block, or the XBLOCK or XXBLOCK the rest hang from.
     public let root: BlockEntry
     /// How many bytes the tree's XBLOCK or XXBLOCK says its data blocks hold, if its root is one.
@@ -120,7 +120,7 @@ public struct DataTree {
 }
 
 /// A node's subnode BTree ([MS-PST] 2.2.2.8.3.3): the subnodes that hold its larger values and its tables.
-public struct SubnodeTree {
+public struct SubnodeTree: Sendable {
     let tree: BTree<Node>
 
     /// The subnodes, in order.

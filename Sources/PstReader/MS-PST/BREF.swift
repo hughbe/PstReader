@@ -9,7 +9,7 @@ import DataStream
 
 /// [MS-PST] 2.2.2.4 BREF
 /// The BREF is a record that maps a BID to its absolute file offset location.
-public struct BREF: CustomDebugStringConvertible {
+public struct BREF: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let bid: BID
     public let ib: IB

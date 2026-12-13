@@ -12,7 +12,7 @@ import MAPI
 /// The TCOLDESC structure describes a single column in the TC, which includes metadata about the size
 /// of the data associated with this column, as well as whether a column exists, and how to locate the
 /// column data from the Row Matrix.
-public struct TCOLDESC: CustomDebugStringConvertible {
+public struct TCOLDESC: CustomDebugStringConvertible, Sendable {
     public let tag: PropertyTag
     public let ibData: UInt16
     public let cbData: UInt8

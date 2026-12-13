@@ -13,7 +13,7 @@ import MAPI
 /// A block's data is what the block stores, decoded ([MS-PST] 5.1, 5.2) and, in the 4 KiB layout, inflated. So
 /// `range` is in the bytes `NodeDatabase.data(_:)` returns for `bid`. When the block isn't compressed, the same bytes
 /// are at `fileRange` in the file, encoded with the file's cipher.
-public struct ByteSpan: Hashable, CustomStringConvertible {
+public struct ByteSpan: Hashable, CustomStringConvertible, Sendable {
     /// The data block's ID.
     public let bid: BID
     /// Where the block starts in the file.
@@ -61,8 +61,8 @@ public struct ByteSpan: Hashable, CustomStringConvertible {
 ///
 /// A PC record ([MS-PST] 2.3.3.3) holds a value of 4 bytes or fewer itself, and a table cell ([MS-PST] 2.3.4.4.2)
 /// one of 8 bytes or fewer; any other value is in a heap allocation or a subnode the record or cell names.
-public struct ValueLocation: Hashable, CustomStringConvertible {
-    public enum Storage: Hashable {
+public struct ValueLocation: Hashable, CustomStringConvertible, Sendable {
+    public enum Storage: Hashable, Sendable {
         /// The PC record holds the value.
         case inRecord
         /// The table cell holds the value.

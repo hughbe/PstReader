@@ -15,7 +15,7 @@ import DataStream
 /// An SIBLOCK is a block that contains an array of SIENTRYs. It is used to extend the number of
 /// subnodes that a node can reference by chaining SLBLOCKS.
 /// [MS-PST] 2.2.2.8.3.3.2.2 SIBLOCK
-public struct SIBLOCK: CustomDebugStringConvertible {
+public struct SIBLOCK: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let btype: UInt8
     public let cLevel: UInt8

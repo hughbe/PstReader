@@ -17,7 +17,7 @@ import MAPI
 /// node.
 /// [MS-PST] 2.2.2.8.3.3.1.1 SLENTRY (Leaf Block Entry)
 /// SLENTRY are records that refer to internal subnodes of a node.
-public struct SLENTRY: CustomDebugStringConvertible {
+public struct SLENTRY: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let nid: NID
     public let dwNidPadding: UInt32?

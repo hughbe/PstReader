@@ -18,7 +18,7 @@ import WindowsDataTypes
 /// identifier of the desired property, as the following data structure illustrates.
 ///
 /// `PropertyContext.read(_:nid:in:)` reads a node's or subnode's PC.
-public struct PropertyContext: LTPContext {
+public struct PropertyContext: LTPContext, Sendable {
     /// The stored properties. Each value is decoded when it's read.
     public let properties: PropertiesReader
     let subNodeTree: BTree<Node>?

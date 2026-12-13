@@ -20,7 +20,7 @@ import DataStream
 /// [MS-PST] 2.3.1.2 HNHDR
 /// The HNHDR record resides at the beginning of the first data block in the HN (an HN can span several
 /// blocks), which contains root information about the HN.
-public struct HNHDR: CustomDebugStringConvertible {
+public struct HNHDR: CustomDebugStringConvertible, Sendable {
     public let ibHnpm: UInt16
     public let bSig: UInt8
     public let bClientSig: ClientSignature

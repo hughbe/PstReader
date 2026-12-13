@@ -10,7 +10,7 @@ import DataStream
 /// [MS-PST] 2.2.2.7.7.2 BTENTRY (Intermediate Entries)
 /// BTENTRY records contain a key value (NID or BID) and a reference to a child BTPAGE page in the
 /// BTree.
-public struct BTENTRY: CustomDebugStringConvertible {
+public struct BTENTRY: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let btkey: UInt64
     public let BREF: BREF

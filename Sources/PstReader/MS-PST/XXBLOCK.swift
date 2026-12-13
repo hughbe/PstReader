@@ -17,7 +17,7 @@ import DataStream
 /// The XXBLOCK further expands the data that is associated with a node by using an array of BIDs that
 /// reference XBLOCKs. A BLOCKTRAILER is present at the end of an XXBLOCK, and the end of the
 /// BLOCKTRAILER MUST be aligned on a 64-byte boundary.
-public struct XXBLOCK: CustomDebugStringConvertible {
+public struct XXBLOCK: CustomDebugStringConvertible, Sendable {
     public let type: PstFileType
     public let btype: UInt8
     public let cLevel: UInt8

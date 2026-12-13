@@ -119,7 +119,7 @@ final class CalculatedPropertyTests: XCTestCase {
         }
     }
 
-    private func reader(_ values: [UInt16: Any]) -> PropertiesReader {
+    private func reader(_ values: [UInt16: any Sendable]) -> PropertiesReader {
         return PropertiesReader(propertyFactories: values.mapValues { value in { value } })
     }
 
@@ -151,7 +151,7 @@ final class CalculatedPropertyTests: XCTestCase {
     /// SPGET_MSGSTATUS comes from the contents table, and its List behavior is ALLOW: it's listed only
     /// if the message's PC stores it too. Outlook 97's MSPST32 lists it the same way.
     func testMessageStatusIsListedOnlyIfStored() throws {
-        let status: () throws -> Any? = { Int32(0x2000) }
+        let status: @Sendable () throws -> Any? = { Int32(0x2000) }
         let unstored = CalculatedProperties.message(reader([0x0037: "Hi"]), store: store(), nid: NID(rawValue: 0x200024), isEmbedded: false, messageStatus: status)
         XCTAssertEqual(0x2000, try unstored.getProperty(id: 0x0E17) as? Int32)
         XCTAssertFalse(try unstored.getAllProperties().keys.contains(0x0E17))
