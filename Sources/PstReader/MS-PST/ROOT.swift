@@ -18,7 +18,10 @@ public struct ROOT: CustomDebugStringConvertible {
     public let cbPMapFree: UInt64
     public let BREFNBT: BREF
     public let BREFBBT: BREF
+    /// Whether the AMaps can be trusted. A value MS-PST doesn't define, which reading with `.recover` reads past, is
+    /// taken as `.invalid`; `fAMapValidRawValue` is the byte as stored.
     public let fAMapValid: FAMapValid
+    public let fAMapValidRawValue: UInt8
     public let bReserved: UInt8
     public let wReserved: UInt16
 
@@ -63,12 +66,9 @@ public struct ROOT: CustomDebugStringConvertible {
         /// fAMapValid (1 byte): Indicates whether all of the AMaps in this PST file are valid. For more details,
         /// see section 2.6.1.3.7. This value MUST be set to one of the pre-defined values specified in the
         /// following table.
-        let fAMapValidRaw: UInt8 = try dataStream.read()
-        guard let fAMapValid = FAMapValid(rawValue: fAMapValidRaw) else {
-            throw PstReadError.invalidFAMapValid(fAMapValid: fAMapValidRaw)
-        }
-
-        self.fAMapValid = fAMapValid
+        /// NodeDatabase checks it, so that reading with `.recover` can read past an undefined value.
+        self.fAMapValidRawValue = try dataStream.read()
+        self.fAMapValid = FAMapValid(rawValue: fAMapValidRawValue) ?? .invalid
 
         /// bReserved (1 byte): Implementations SHOULD ignore this value and SHOULD NOT modify it.
         /// Creators of a new PST file MUST initialize this value to zero.<7>

@@ -53,6 +53,19 @@ public struct FileCheck {
     public enum Kind: Hashable {
         /// A structure breaks a rule of [MS-PST] that reading it checks, as the error says.
         case invalid(PstReadError)
+        /// An AMap, PMap or FMap page's trailer isn't what MS-PST requires ([MS-PST] 2.2.2.7.1–2.2.2.7.5).
+        case invalidMapPage(MapPageProblem)
+        /// A header field that describes the allocation maps doesn't match them: `ibAMapLast`, the last AMap's
+        /// offset, or `cbAMapFree`, the free space all the AMaps give ([MS-PST] 2.2.2.5, 2.6.1.1.1).
+        case wrongHeaderValue(field: String, stored: UInt64, expected: UInt64)
+        /// A page or block the BTrees use, or a map page, is in space its AMap marks as free, so the next write could
+        /// overwrite it ([MS-PST] 2.2.2.7.2).
+        case inFreeSpace
+        /// An AMap marks space allocated that no page or block uses: `size` bytes in all, in `runs` separate runs,
+        /// the first at `firstOffset`. Freeing a page or block MUST mark its space free ([MS-PST] 2.6.1.1.3), and an
+        /// AMap rebuild marks only what the BTrees use (2.6.1.3.7), so this space was never freed. It's often a
+        /// deleted or replaced object's old blocks, which carving recovers with `space` `.allocated`.
+        case allocatedButUnused(size: UInt64, runs: Int, firstOffset: UInt64)
         /// Reading a structure failed with an error from outside PstReader, such as the data ending too soon.
         case unreadable(String)
         /// A BTree entry's key isn't more than the one before it, or isn't in the range its parent gives it
@@ -135,6 +148,20 @@ public struct FileCheck {
         case rowReused(dwRowIndex: UInt32)
     }
 
+    /// What's wrong with a map page's trailer ([MS-PST] 2.2.2.7.1).
+    public enum MapPageProblem: Hashable {
+        /// ptype or ptypeRepeat isn't the map's page type.
+        case wrongType(ptype: UInt8, ptypeRepeat: UInt8)
+        /// wSig isn't 0.
+        case wrongSignature(wSig: UInt16)
+        /// The BID isn't the page's offset.
+        case wrongBid(bid: UInt64)
+        /// The CRC doesn't match the page.
+        case wrongCRC
+        /// An ANSI page's dwPadding isn't 0.
+        case nonzeroPadding(dwPadding: UInt32)
+    }
+
     /// How a table's column description breaks [MS-PST].
     public enum ColumnProblem: Hashable {
         /// It isn't in order of tag ([MS-PST] 2.3.4.1).
@@ -179,6 +206,16 @@ public struct FileCheck {
             switch kind {
             case .invalid, .unreadable:
                 return nil
+            case .invalidMapPage(.nonzeroPadding):
+                return "2.2.2.7.2.1"
+            case .invalidMapPage:
+                return "2.2.2.7.1"
+            case .wrongHeaderValue:
+                return "2.2.2.5, 2.6.1.1.1"
+            case .inFreeSpace:
+                return "2.2.2.7.2"
+            case .allocatedButUnused:
+                return "2.6.1.1.3, 2.6.1.3.7"
             case .outOfOrder, .duplicate:
                 if case .page = location {
                     return "2.2.2.7.7.1"
@@ -341,6 +378,7 @@ private final class Checker {
         attribute(to: .header)
         checkBTrees()
         checkBlocks()
+        checkAllocationMaps()
         checkNodes()
         checkReferenceCounts()
         checkMessaging()
@@ -361,6 +399,11 @@ private final class Checker {
         let found = ndb.problems
         while attributed < found.count {
             let error = found[attributed].error
+            if case .invalidPageMap = error {
+                // checkAllocationMaps lists what's wrong with the page in detail.
+                attributed += 1
+                continue
+            }
             if let own = Checker.location(of: error, type: ndb.type) {
                 add(.invalid(error), at: own)
             } else {
@@ -389,7 +432,7 @@ private final class Checker {
 
     static func location(of error: PstReadError, type: PstFileType) -> FileCheck.Location? {
         switch error {
-        case let .invalidPage(_, offset):
+        case let .invalidPage(_, offset), let .invalidPageMap(offset):
             return .page(offset: offset)
         case let .invalidBlock(bid, _):
             return .block(BID(rawValue: bid, type: type))
@@ -415,6 +458,8 @@ private final class Checker {
     }
 
     private var pageRanges: [(offset: UInt64, end: UInt64)] = []
+    /// Every page's and block's space, by offset.
+    private var usedRanges: [(offset: UInt64, end: UInt64)] = []
 
     private var visitedPages = Set<UInt64>()
 
@@ -533,6 +578,7 @@ private final class Checker {
 
         // Pages and blocks mustn't overlap one another.
         ranges.sort { $0.offset < $1.offset }
+        usedRanges = ranges
         var furthest: (offset: UInt64, end: UInt64)? = nil
         for range in ranges {
             if let furthest = furthest, range.offset < furthest.end {
@@ -540,6 +586,106 @@ private final class Checker {
             }
             if furthest == nil || range.end > furthest!.end {
                 furthest = range
+            }
+        }
+    }
+
+    // MARK: - Allocation maps
+
+    /// [MS-PST] 2.2.2.7.1–2.2.2.7.5: each map page's trailer; that the header's ibAMapLast and cbAMapFree describe the
+    /// AMaps; and, when the header says the AMaps are valid, that they mark every page and block allocated and nothing
+    /// else. A file Outlook closed in the middle of a write says its AMaps aren't valid, and read-only readers MAY
+    /// ignore them ([MS-PST] 2.6.1.3.7), so their contents aren't checked then.
+    func checkAllocationMaps() {
+        guard let maps = reading(.header, { try ndb.allocationMaps() }) else {
+            return
+        }
+        let mapPages = maps.allocationMaps.map(\.page) + maps.pageMaps + maps.freeMaps
+        for page in mapPages {
+            let location = FileCheck.Location.page(offset: page.offset)
+            if page.ptype != page.expectedType.rawValue || page.ptypeRepeat != page.expectedType.rawValue {
+                add(.invalidMapPage(.wrongType(ptype: page.ptype, ptypeRepeat: page.ptypeRepeat)), at: location)
+            }
+            if page.wSig != 0 {
+                add(.invalidMapPage(.wrongSignature(wSig: page.wSig)), at: location)
+            }
+            if page.bid != page.offset {
+                add(.invalidMapPage(.wrongBid(bid: page.bid)), at: location)
+            }
+            if !page.crcMatches {
+                add(.invalidMapPage(.wrongCRC), at: location)
+            }
+            if let dwPadding = page.dwPadding, dwPadding != 0 {
+                add(.invalidMapPage(.nonzeroPadding(dwPadding: dwPadding)), at: location)
+            }
+        }
+
+        let root = ndb.header.root
+        if let last = maps.allocationMaps.last, root.ibAMapLast.rawValue != last.page.offset {
+            add(.wrongHeaderValue(field: "ibAMapLast", stored: root.ibAMapLast.rawValue, expected: last.page.offset), at: .header)
+        }
+        guard maps.areValid, let first = maps.allocationMaps.first else {
+            return
+        }
+        let unitSize = UInt64(first.unitSize)
+        let free = maps.allocationMaps.reduce(0) { $0 + UInt64($1.freeUnits) } * unitSize
+        if root.cbAMapFree != free {
+            add(.wrongHeaderValue(field: "cbAMapFree", stored: root.cbAMapFree, expected: free), at: .header)
+        }
+
+        // Everything that uses space: pages, blocks and the map pages themselves.
+        let pageSize = UInt64(ndb.type.pageSize)
+        var used = usedRanges
+        used += mapPages.map { (offset: $0.offset, end: $0.offset + pageSize) }
+        for range in used where range.offset >= first.section.lowerBound && range.end <= root.ibFileEof.rawValue {
+            let allocation = maps.allocation(of: range.offset ..< range.end)
+            if allocation == .free || allocation == .partlyAllocated {
+                add(.inFreeSpace, at: mapPages.contains { $0.offset == range.offset } ? .page(offset: range.offset) : locationOfRange(at: range.offset))
+            }
+        }
+
+        // Allocated units nothing uses, in runs.
+        used.sort { $0.offset < $1.offset }
+        let endOfFile = min(root.ibFileEof.rawValue, UInt64(ndb.dataStream.count))
+        var next = 0
+        var unit = first.section.lowerBound
+        // [MS-PST] 2.2.2.7.3: pages are reserved from the AMap eight at a time, and the PMap marks the ones not yet
+        // used with a 0 bit. Those are allocated in the AMap but unused, as they should be.
+        let pageMapSpan = 8 * UInt64(first.section.count)
+        func isReservedPage(_ offset: UInt64) -> Bool {
+            let index = Int((offset - first.section.lowerBound) / pageMapSpan)
+            guard index < maps.pageMaps.count else {
+                return false
+            }
+            let pageMap = maps.pageMaps[index]
+            let start = first.section.lowerBound + UInt64(index) * pageMapSpan
+            return !pageMap.isSet(Int((offset - start) / pageSize))
+        }
+        for map in maps.allocationMaps {
+            var unused: UInt64 = 0
+            var runs = 0
+            var firstOffset: UInt64? = nil
+            var inRun = false
+            unit = map.section.lowerBound
+            while unit < min(map.section.upperBound, endOfFile) {
+                while next < used.count && used[next].end <= unit {
+                    next += 1
+                }
+                let isUsed = next < used.count && used[next].offset <= unit
+                if map.isAllocated(unit) && !isUsed && !isReservedPage(unit) {
+                    unused += unitSize
+                    if !inRun {
+                        runs += 1
+                        firstOffset = firstOffset ?? unit
+                    }
+                    inRun = true
+                } else {
+                    inRun = false
+                }
+                unit += unitSize
+            }
+            if let firstOffset = firstOffset {
+                add(.allocatedButUnused(size: unused, runs: runs, firstOffset: firstOffset), at: .page(offset: map.page.offset))
             }
         }
     }

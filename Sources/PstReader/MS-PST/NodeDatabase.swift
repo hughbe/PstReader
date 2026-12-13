@@ -87,11 +87,21 @@ public final class NodeDatabase {
         }
         self.header = header
 
+        // [MS-PST] 2.2.2.5: fAMapValid MUST be one of the values MS-PST defines. MSPST32 opens a file whose isn't,
+        // so `.recover` reads past it, taking the AMaps as invalid.
+        if FAMapValid(rawValue: header.root.fAMapValidRawValue) == nil {
+            try recover(.invalidFAMapValid(fAMapValid: header.root.fAMapValidRawValue), by: .readAnyway)
+        }
+
         if checksIntegrity {
             do {
                 try checkHeader()
             } catch let error as PstReadError {
                 try recover(error, by: .readAnyway)
+            }
+            // MSPST32 checks the first PMap's trailer as it opens a file, unless fAMapValid says the maps aren't valid.
+            if let pageMap = try firstPageMap(), !pageMap.isValid {
+                try recover(.invalidPageMap(offset: pageMap.offset), by: .ignored)
             }
         }
 
