@@ -522,10 +522,15 @@ public final class NodeDatabase {
     /// The data a data tree refers to ([MS-PST] 2.2.2.8.3), one array for each data block, as a heap or a table's
     /// row matrix is read.
     func readBlocks(dataBid: BID) throws -> [[UInt8]] {
+        return try readBlocksWithSources(dataBid: dataBid).map(\.bytes)
+    }
+
+    /// As `readBlocks`, with the data block each array comes from: nil for zeros a damaged lcbTotal adds.
+    func readBlocksWithSources(dataBid: BID) throws -> [(block: Block?, bytes: [UInt8])] {
         var segments: [Segment] = []
         try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2)
         return try segments.map { segment in
-            try [UInt8](unsafeUninitializedCapacity: segment.count) { buffer, count in
+            let bytes = try [UInt8](unsafeUninitializedCapacity: segment.count) { buffer, count in
                 if let block = segment.block {
                     try readLeaf(block, count: segment.count, into: buffer.baseAddress.map(UnsafeMutableRawPointer.init))
                 } else {
@@ -533,7 +538,15 @@ public final class NodeDatabase {
                 }
                 count = segment.count
             }
+            return (segment.block, bytes)
         }
+    }
+
+    /// The data blocks a data tree refers to, and how many bytes of each it uses, without reading them.
+    func dataSegments(dataBid: BID) throws -> [(block: Block?, count: Int)] {
+        var segments: [Segment] = []
+        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2)
+        return segments.map { ($0.block, $0.count) }
     }
 
     /// The data a data tree refers to ([MS-PST] 2.2.2.8.3), in one piece: each block is decoded straight from the

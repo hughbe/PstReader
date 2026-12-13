@@ -15,6 +15,14 @@ internal protocol PropertySource: AnyObject {
     func contains(id: UInt16) -> Bool
     /// The value of a stored property, or nil if the property isn't stored.
     func value(id: UInt16) throws -> Any?
+    /// Where a stored property's value is in the file, or nil if the property isn't stored there.
+    func location(id: UInt16) throws -> ValueLocation?
+}
+
+extension PropertySource {
+    func location(id: UInt16) throws -> ValueLocation? {
+        return nil
+    }
 }
 
 /// Stored properties given as one factory each.
@@ -151,6 +159,23 @@ public final class PropertiesReader {
         }
 
         return unlistedFactories[id]
+    }
+
+    /// Where a property's stored value is in the file: the blocks and bytes it's read from, and the PC record or
+    /// table cell that holds or names it. Nil if the object doesn't store the property, or its properties weren't
+    /// read from the file.
+    ///
+    /// This is the stored value even where `getProperty` returns one PstReader calculates ([MS-PST] 2.5.3): the
+    /// subject with its prefix marker removed, or an entry ID in place of a stored one. `isCalculated(id:)` says
+    /// which. Throws if the structures that say where the value is can't be read.
+    public func location(id: UInt16) throws -> ValueLocation? {
+        return try source.location(id: id)
+    }
+
+    /// Whether `getProperty` returns a value PstReader calculates ([MS-PST] 2.5.3), rather than the stored value
+    /// as it is: from the stored value, such as the subject without its prefix marker, or in its place.
+    public func isCalculated(id: UInt16) -> Bool {
+        return overrides[id] != nil || unlistedFactories[id] != nil
     }
 
     /// The property's value, or nil if the object doesn't have it. Throws if the value can't be read.
