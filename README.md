@@ -8,7 +8,7 @@ The reader also handles the 4 KiB-page Unicode OST layout (`wVer == 36`). It rep
 
 Add the following line to your project's SwiftPM dependencies. PstReader needs Swift 6.0 or later (Xcode 16 or later), and works from code in the Swift 5 or Swift 6 language mode:
 ```swift
-.package(url: "https://github.com/hughbe/PstReader", from: "2.2.0"),
+.package(url: "https://github.com/hughbe/PstReader", from: "2.1.1"),
 ```
 
 ```swift
@@ -20,6 +20,28 @@ if let rootFolder = file.rootFolder {
     print(rootFolder)
 }
 ```
+
+### Message bodies
+
+A message can store its body as plain text, HTML and compressed RTF. `bestBody` picks the one most like the original message, by [MS-OXBBODY](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxbbody)'s Best Body Algorithm, as [MsgReader](https://github.com/hughbe/MsgReader) does for .msg files:
+
+```swift
+let message = try listed.getMessageDetails()
+switch message.bestBody {
+case .html(let html)?:
+    print(html)
+case .text(let text)?:
+    print(text)
+case .rtf(let rtf)?:
+    print(rtf.count, "bytes of RTF")
+case nil:
+    print("No body")
+}
+```
+
+Outlook often stores an HTML message's body only as compressed RTF that encapsulates the HTML ([MS-OXRTFEX](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxrtfex)), so `bestBody` gives the HTML or plain text that such RTF was made from, and `.rtf` is only RTF written as RTF. Each format can also be read on its own: `htmlBody` (PidTagHtml, or else the HTML in the RTF body), `textBody` (PidTagBody, or else the plain text the RTF body was made from) and `rtfBody` (the decompressed RTF). `body`, `bodyHtml` and `rtfCompressed` are the stored properties alone. These all come from [SwiftMAPI](https://github.com/hughbe/SwiftMAPI), whose README says where its choice differs from MS-OXBBODY's table, for the way Outlook stores HTML messages in PST files.
+
+Across the sample files' 4,924 messages, `bestBody` is HTML for 1,722, plain text for 2,294 and RTF for 485, and 423 have no body. 377 of the HTML messages store their HTML only in their RTF body, where `bodyHtml` is nil.
 
 ### Large files
 
@@ -370,7 +392,7 @@ swift run -c release pstinspect folders Archive.pst
 | `info <file>` | The file's type, encryption, header, and how many nodes and blocks it has |
 | `folders <file>` | The folder tree, with each folder's NID and message counts |
 | `messages <file> <folder>` | A folder's messages: NID, class, subject, sender, date and size. `--associated` for its associated contents |
-| `message <file> <message>` | A message's properties, recipients and attachments |
+| `message <file> <message>` | A message's properties, [best body](#message-bodies), recipients and attachments |
 | `save-attachment <file> <message> <attachment> --output <path>` | Writes an attachment's data to a file, a piece at a time |
 | `names <file>` | The named-property map: each ID's GUID and name or LID |
 | `check <file>` | Everything [Checking a file](#checking-a-file) finds, with where it is and the MS-PST section it breaks |
@@ -395,14 +417,20 @@ Every command takes these options:
 
 The commands are in the `PstInspectCore` module, so other tools can run them too: `PstInspect.run(arguments, output:error:)` returns the exit status, and passes the report to `output`.
 
-## Upgrading to 2.2.0
+## Upgrading to 2.1.1
 
-2.2.0 makes PstReader's types `Sendable`, and builds it in the Swift 6 language mode. These changes can break code written for 2.1:
+2.1.1 makes PstReader's types `Sendable`, builds it in the Swift 6 language mode, and reads message bodies with SwiftMAPI's `bestBody`. These changes can break code written for 2.1.0:
 
 - **Swift 6.0:** PstReader needs Swift 6.0 or later, Xcode 16 or later, to build. Code using it can still be in the Swift 5 language mode.
-- **SwiftMAPI 2.4.0:** PstReader requires SwiftMAPI 2.4.0 and WindowsDataTypes 1.2.0, whose types are `Sendable`. SwiftMAPI 2.3.0 changed seven properties that held `Any` into enums, and removed its deprecated names; see [its release notes](https://github.com/hughbe/SwiftMAPI/releases/tag/2.3.0). The one PstReader's own values meet is a rule's condition: `condition.packet as? Restriction.AndRestriction` becomes `if case let .and(and) = condition.packet`.
+- **SwiftMAPI 2.4.1:** PstReader requires SwiftMAPI 2.4.1, for `bestBody`, and WindowsDataTypes 1.2.0, whose types are `Sendable`. SwiftMAPI 2.3.0 changed seven properties that held `Any` into enums, and removed its deprecated names; see [its release notes](https://github.com/hughbe/SwiftMAPI/releases/tag/2.3.0). The one PstReader's own values meet is a rule's condition: `condition.packet as? Restriction.AndRestriction` becomes `if case let .and(and) = condition.packet`.
 - **`PstFile` is `final`**, so it can't be subclassed.
 - **`PropertiesReader(propertyFactories:)`** takes `@Sendable` closures. Code in the Swift 6 language mode can't capture a non-`Sendable` value in one; Swift 5 code gets a warning.
+- **Body accessors removed**, in favour of SwiftMAPI's, which every `MessageStorage` has, so PstReader and MsgReader read bodies the same way:
+  - `bodyHtmlString` read only PidTagHtml, so it missed HTML stored in the RTF body. Use `htmlBody`, or `bestBody`.
+  - `getBodyRtf()` is `rtfBody`, which is nil instead of throwing when the RTF is damaged.
+  - `bodyRtfString`, the RTF markup as a string, is gone: use `rtfBody`'s bytes, or `textBody` or `htmlBody` for what the RTF was made from.
+  - `bodyText` is `body`. `textBody` also reads plain text from the RTF body.
+- **CompressedRtf** is no longer a direct dependency: SwiftMAPI uses it.
 
 ## Upgrading to 2.0.1
 

@@ -1,13 +1,13 @@
 {
-  "originHash" : "3a70c5701bff6286649ef0b352bce2048c5d1f4e642286c2c675530bbbb0a7c1",
+  "originHash" : "0258d0673f58794fd79bcd4eeeece53505088242eb770ed177a4d362951921c5",
   "pins" : [
     {
       "identity" : "compressedrtf",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/CompressedRtf",
       "state" : {
-        "revision" : "ad6e3d42e870ce5c679f8ce6a1f64132c32f62c7",
-        "version" : "1.2.0"
+        "revision" : "bd2796b1042bb001f2811b9b42c5a1ed1de43e44",
+        "version" : "1.3.1"
       }
     },
     {
@@ -33,8 +33,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/SwiftMAPI",
       "state" : {
-        "revision" : "4b7924278ecfe6dd5faf3bbd9cc6edfb63cff306",
-        "version" : "2.4.0"
+        "revision" : "f4ba86f97f8687d06cbc83cbf42bf7aa55926b50",
+        "version" : "2.4.1"
       }
     },
     {

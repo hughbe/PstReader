@@ -1,52 +1,51 @@
 {
-  "object": {
-    "pins": [
-      {
-        "package": "CompressedRtf",
-        "repositoryURL": "https://github.com/hughbe/CompressedRtf",
-        "state": {
-          "branch": null,
-          "revision": "ad6e3d42e870ce5c679f8ce6a1f64132c32f62c7",
-          "version": "1.2.0"
-        }
-      },
-      {
-        "package": "DataStream",
-        "repositoryURL": "https://github.com/hughbe/DataStream",
-        "state": {
-          "branch": null,
-          "revision": "74a6e1590c246d250af5857e79fd1186f49116ba",
-          "version": "2.1.2"
-        }
-      },
-      {
-        "package": "BitField",
-        "repositoryURL": "https://github.com/hughbe/SwiftBitField",
-        "state": {
-          "branch": null,
-          "revision": "58adee709619b00175ad660cf0755fd2cd0d7af1",
-          "version": "1.0.1"
-        }
-      },
-      {
-        "package": "MAPI",
-        "repositoryURL": "https://github.com/hughbe/SwiftMAPI",
-        "state": {
-          "branch": null,
-          "revision": "4b7924278ecfe6dd5faf3bbd9cc6edfb63cff306",
-          "version": "2.4.0"
-        }
-      },
-      {
-        "package": "WindowsDataTypes",
-        "repositoryURL": "https://github.com/hughbe/WindowsDataTypes",
-        "state": {
-          "branch": null,
-          "revision": "11c764a2f98a39161bac0ab09499481a0aa74631",
-          "version": "1.2.0"
-        }
+  "originHash" : "1d947fd9a51f822c526a4c257224344bf2825f82c6a9b15575b3d62fad2713fd",
+  "pins" : [
+    {
+      "identity" : "compressedrtf",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/CompressedRtf",
+      "state" : {
+        "revision" : "bd2796b1042bb001f2811b9b42c5a1ed1de43e44",
+        "version" : "1.3.1"
       }
-    ]
-  },
-  "version": 1
+    },
+    {
+      "identity" : "datastream",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/DataStream",
+      "state" : {
+        "revision" : "74a6e1590c246d250af5857e79fd1186f49116ba",
+        "version" : "2.1.2"
+      }
+    },
+    {
+      "identity" : "swiftbitfield",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/SwiftBitField",
+      "state" : {
+        "revision" : "58adee709619b00175ad660cf0755fd2cd0d7af1",
+        "version" : "1.0.1"
+      }
+    },
+    {
+      "identity" : "swiftmapi",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/SwiftMAPI",
+      "state" : {
+        "revision" : "f4ba86f97f8687d06cbc83cbf42bf7aa55926b50",
+        "version" : "2.4.1"
+      }
+    },
+    {
+      "identity" : "windowsdatatypes",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/WindowsDataTypes",
+      "state" : {
+        "revision" : "11c764a2f98a39161bac0ab09499481a0aa74631",
+        "version" : "1.2.0"
+      }
+    }
+  ],
+  "version" : 3
 }

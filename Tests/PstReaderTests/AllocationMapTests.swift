@@ -24,7 +24,7 @@ final class AllocationMapTests: XCTestCase {
         XCTAssertEqual(0x4400, maps.allocationMaps[0].page.offset)
         XCTAssertEqual(0x4400 + 253_952, maps.allocationMaps[1].page.offset)
         XCTAssertEqual(ndb.header.root.ibAMapLast.rawValue, maps.allocationMaps.last?.page.offset)
-        XCTAssertEqual([0x4600, 0x4600 + 8 * 253_952], maps.pageMaps.map(\.offset))
+        XCTAssertEqual([0x4600, 0x4600 + 8 * 253_952] as [UInt64], maps.pageMaps.map(\.offset))
         XCTAssertTrue(maps.freeMaps.isEmpty)
         XCTAssertTrue((maps.allocationMaps.map(\.page) + maps.pageMaps).allSatisfy(\.isValid))
         for map in maps.allocationMaps {

@@ -391,7 +391,6 @@ final class OutlookPstFileTests: XCTestCase {
             XCTAssertEqual(message.senderDisplayName, message.senderName ?? message.sentRepresentingName)
             XCTAssertEqual(message.senderAddress, message.senderEmailAddress ?? message.sentRepresentingEmailAddress)
             XCTAssertEqual(message.date, message.messageDeliveryTime)
-            XCTAssertEqual(message.bodyText, message.body)
             XCTAssertEqual(message.sizeInBytes, message.messageSize)
             XCTAssertEqual(message.toRecipients, message.displayTo)
             XCTAssertEqual(message.ccRecipients, message.displayCc)

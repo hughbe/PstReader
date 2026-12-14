@@ -182,7 +182,7 @@ public final class PstFile: Sendable {
     /// computer that set the password.
     internal static func passwordCRCs(_ password: String) -> [UInt32] {
         var crcs = [CRC32.compute(password.utf8)]
-        if let ansi = password.data(using: .windowsCP1252) {
+        if let ansi = CodePage.windows1252Bytes(password) {
             crcs.append(CRC32.compute(ansi))
         }
         return crcs
