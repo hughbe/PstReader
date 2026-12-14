@@ -1,22 +1,22 @@
 # Outlook 97 samples
 
-`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97`, one feature each, with Outlook 97's own Personal Folders provider: `MSPST32.DLL` 5.0.1457.3 from the Outlook 97 CD. It runs headless in the x86 emulator of the [OrgPlusChartReader](https://github.com/hughbe/OrgPlusChartReader) harness, through Windows Messaging's own `MAPI32.DLL` (the harness's `realmapi.py`). `Outlook97Tests.swift` checks that PstReader reads back exactly what each recipe wrote.
+`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97`, one feature each, with Outlook 97's own Personal Folders provider: `MSPST32.DLL` 5.0.1457.3 from the Outlook 97 CD. It runs headless in the x86 emulator of WindowsHarness, through Windows Messaging's own `MAPI32.DLL` (the harness's `realmapi.py`). `Outlook97Tests.swift` checks that PstReader reads back exactly what each recipe wrote.
 
 ## Running it
 
 It needs:
-- the OrgPlusChartReader repository next to this one, with its harness set up (see `Harness/README.md`), or `HARNESS` pointing at the harness;
+- the WindowsHarness repository next to this one, set up as its README says, or `HARNESS` pointing at it;
 - the Outlook 97 CD image, at `~/Downloads/microsoft-outlook-97.iso` or wherever `OUTLOOK97_ISO` points.
 
 ```bash
-../../../OrgPlusChartReader/Harness/.venv/bin/python -I generate.py
+../../../WindowsHarness/.venv/bin/python -I generate.py
 ```
 
 ```bash
-../../../OrgPlusChartReader/Harness/.venv/bin/python -I generate.py attachments password
+../../../WindowsHarness/.venv/bin/python -I generate.py attachments password
 ```
 
-The first command makes every sample, in about two minutes; the second makes only the recipes named. The same recipe always makes the same bytes. `manifest.json` records each file's recipe, size and SHA-256.
+The first command makes every sample, in under a minute; the second makes only the recipes named. The same recipe always makes the same bytes. `manifest.json` records each file's recipe, size and SHA-256.
 
 ## The samples
 

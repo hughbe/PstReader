@@ -2,7 +2,7 @@
 
 Bugs in Outlook's own PST code, found by comparing PstReader with it. PstReader doesn't copy them: each section says what PstReader does instead, and which test checks it.
 
-They were found with Outlook 97's Personal Folders provider running in the x86 emulator of the [OrgPlusChartReader](https://github.com/hughbe/OrgPlusChartReader) harness (see `Tools/Outlook97/README.md`), not in Outlook on Windows.
+They were found with Outlook 97's Personal Folders provider running in WindowsHarness's x86 emulator, which began as the [OrgPlusChartReader](https://github.com/hughbe/OrgPlusChartReader) harness (see `Tools/Outlook97/README.md`), not in Outlook on Windows.
 
 ## Outlook 97: a table whose row size is 0 crashes it
 

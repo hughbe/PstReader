@@ -335,7 +335,7 @@ def main(names) -> None:
         manifest[file] = {"recipe": name, "description": " ".join((RECIPES[name].__doc__ or "").split()),
                           "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                           "writer": getattr(RECIPES[name], "writer",
-                                            "MSPST32.DLL 5.0.1457.3 (Outlook 97), in the OrgPlusChartReader harness")}
+                                            "MSPST32.DLL 5.0.1457.3 (Outlook 97), in WindowsHarness")}
         print(f"{file}: {len(data):,} bytes in {time.time() - start:.1f} s")
     with open(manifest_path, "w") as f:
         json.dump(dict(sorted(manifest.items())), f, indent=2)
