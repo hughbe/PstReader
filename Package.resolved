@@ -1,5 +1,5 @@
 {
-  "originHash" : "fa3a47b75ecc24a16ee2a33b246ccc3f14bebefa779b61feefe82e3d96b391b4",
+  "originHash" : "d53222aa5c881322d69e5ea523fbbb2c99b753c0f7cd0bbd46e1893697be7c91",
   "pins" : [
     {
       "identity" : "compressedrtf",
@@ -42,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/SwiftMAPI",
       "state" : {
-        "branch" : "message-helpers",
-        "revision" : "9ec36979ea685f2486e1b50c87d9e0635ccc75a6"
+        "revision" : "295ed01808be3acf59fb974eca6e2e4c717155f0",
+        "version" : "2.5.0"
       }
     },
     {

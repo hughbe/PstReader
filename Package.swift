@@ -17,7 +17,7 @@ let package = Package(
         .package(url: "https://github.com/hughbe/DataStream", from: "2.1.2"),
         // The versions whose types are Sendable.
         .package(url: "https://github.com/hughbe/WindowsDataTypes", from: "1.2.0"),
-        .package(url: "https://github.com/hughbe/SwiftMAPI", branch: "message-helpers"),
+        .package(url: "https://github.com/hughbe/SwiftMAPI", from: "2.5.0"),
     ],
     targets: [
         .target(
