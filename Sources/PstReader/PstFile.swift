@@ -621,7 +621,7 @@ public final class PstFile: Sendable {
                     let rows = try recipientTableContext.getRows()
                     message.recipients.reserveCapacity(rows.count)
                     for row in rows {
-                        let recipient = Recipient(message: message, properties: row.properties)
+                        let recipient = Recipient(message: message, properties: CalculatedProperties.recipient(row.properties))
                         message.recipients.append(recipient)
                     }
                 } catch {

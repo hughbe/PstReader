@@ -234,6 +234,23 @@ if let location = try message.properties.location(id: 0x0037) {  // PidTagSubjec
 
 Every stored value PstReader returns as stored, of every folder, message, contents table row, recipient, attachment and embedded message in the 73 sample files was read back from the bytes its location gives: 558,307 values. All but 4 decode, independently of the reader, to the value the reader returns. The 4 are in `pstreadertests@outlook.com.ost`: contents table rows whose `PidTagSentRepresentingName` cell names an allocation holding a conversation index, which isn't valid UTF-16. The reader reads those same bytes, and returns an empty string for them.
 
+### Calculated properties
+
+Some properties aren't stored, but calculated when they're read ([MS-PST] 2.5), such as an object's entry ID, or a message's subject without its prefix. PstReader gives each object the properties Outlook 97's own reader, MSPST32, lists for it, with the same values: `Outlook97MapiTests.swift` checks every message, recipient, attachment, embedded message, folder and message store in the Outlook 97 samples against what MSPST32 itself reported. Where MS-PST and MSPST32 disagree, PstReader follows MSPST32, and MAPI's own definitions:
+
+- **PidTagStoreRecordKey** is the message store's record key, as MAPI defines it. MS-PST gives the store's entry ID.
+- **PidTagStoreProvider** is the Personal Folders provider's own MAPIUID (`4E495441-F9BF-B801-00AA-0037D96E0000`) for an ANSI file, as MAPI defines it, and only the message store lists it; folders and messages give it to `getProperty`. MS-PST gives the store's record key, and lists it on every object. Outlook 97 can't say what a Unicode file's provider gives, so for one PstReader keeps MS-PST's value.
+- **PidTagRtfInSync** is listed only when the message stores it. MS-PST lists it on every message; `getProperty` still gives MS-PST's value.
+- **An embedded message** has no PidTagEntryId and lists no PidTagRecordKey. MS-PST lists both, but its NID is a subnode's, so an entry ID made from it would name another node, or none.
+- **An attachment** has no PidTagEntryId, as MS-PST and MSPST32 agree. Each recipient lists PidTagRowid and PidTagInstanceKey, from its table row's PidTagLtpRowId, which with PidTagLtpRowVer is the table's own bookkeeping: `getProperty` reads those two, but they aren't listed.
+- **PtypObject properties** are opened, not read: PidTagMessageRecipients and PidTagMessageAttachments, a folder's PidTagContainerHierarchy, PidTagContainerContents and PidTagFolderAssociatedContents, and the store's PidTagReceiveFolderSettings. MS-PST and MSPST32 list them; PstReader doesn't, but `getProperty` gives MS-PST's value for them, true. An embedded message's PidTagAttachDataObject has no value either: `getEmbeddedMessage()` reads the message, and `properties.location(id:)` gives its bytes. MsgReader does the same, so a message reads the same from a .pst as from a .msg.
+
+Where PstReader still differs from MSPST32:
+- PidTagAccess, PidTagAccessLevel and PidTagStoreSupportMask describe what the open session may do, not the file, so PstReader doesn't give them.
+- MSPST32 makes PidTagStoreEntryId, and the store's PidTagEntryId, from the path it opened the file from. PstReader gives them only if the message store stores its entry ID ([MS-PST] 2.5.3.1.1), as none of Outlook 97's files do.
+- PstReader lists every stored property, including the store's PidTagPstPassword and a message's properties in the provider's own range, 0x6600 to 0x67FF, which MSPST32 hides.
+- The store's PidTagStoreState is `STORE_HAS_SEARCHES` when the file has a search activity list, as MS-PST says. Every file Outlook 97 writes has one, but MSPST32 gives 0.
+
 ### Named properties
 
 Properties with IDs 0x8000 and up are named properties: each file gives them its own IDs, and its Name-to-ID-Map ([MS-PST] 2.4.7) maps each ID to a name, which is a GUID and either a number or a string. `getProperty(name:)`, and SwiftMAPI's accessors for named properties such as `appointmentStartWhole`, look IDs up in it. `file.namedPropertyMap()` gives the map itself:
@@ -417,6 +434,16 @@ Every command takes these options:
 
 The commands are in the `PstInspectCore` module, so other tools can run them too: `PstInspect.run(arguments, output:error:)` returns the exit status, and passes the report to `output`.
 
+## Upgrading to 2.2.0
+
+2.2.0 gives each object the calculated properties Outlook 97's own reader gives it (see [Calculated properties](#calculated-properties)). These changes can break code written for 2.1.1:
+
+- **PidTagStoreRecordKey** is the store's record key, not its entry ID, and every object has it. **PidTagStoreProvider** of an ANSI file is the Personal Folders provider's MAPIUID, not the store's record key.
+- **Not listed any more**, though `getProperty` still reads them: PidTagStoreProvider on folders and messages, PidTagRtfInSync on a message that doesn't store it, an embedded message's PidTagRecordKey, and a recipient's PidTagLtpRowId and PidTagLtpRowVer.
+- **Removed:** an attachment's and an embedded message's PidTagEntryId. An embedded message's PidTagAttachDataObject (`attachDataObject`) is nil: use `getEmbeddedMessage()`, or `properties.location(id:)` for its bytes.
+- **Added:** each recipient's PidTagRowid and PidTagInstanceKey.
+- **`PropertiesReader.isCalculated(id:)`** is also true for a stored property PstReader doesn't list.
+
 ## Upgrading to 2.1.1
 
 2.1.1 makes PstReader's types `Sendable`, builds it in the Swift 6 language mode, and reads message bodies with SwiftMAPI's `bestBody`. These changes can break code written for 2.1.0:
@@ -458,7 +485,7 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 ## Development
 
 - **Tests:** `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged and Outlook 97 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
-- **Outlook 97 samples:** [Tools/Outlook97](Tools/Outlook97/README.md) has Outlook 97's own Personal Folders provider write PSTs with known contents, and makes the damaged samples. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in that provider.
+- **Outlook 97 samples:** [Tools/Outlook97](Tools/Outlook97/README.md) has Outlook 97's own Personal Folders provider write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `Outlook97MapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in that provider.
 - **Benchmarks:** `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:
 
   ```bash

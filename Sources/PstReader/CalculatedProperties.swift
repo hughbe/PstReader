@@ -16,11 +16,14 @@ internal enum CalculatedProperties {
     static let displayTo: UInt16 = 0x0E04
     static let messageFlags: UInt16 = 0x0E07
     static let parentEntryId: UInt16 = 0x0E09
+    static let messageRecipients: UInt16 = 0x0E12
+    static let messageAttachments: UInt16 = 0x0E13
     static let messageStatus: UInt16 = 0x0E17
     static let hasAttachments: UInt16 = 0x0E1B
     static let normalizedSubject: UInt16 = 0x0E1D
     static let rtfInSync: UInt16 = 0x0E1F
     static let attachNumber: UInt16 = 0x0E21
+    static let instanceKey: UInt16 = 0x0FF6
     static let mappingSignature: UInt16 = 0x0FF8
     static let recordKey: UInt16 = 0x0FF9
     static let storeRecordKey: UInt16 = 0x0FFA
@@ -31,20 +34,35 @@ internal enum CalculatedProperties {
     static let rtfCompressed: UInt16 = 0x1009
     static let html: UInt16 = 0x1013
     static let conversationIndex: UInt16 = 0x0071
+    static let rowid: UInt16 = 0x3000
+    static let attachData: UInt16 = 0x3701
+    static let attachMethod: UInt16 = 0x3705
     static let conversationId: UInt16 = 0x3013
     static let conversationIndexTracking: UInt16 = 0x3016
     static let storeState: UInt16 = 0x340E
     static let storeProvider: UInt16 = 0x3414
+    static let receiveFolderSettings: UInt16 = 0x3415
     static let ipmSubtreeEntryId: UInt16 = 0x35E0
     static let folderType: UInt16 = 0x3601
     static let contentCount: UInt16 = 0x3602
     static let contentUnreadCount: UInt16 = 0x3603
+    static let containerHierarchy: UInt16 = 0x360E
+    static let containerContents: UInt16 = 0x360F
+    static let folderAssociatedContent: UInt16 = 0x3610
     static let contentFilterSpamConfidenceLevel: UInt16 = 0x4076
     static let secureSubmitFlags: UInt16 = 0x65C6
     static let pstBestBodyProptag: UInt16 = 0x661D
     static let pstHiddenCount: UInt16 = 0x6635
     static let pstHiddenUnread: UInt16 = 0x6636
     static let pstIpmsubTreeDescendant: UInt16 = 0x6705
+    static let ltpRowId: UInt16 = 0x67F2
+    static let ltpRowVer: UInt16 = 0x67F3
+
+    /// The MAPIUID of Outlook's Personal Folders provider for ANSI files, which MSPST32 gives as
+    /// PidTagStoreProvider.
+    static let ansiPstProviderUid = Data([0x4E, 0x49, 0x54, 0x41, 0xF9, 0xBF, 0xB8, 0x01, 0x00, 0xAA, 0x00, 0x37, 0xD9, 0x6E, 0x00, 0x00])
+    /// PidTagAttachMethod's afEmbeddedMessage.
+    static let afEmbeddedMessage: Int32 = 5
 
     /// mfHasAttach in PidTagMessageFlags.
     static let mfHasAttach: UInt32 = 0x10
@@ -180,6 +198,19 @@ internal enum CalculatedProperties {
             }
         }
 
+        /// Keeps a stored property readable, but leaves it out of enumerations.
+        mutating func hide(_ id: UInt16) {
+            if properties.hasProperty(id: id) {
+                let properties = self.properties
+                unlisted[id] = { try properties.getProperty(id: id) }
+            }
+        }
+
+        /// Gives a stored property no value, and leaves it out of enumerations.
+        mutating func remove(_ id: UInt16) {
+            unlisted[id] = { nil }
+        }
+
         /// Replaces a stored property with a value calculated from it.
         mutating func replace(_ id: UInt16, _ value: @escaping @Sendable () throws -> Any?) {
             listed[id] = value
@@ -196,19 +227,30 @@ internal enum CalculatedProperties {
 
     /// The properties every object has: SPGET_MAPSIG, SPGET_UIDRESOURCE, SPGET_STOREEID,
     /// SPGET_OBJECTTYPE and, given its node, SPGET_RECORDKEY, SPGET_EID and SPGET_PARENTEID.
-    private static func addCommon(_ builder: inout Builder, store: Store, objectType: ObjectType, nid: NID?, parent: NID?) {
+    ///
+    /// - hasEntryId: whether the object is a node that can be opened by EntryID. MS-PST lists
+    ///   PidTagEntryId for embedded messages too, but their NID is a subnode's, so an EntryID made
+    ///   from it would name a different node, or none; MSPST32 gives none, and lists no record key.
+    private static func addCommon(_ builder: inout Builder, store: Store, objectType: ObjectType, nid: NID?, parent: NID?, hasEntryId: Bool) {
         if let providerUid = store.providerUid {
             builder.always(mappingSignature) { providerUid }
+            // MS-PST's SPGET_UIDRESOURCE gives the store's EntryID, but MSPST32 gives its record key,
+            // as MAPI defines PidTagStoreRecordKey ([MS-OXPROPS] 2.1034).
+            builder.always(storeRecordKey) { providerUid }
         }
         if let storeEntryId = store.storeEntryId {
-            builder.always(storeRecordKey) { storeEntryId }
             builder.always(CalculatedProperties.storeEntryId) { storeEntryId }
         }
         builder.always(CalculatedProperties.objectType) { objectType.rawValue }
         if let nid = nid {
-            builder.always(recordKey) { littleEndian(nid.rawValue) }
-            if let entryId = store.entryId(nid) {
-                builder.always(CalculatedProperties.entryId) { entryId }
+            let recordKey = littleEndian(nid.rawValue)
+            if hasEntryId {
+                builder.always(CalculatedProperties.recordKey) { recordKey }
+                if let entryId = store.entryId(nid) {
+                    builder.always(CalculatedProperties.entryId) { entryId }
+                }
+            } else {
+                builder.never(CalculatedProperties.recordKey) { recordKey }
             }
         }
         if let parent = parent, let entryId = store.entryId(parent) {
@@ -219,24 +261,42 @@ internal enum CalculatedProperties {
     /// [MS-PST] 2.5.2.1: the message store's calculated properties.
     static func messageStore(_ properties: PropertiesReader, store: Store) -> PropertiesReader {
         var builder = Builder(properties)
-        addCommon(&builder, store: store, objectType: .store, nid: nil, parent: nil)
+        addCommon(&builder, store: store, objectType: .store, nid: nil, parent: nil, hasEntryId: false)
         if let storeEntryId = store.storeEntryId {
             builder.always(entryId) { storeEntryId }
         }
         let hasSearches = store.hasSearches
         builder.always(storeState) { hasSearches ? storeHasSearches : Int32(0) }
-        if let providerUid = store.providerUid {
-            builder.always(storeProvider) { providerUid }
+        if let provider = storeProviderUid(store) {
+            builder.always(storeProvider) { provider }
         }
+        builder.never(receiveFolderSettings) { true }
         return builder.build()
+    }
+
+    // The properties MS-PST gives SPGET_TRUE are PtypObject ones, which MAPI opens rather than reads, such as
+    // PidTagMessageRecipients, the recipient table. MS-PST and MSPST32 list them; PstReader doesn't, as it doesn't
+    // list an embedded message's PidTagAttachDataObject, but getProperty gives MS-PST's value, true.
+
+    /// SPGET_UIDPROVIDER. MS-PST says it's the message store's PidTagRecordKey, but MSPST32 gives
+    /// the Personal Folders provider's own MAPIUID, as MAPI defines PidTagStoreProvider
+    /// ([MS-OXPROPS] 2.1037). Outlook 97 can't say what that is for a Unicode file, which keeps
+    /// MS-PST's value.
+    private static func storeProviderUid(_ store: Store) -> Data? {
+        return store.isUnicode ? store.providerUid : ansiPstProviderUid
     }
 
     /// [MS-PST] 2.5.2.2: a Folder object's calculated properties.
     static func folder(_ properties: PropertiesReader, store: Store, nid: NID) -> PropertiesReader {
         var builder = Builder(properties)
-        addCommon(&builder, store: store, objectType: .folder, nid: nid, parent: store.parentOf(nid))
-        if let providerUid = store.providerUid {
-            builder.always(storeProvider) { providerUid }
+        addCommon(&builder, store: store, objectType: .folder, nid: nid, parent: store.parentOf(nid), hasEntryId: true)
+        // MS-PST lists PidTagStoreProvider on every object; MSPST32 only on the message store.
+        if let provider = storeProviderUid(store) {
+            builder.never(storeProvider) { provider }
+        }
+        // SPGET_TRUE.
+        for id in [containerHierarchy, containerContents, folderAssociatedContent] {
+            builder.never(id) { true }
         }
 
         let folderType: FolderType = nid == NID.SpecialInternal.rootFolder ? .root : nid.type == .searchFolder ? .search : .generic
@@ -269,9 +329,14 @@ internal enum CalculatedProperties {
     ///   (SPGET_MSGSTATUS), when the message came from one.
     static func message(_ properties: PropertiesReader, store: Store, nid: NID, isEmbedded: Bool, messageStatus: (@Sendable () throws -> Any?)?) -> PropertiesReader {
         var builder = Builder(properties)
-        addCommon(&builder, store: store, objectType: .message, nid: nid, parent: isEmbedded ? nil : store.parentOf(nid))
-        if let providerUid = store.providerUid {
-            builder.always(storeProvider) { providerUid }
+        addCommon(&builder, store: store, objectType: .message, nid: nid, parent: isEmbedded ? nil : store.parentOf(nid), hasEntryId: !isEmbedded)
+        // MS-PST lists PidTagStoreProvider on every object; MSPST32 only on the message store.
+        if let provider = storeProviderUid(store) {
+            builder.never(storeProvider) { provider }
+        }
+        // SPGET_TRUE.
+        for id in [messageRecipients, messageAttachments] {
+            builder.never(id) { true }
         }
 
         // SPGET_SUBJECT, SPGET_SUBJECTPREFIX and SPGET_NORMALIZESUBJECT are all derived from
@@ -314,13 +379,19 @@ internal enum CalculatedProperties {
         }
 
         // SPGET_RTF_IN_SYNC: true only if there is an RTF body and PidTagRtfInSync says it's in sync.
+        // MS-PST lists it always; MSPST32 only when the message stores it.
         let hasRtf = properties.hasProperty(id: rtfCompressed)
-        builder.replace(rtfInSync) {
+        let inSync: @Sendable () throws -> Any? = {
             guard hasRtf else {
                 return false
             }
 
             return try properties.getProperty(id: rtfInSync) as? Bool ?? false
+        }
+        if properties.hasProperty(id: rtfInSync) {
+            builder.replace(rtfInSync, inSync)
+        } else {
+            builder.never(rtfInSync, inSync)
         }
 
         // SPGET_CONVERSATION_ID ([MS-PST] 5.4). Its List behavior is ALLOW, and it's never stored.
@@ -362,10 +433,32 @@ internal enum CalculatedProperties {
     /// [MS-PST] 2.5.2.5: an Attachment object's calculated properties.
     static func attachment(_ properties: PropertiesReader, store: Store, nid: NID) -> PropertiesReader {
         var builder = Builder(properties)
-        addCommon(&builder, store: store, objectType: .attachment, nid: nid, parent: nil)
+        // MS-PST and MSPST32 give an attachment no EntryID: it can't be opened by one.
+        addCommon(&builder, store: store, objectType: .attachment, nid: nil, parent: nil, hasEntryId: false)
+        builder.always(recordKey) { littleEndian(nid.rawValue) }
         // SPGET_LONGNID
         builder.always(attachNumber) { Int32(bitPattern: nid.rawValue) }
         builder.never(secureSubmitFlags) { Int32(0) }
+        // An embedded message's PidTagAttachDataObject is the message, read with getEmbeddedMessage,
+        // not a value: as in MsgReader, reading it gives nil, rather than the bytes of its PC.
+        if properties.hasProperty(id: attachData), (try? properties.getProperty(id: attachMethod)) as? Int32 == afEmbeddedMessage {
+            builder.remove(attachData)
+        }
+        return builder.build()
+    }
+
+    /// A recipient's properties, as MSPST32 gives them: PidTagRowid and PidTagInstanceKey from the
+    /// row's PidTagLtpRowId, which with PidTagLtpRowVer is the recipient table's own bookkeeping
+    /// ([MS-PST] 2.4.5.3.1), so readable but not listed.
+    static func recipient(_ properties: PropertiesReader) -> PropertiesReader {
+        var builder = Builder(properties)
+        if let rowId = (try? properties.getProperty(id: ltpRowId)) as? Int32 {
+            builder.always(rowid) { rowId }
+            let key = UInt32(bitPattern: rowId)
+            builder.always(instanceKey) { Data([UInt8(truncatingIfNeeded: key >> 24), UInt8(truncatingIfNeeded: key >> 16), UInt8(truncatingIfNeeded: key >> 8), UInt8(truncatingIfNeeded: key)]) }
+        }
+        builder.hide(ltpRowId)
+        builder.hide(ltpRowVer)
         return builder.build()
     }
 

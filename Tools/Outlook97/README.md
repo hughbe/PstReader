@@ -16,6 +16,16 @@ It needs:
 ../../../WindowsHarness/.venv/bin/python -I generate.py attachments password
 ```
 
+It also writes what MSPST32 reports about each object to `mapi/`: `<recipe>.<NID>.mspst32.json` for each message, with its recipients, attachments and embedded messages, and `<recipe>.folders.mspst32.json` for the message store and its folders, each as `IMAPIProp::GetProps` with no tags gives them. `Outlook97MapiTests.swift` checks that PstReader gives the same. Three recipes save only some of their messages: `many_messages` 3, and `huge_attachment` and `zero_row_size` none.
+
+With `MSGREADER` pointing at a MsgReader checkout, it also saves each of those messages as a .msg file, with Outlook 97's own MAPI as Save As does (`OpenIMsgOnIStg`, then `CopyTo`), into that checkout's `Tests/MsgReaderTests/Resources/outlook97`, with what IMsg reports about it (`<recipe>.<NID>.imsg.json`), for MsgReader to check the same way:
+
+```bash
+MSGREADER=../../../MsgReader ../../../WindowsHarness/.venv/bin/python -I generate.py
+```
+
+Saving a message changes the PST MSPST32 writes, so each recipe is run again to save its messages: the same recipe makes the same NIDs. The .msg files' storage times are fixed at 1 January 1997, so they're the same bytes each time too.
+
 The first command makes every sample, in under a minute; the second makes only the recipes named. The same recipe always makes the same bytes. `manifest.json` records each file's recipe, size and SHA-256.
 
 ## The samples
