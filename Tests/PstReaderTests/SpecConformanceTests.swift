@@ -15,7 +15,8 @@ final class SpecConformanceTests: XCTestCase {
     }
 
     /// [MS-PST] 2.4.6.2.2: an embedded message is a subnode with its own subnodes. Its data is
-    /// still at bidData, so PidTagAttachDataObject must not come back empty.
+    /// still at bidData: getEmbeddedMessage reads it, and the value's location gives its bytes, a
+    /// Message object PC. As in MsgReader, PidTagAttachDataObject itself has no value.
     func testEmbeddedMessageAttachmentDataIsRead() throws {
         let pst = try PstFile(data: try getData(name: "submessage"))
         let root = try XCTUnwrap(pst.rootFolder)
@@ -33,7 +34,16 @@ final class SpecConformanceTests: XCTestCase {
         }
 
         XCTAssertEqual(1, embedded.count)
-        let data = try XCTUnwrap(embedded.first?.attachDataObject)
+        let attachment = try XCTUnwrap(embedded.first)
+        XCTAssertNil(attachment.attachDataObject)
+        XCTAssertFalse(attachment.properties.propertyIds.contains(PropertyId.tagAttachDataBinary.rawValue))
+        XCTAssertNotNil(try attachment.getEmbeddedMessage())
+
+        let location = try XCTUnwrap(try attachment.properties.location(id: PropertyId.tagAttachDataBinary.rawValue))
+        var data = Data()
+        for span in location.spans {
+            data += try pst.nodeDatabase.data(span.bid).subdata(in: span.range)
+        }
         XCTAssertGreaterThan(data.count, 4)
         // The object data is a Message object PC: an HN with bSig 0xEC and bClientSig bTypePC (0xBC).
         XCTAssertEqual(0xEC, data[data.startIndex + 2])

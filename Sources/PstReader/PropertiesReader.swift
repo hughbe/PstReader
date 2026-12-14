@@ -65,25 +65,26 @@ public final class PropertiesReader: @unchecked Sendable {
     private let source: PropertySource
     /// [MS-PST] 2.5.3: calculated properties that are listed. One with the ID of a stored property replaces it.
     private let overrides: [UInt16: @Sendable () throws -> Any?]
-    /// [MS-PST] 2.5.3.4: calculated properties whose List behavior is NEVER. They can be read with
-    /// getProperty, but getAllProperties and descriptions leave them out.
+    /// [MS-PST] 2.5.3.4: calculated properties whose List behavior is NEVER, and stored properties
+    /// that aren't listed. They can be read with getProperty, but getAllProperties and descriptions
+    /// leave them out.
     private let unlistedFactories: [UInt16: @Sendable () throws -> Any?]
     private let lock = Lock()
     private var cachedProperties: [UInt16: Any?] = [:]
 
     /// The IDs of every property `getAllProperties` returns, in ascending order, without reading any of them.
     public var propertyIds: [UInt16] {
-        if overrides.isEmpty {
+        if overrides.isEmpty && unlistedFactories.isEmpty {
             return source.ids
         }
 
-        return source.ids.filter { overrides[$0] == nil }.merged(with: overrides.keys.sorted())
+        return source.ids.filter { overrides[$0] == nil && unlistedFactories[$0] == nil }.merged(with: overrides.keys.sorted())
     }
 
     /// Calls `body` with each listed property and what reads it.
     private func forEachListed(_ body: (UInt16, @Sendable () throws -> Any?) -> Void) {
         let source = self.source
-        for id in source.ids where overrides[id] == nil {
+        for id in source.ids where overrides[id] == nil && unlistedFactories[id] == nil {
             body(id) { try source.value(id: id) }
         }
         for (id, factory) in overrides {
@@ -148,12 +149,12 @@ public final class PropertiesReader: @unchecked Sendable {
 
     /// Whether the property's value is the stored one, rather than calculated or missing.
     internal func isStored(id: UInt16) -> Bool {
-        return overrides[id] == nil && source.contains(id: id)
+        return overrides[id] == nil && unlistedFactories[id] == nil && source.contains(id: id)
     }
 
     /// What reads the property, if it's present.
     internal func factory(id: UInt16) -> (@Sendable () throws -> Any?)? {
-        if let factory = overrides[id] {
+        if let factory = overrides[id] ?? unlistedFactories[id] {
             return factory
         }
         if source.contains(id: id) {
@@ -161,7 +162,7 @@ public final class PropertiesReader: @unchecked Sendable {
             return { try source.value(id: id) }
         }
 
-        return unlistedFactories[id]
+        return nil
     }
 
     /// Where a property's stored value is in the file: the blocks and bytes it's read from, and the PC record or
@@ -190,12 +191,10 @@ public final class PropertiesReader: @unchecked Sendable {
         // Read outside the lock, since reading one property can read others. Two threads reading the same
         // property at once both read it, and get equal values.
         let value: Any?
-        if let factory = overrides[id] {
+        if let factory = overrides[id] ?? unlistedFactories[id] {
             value = try factory()
         } else if source.contains(id: id) {
             value = try source.value(id: id)
-        } else if let factory = unlistedFactories[id] {
-            value = try factory()
         } else {
             value = nil
         }

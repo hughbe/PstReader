@@ -4,6 +4,7 @@ WindowsHarness's x86 emulator (its realmapi.py), so PSTs can be made by the prog
 WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
 which has it installed. It needs the Outlook 97 CD image, which it finds as its own README says (OUTLOOK97_ISO).
 """
+import hashlib
 import os
 import struct
 import sys
@@ -12,9 +13,15 @@ from typing import Dict, List, Optional
 HARNESS = os.environ.get("HARNESS", os.path.join(os.path.dirname(__file__), "..", "..", "..", "WindowsHarness"))
 sys.path.insert(0, os.path.abspath(HARNESS))
 
-from windowsharness import outlook97, realmapi as rm  # noqa: E402
+from windowsharness import filesystem, ole32, outlook97, realmapi as rm  # noqa: E402
 
 PST = "C:\\WINDOWS\\SAMPLE.PST"
+MSG = "C:\\WINDOWS\\SAMPLE.MSG"
+
+# Store.close saves each message (the first MSG_LIMIT; None for all, 0 for none) as a .msg file into last_msgs, by NID.
+MSG_LIMIT: Optional[int] = 0
+last_msgs: Dict[int, tuple] = {}
+last_folders: Optional[Dict[str, object]] = None  # what MSPST32 reports about the store and its folders
 
 # MSPST's service properties (MFCMAPI's mspst.h).
 PR_PST_ENCRYPTION, PR_PST_PW_SZ_OLD, PR_PST_PW_SZ_NEW = 0x67020003, 0x6703001E, 0x6704001E
@@ -35,6 +42,21 @@ IID_ISTREAM = bytes.fromhex("0c00000000000000c000000000000046")
 
 PR_ATTACH_DATA_OBJ = 0x3701000D
 PR_ENTRYID = 0x0FFF0102
+PR_DISPLAY_NAME = 0x3001001E
+
+COPY_TO = 10  # IMAPIProp::CopyTo
+GET_ATTACHMENT_TABLE, OPEN_ATTACH, GET_RECIPIENT_TABLE = 14, 15, 18  # IMessage
+STREAM_READ = 3
+STGM_READ, STGM_SHARE_DENY_WRITE = 0x0, 0x20
+PR_ATTACH_NUM, PR_ATTACH_METHOD, ATTACH_EMBEDDED_MSG = 0x0E210003, 0x37050003, 5
+MAPI_E_NOT_ENOUGH_MEMORY = 0x8007000E
+# Values bigger than this are recorded by size and SHA-256 rather than in full.
+DUMP_LIMIT = 4096
+STORAGE_COMMIT = 9  # IStorage::Commit
+STGM_SHARE_EXCLUSIVE, STGM_TRANSACTED = 0x10, 0x10000
+# The time the compound file's storages are made and changed at (the harness takes this machine's time otherwise),
+# so the same message always makes the same .msg file: 1 January 1997 12:00 UTC.
+MSG_STORAGE_TIME = 0x01BBF7DB_504DE000
 
 
 def check(what: str, hr: int) -> None:
@@ -267,9 +289,237 @@ class Store:
         tags = emu.u32(out)
         return [emu.u32(tags + 4 + 4 * i) for i in range(emu.u32(tags))]
 
+    def save_as_msg(self, message: int) -> bytes:
+        """The message as a .msg file, as Outlook's Save As makes one: an IMessage on a new compound file
+        (MAPI32's OpenIMsgOnIStg), which IMAPIProp::CopyTo fills from the message in the store."""
+        emu = self.emu
+        emu.state["filetime"] = MSG_STORAGE_TIME
+        out = emu.alloc(4)
+        malloc = emu.call(rm.export(emu, "MAPIGetDefaultMalloc"), budget=rm.BUDGET) & 0xFFFFFFFF
+        check("OpenIMsgSession", rm.call(emu, "OpenIMsgSession", malloc, 0, out))
+        session = emu.u32(out)
+        name = emu.alloc_bytes(MSG.encode("utf-16-le") + b"\0\0")
+        check("StgCreateDocfile", ole32.StgCreateDocfile(
+            emu, name, STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_CREATE | STGM_TRANSACTED, 0, out))
+        storage = emu.u32(out)
+        check("OpenIMsgOnIStg", rm.call(emu, "OpenIMsgOnIStg", session, rm.export(emu, "MAPIAllocateBuffer"),
+                                        rm.export(emu, "MAPIAllocateMore"), rm.export(emu, "MAPIFreeBuffer"), malloc,
+                                        0, storage, 0, 0, 0, out))
+        copy = emu.u32(out)
+        check("CopyTo", rm.vcall(emu, message, COPY_TO, 0, 0, 0, 0, 0, emu.alloc_bytes(IID_IMESSAGE), copy, 0,
+                                 emu.alloc(4)))
+        check("SaveChanges(.msg)", rm.vcall(emu, copy, SAVE_CHANGES, 0))
+        rm.vcall(emu, copy, rm.UNKNOWN_RELEASE)
+        check("IStorage::Commit", rm.vcall(emu, storage, STORAGE_COMMIT, 0))
+        rm.vcall(emu, storage, rm.UNKNOWN_RELEASE)
+        rm.call(emu, "CloseIMsgSession", session)
+        del emu.state["filetime"]
+        return bytes(emu.files.pop(filesystem.full_path(emu, MSG)))
+
+    # What MAPI reports
+
+    def read_stream(self, obj: int, tag: int) -> Optional[bytes]:
+        """A value too big for GetProps, through IMAPIProp::OpenProperty and IStream."""
+        emu = self.emu
+        out = emu.alloc(4)
+        if rm.vcall(emu, obj, OPEN_PROPERTY, tag, emu.alloc_bytes(IID_ISTREAM), 0, 0, out) & 0x80000000:
+            return None
+        stream, data, buffer, count = emu.u32(out), bytearray(), emu.alloc(65536), emu.alloc(4)
+        while True:
+            check("IStream::Read", rm.vcall(emu, stream, STREAM_READ, buffer, 65536, count))
+            if not emu.u32(count):
+                break
+            data += emu.read(buffer, emu.u32(count))
+        rm.vcall(emu, stream, rm.UNKNOWN_RELEASE)
+        return bytes(data)
+
+    def read_values(self, p_props: int, count: int, obj: Optional[int] = None) -> Dict[str, object]:
+        """An SPropValue array as {"XXXXXXXX" tag: value}, in a form JSON keeps: binary as hex, times and 64-bit
+        integers as numbers, errors as {"error": "XXXXXXXX"}, and values over DUMP_LIMIT bytes as their size and
+        SHA-256. A value GetProps couldn't return for its size is read through a stream when `obj` is given."""
+        emu = self.emu
+        values = {}
+
+        def small(data: bytes):
+            if len(data) > DUMP_LIMIT:
+                return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+            return data.hex()
+
+        def text(data: bytes):
+            return small(data) if len(data) > DUMP_LIMIT else data.decode("cp1252")
+
+        for i in range(count):
+            at = p_props + 16 * i
+            tag = emu.u32(at)
+            kind, raw = tag & 0xFFFF, emu.read(at + 8, 8)
+            lo, hi = struct.unpack("<II", raw)
+            if kind == 0x000A:
+                if lo == MAPI_E_NOT_ENOUGH_MEMORY and obj is not None:
+                    for real in (0x001E, 0x0102):
+                        data = self.read_stream(obj, (tag & 0xFFFF0000) | real)
+                        if data is not None:
+                            values[f"{(tag & 0xFFFF0000) | real:08X}"] = text(data) if real == 0x001E else small(data)
+                            break
+                    else:
+                        values[f"{tag:08X}"] = {"error": f"{lo:08X}"}
+                else:
+                    values[f"{tag:08X}"] = {"error": f"{lo:08X}"}
+                continue
+            if kind == 0x0002:
+                value = struct.unpack("<h", raw[:2])[0]
+            elif kind == 0x0003:
+                value = struct.unpack("<i", raw[:4])[0]
+            elif kind == 0x0004:
+                value = struct.unpack("<f", raw[:4])[0]
+            elif kind in (0x0005, 0x0007):
+                value = struct.unpack("<d", raw)[0]
+            elif kind in (0x0006, 0x0014, 0x0040):
+                value = struct.unpack("<q" if kind != 0x0040 else "<Q", raw)[0]
+            elif kind == 0x000B:
+                value = bool(lo & 0xFFFF)
+            elif kind == 0x001E:
+                value = text(emu.cstr(lo))
+            elif kind == 0x001F:
+                value = emu.wstr(lo) if hasattr(emu, "wstr") else emu.read(lo, 2 * 4096).decode("utf-16-le").split("\0")[0]
+            elif kind == 0x0048:
+                value = emu.read(lo, 16).hex()
+            elif kind == 0x0102:
+                value = small(emu.read(hi, lo))
+            elif kind & 0x1000:
+                one = kind & 0x0FFF
+                if one == 0x0102:
+                    value = [small(emu.read(emu.u32(hi + 8 * j + 4), emu.u32(hi + 8 * j))) for j in range(lo)]
+                elif one == 0x001E:
+                    value = [emu.cstr(emu.u32(hi + 4 * j)).decode("cp1252") for j in range(lo)]
+                elif one == 0x0048:
+                    value = [emu.read(hi + 16 * j, 16).hex() for j in range(lo)]
+                else:
+                    size, fmt = {0x0002: (2, "<h"), 0x0003: (4, "<i"), 0x0004: (4, "<f"), 0x0005: (8, "<d"),
+                                 0x0007: (8, "<d"), 0x0006: (8, "<q"), 0x0014: (8, "<q"), 0x0040: (8, "<Q")}[one]
+                    value = [struct.unpack(fmt, emu.read(hi + size * j, size))[0] for j in range(lo)]
+            else:
+                value = {"type": f"{kind:04X}", "raw": raw.hex()}
+            values[f"{tag:08X}"] = value
+        return dict(sorted(values.items()))
+
+    def all_props(self, obj: int) -> Dict[str, object]:
+        """IMAPIProp::GetProps with no tag array: every property the object lists, as the provider reports it."""
+        emu = self.emu
+        count, out = emu.alloc(4), emu.alloc(4)
+        hr = rm.vcall(emu, obj, GET_PROPS, 0, 0, count, out)
+        check("GetProps", hr & ~0x00040380 if hr == 0x00040380 else hr)  # MAPI_W_ERRORS_RETURNED is a warning
+        return self.read_values(emu.u32(out), emu.u32(count), obj)
+
+    def table_rows(self, table: int) -> List[Dict[str, object]]:
+        emu = self.emu
+        out = emu.alloc(4)
+        check("HrQueryAllRows", rm.call(emu, "HrQueryAllRows", table, 0, 0, 0, 0, out))
+        rows = emu.u32(out)
+        return [self.read_values(emu.u32(rows + 4 + 12 * r + 8), emu.u32(rows + 4 + 12 * r + 4))
+                for r in range(emu.u32(rows))]
+
+    def dump(self, message: int) -> Dict[str, object]:
+        """Everything MAPI reports about a message: its properties, its recipient table's rows, and each attachment's
+        properties and embedded message, as the message's provider (MSPST32, or IMsg for a .msg file) gives them."""
+        emu = self.emu
+        out = emu.alloc(4)
+        result = {"properties": self.all_props(message)}
+        check("GetRecipientTable", rm.vcall(emu, message, GET_RECIPIENT_TABLE, 0, out))
+        table = emu.u32(out)
+        result["recipients"] = self.table_rows(table)
+        rm.vcall(emu, table, rm.UNKNOWN_RELEASE)
+        check("GetAttachmentTable", rm.vcall(emu, message, GET_ATTACHMENT_TABLE, 0, out))
+        table = emu.u32(out)
+        attachments = []
+        for row in self.table_rows(table):
+            check("OpenAttach", rm.vcall(emu, message, OPEN_ATTACH, row[f"{PR_ATTACH_NUM:08X}"], 0, rm.MAPI_BEST_ACCESS,
+                                         out))
+            attach = emu.u32(out)
+            entry = {"row": row, "properties": self.all_props(attach)}
+            if entry["properties"].get(f"{PR_ATTACH_METHOD:08X}") == ATTACH_EMBEDDED_MSG:
+                check("OpenProperty(PR_ATTACH_DATA_OBJ)", rm.vcall(emu, attach, OPEN_PROPERTY, PR_ATTACH_DATA_OBJ,
+                                                                    emu.alloc_bytes(IID_IMESSAGE), 0, 0, out))
+                embedded = emu.u32(out)
+                entry["embedded"] = self.dump(embedded)
+                rm.vcall(emu, embedded, rm.UNKNOWN_RELEASE)
+            rm.vcall(emu, attach, rm.UNKNOWN_RELEASE)
+            attachments.append(entry)
+        rm.vcall(emu, table, rm.UNKNOWN_RELEASE)
+        result["attachments"] = attachments
+        return result
+
+    def dump_msg(self, data: bytes) -> Dict[str, object]:
+        """What MAPI's IMsg reports about a .msg file: dump() of the message OpenIMsgOnIStg opens on it."""
+        emu = self.emu
+        path = filesystem.full_path(emu, MSG)
+        emu.files[path] = bytearray(data)
+        out = emu.alloc(4)
+        malloc = emu.call(rm.export(emu, "MAPIGetDefaultMalloc"), budget=rm.BUDGET) & 0xFFFFFFFF
+        check("OpenIMsgSession", rm.call(emu, "OpenIMsgSession", malloc, 0, out))
+        session = emu.u32(out)
+        check("StgOpenStorage", ole32.StgOpenStorage(emu, emu.alloc_bytes(MSG.encode("utf-16-le") + b"\0\0"), 0,
+                                                     STGM_READ | STGM_SHARE_DENY_WRITE, 0, 0, out))
+        storage = emu.u32(out)
+        check("OpenIMsgOnIStg", rm.call(emu, "OpenIMsgOnIStg", session, rm.export(emu, "MAPIAllocateBuffer"),
+                                        rm.export(emu, "MAPIAllocateMore"), rm.export(emu, "MAPIFreeBuffer"), malloc,
+                                        0, storage, 0, 0, 0, out))
+        message = emu.u32(out)
+        result = self.dump(message)
+        rm.vcall(emu, message, rm.UNKNOWN_RELEASE)
+        rm.vcall(emu, storage, rm.UNKNOWN_RELEASE)
+        rm.call(emu, "CloseIMsgSession", session)
+        del emu.files[path]
+        return result
+
+    def dump_folders(self) -> Dict[str, object]:
+        """What MSPST32 reports about the message store and every folder, each folder by its NID."""
+        emu = self.emu
+        folders = {}
+
+        def walk(folder: int) -> None:
+            props = self.all_props(folder)
+            folders[f"{struct.unpack('<I', bytes.fromhex(props[f'{PR_ENTRYID:08X}'])[-4:])[0]:08X}"] = props
+            for row in rm.subfolders(emu, folder):
+                child = rm.open_entry(emu, self.store, row[PR_ENTRYID])
+                walk(child)
+                rm.vcall(emu, child, rm.UNKNOWN_RELEASE)
+
+        out, kind = emu.alloc(4), emu.alloc(4)
+        check("OpenEntry(root)", rm.vcall(emu, self.store, rm.STORE_OPEN_ENTRY, 0, 0, 0, rm.MAPI_BEST_ACCESS, kind, out))
+        walk(emu.u32(out))
+        return {"store": self.all_props(self.store), "folders": dict(sorted(folders.items()))}
+
+    def messages(self, folder: Optional[int] = None):
+        """Every message in the IPM subtree, depth first, as (entry ID, opened message)."""
+        emu = self.emu
+        folder = folder or self.ipm_subtree()
+        for row in rm.contents(emu, folder):
+            yield row[PR_ENTRYID], rm.open_entry(emu, self.store, row[PR_ENTRYID])
+        for row in rm.subfolders(emu, folder):
+            yield from self.messages(rm.open_entry(emu, self.store, row[PR_ENTRYID]))
+
+    def msg_files(self, limit: Optional[int] = None) -> Dict[int, tuple]:
+        """Each message in the IPM subtree (the first `limit`), by its NID (the last four bytes of its entry ID), as
+        (.msg file, what MSPST32 reports about the message, what IMsg reports about the .msg file)."""
+        files = {}
+        for entry_id, message in self.messages():
+            if limit is not None and len(files) >= limit:
+                break
+            pst_view = self.dump(message)
+            msg = self.save_as_msg(message)
+            files[struct.unpack("<I", entry_id[-4:])[0]] = (msg, pst_view, self.dump_msg(msg))
+            rm.vcall(self.emu, message, rm.UNKNOWN_RELEASE)
+        return files
+
     def close(self, password: Optional[str] = None) -> bytes:
         """Logs off, so MSPST32 writes everything out, and returns the file. With `password`, then sets it as the
-        Personal Folders' Change Password does, through the service's configuration (old password empty)."""
+        Personal Folders' Change Password does, through the service's configuration (old password empty).
+
+        First, unless MSG_LIMIT is 0, each message (the first MSG_LIMIT) is also saved as a .msg file, into
+        last_msgs, so that MsgReader can read the same messages."""
+        global last_msgs, last_folders
+        last_msgs = self.msg_files(MSG_LIMIT) if MSG_LIMIT != 0 else {}
+        last_folders = self.dump_folders() if MSG_LIMIT != 0 else None
         rm.logoff(self.emu, self.session)
         if password is not None:
             with self.services() as services:
