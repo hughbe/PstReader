@@ -43,6 +43,23 @@ Outlook often stores an HTML message's body only as compressed RTF that encapsul
 
 Across the sample files' 4,924 messages, `bestBody` is HTML for 1,722, plain text for 2,294 and RTF for 485, and 423 have no body. 377 of the HTML messages store their HTML only in their RTF body, where `bodyHtml` is nil.
 
+### Inline images and signed messages
+
+An HTML body shows an embedded image with `<img src="cid:...">`, or by a URL that is the attachment's PidTagAttachContentLocation. `attachment(contentId:)` and `attachment(url:)` find the attachment either refers to, and `security` reads a signed or encrypted message from the MIME content Outlook keeps in its attachment ([MS-OXOSMIME](https://learn.microsoft.com/en-us/openspecs/exchange_server_protocols/ms-oxosmime)):
+
+```swift
+if let image = message.attachment(url: "cid:image001.png@01CC3097.BF0BAC70") {
+    print(image.attachLongFilename ?? "", image.attachDataBinary?.count ?? 0)
+}
+
+if case .clearSigned(let mime)? = message.security {
+    // A clear-signed message's attachments and inline images are only in its signed content.
+    print(mime.textBody ?? "", mime.attachments.count)
+}
+```
+
+These come from [SwiftMAPI](https://github.com/hughbe/SwiftMAPI)'s `MessageWithAttachments`, whose README describes them, so [MsgReader](https://github.com/hughbe/MsgReader) finds the same attachment in the same message read from a .msg file. They look through `readableAttachments`: each attachment with its details, read first if needed, so they work on a message from `getMessages()` as well as on its details. An HTML body can refer to images the file doesn't store, such as those in a reply it quotes, so not every reference has an attachment.
+
 ### Large files
 
 PstReader reads only what you use, so opening a file of several gigabytes and reading one folder doesn't read the rest:
@@ -443,6 +460,8 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 - **Removed:** an attachment's and an embedded message's PidTagEntryId. An embedded message's PidTagAttachDataObject (`attachDataObject`) is nil: use `getEmbeddedMessage()`, or `properties.location(id:)` for its bytes.
 - **Added:** each recipient's PidTagRowid and PidTagInstanceKey.
 - **`PropertiesReader.isCalculated(id:)`** is also true for a stored property PstReader doesn't list.
+
+2.2.0 also adds `attachment(contentId:)`, `attachment(url:baseURL:)` and `security` to messages (see [Inline images and signed messages](#inline-images-and-signed-messages)). It requires SwiftMAPI 2.5.0.
 
 ## Upgrading to 2.1.1
 
