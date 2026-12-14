@@ -265,7 +265,9 @@ final class Outlook97MapiTests: XCTestCase {
                 return (expected as? Bool) == (actual as? Bool)
             case 0x001E, 0x001F:
                 if let big = expected as? [String: Any] {
-                    return (big["bytes"] as? Int) == (actual as? String)?.data(using: .windowsCP1252)?.count
+                    // Its size in Windows-1252, which has one byte for each character. Not with Foundation's
+                    // encoder, which Swift 6.0's Foundation on Linux doesn't have.
+                    return (big["bytes"] as? Int) == (actual as? String)?.unicodeScalars.count
                 }
                 return (expected as? String) == (actual as? String)
             case 0x0048:
