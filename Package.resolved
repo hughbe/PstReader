@@ -1,5 +1,5 @@
 {
-  "originHash" : "1d947fd9a51f822c526a4c257224344bf2825f82c6a9b15575b3d62fad2713fd",
+  "originHash" : "d53222aa5c881322d69e5ea523fbbb2c99b753c0f7cd0bbd46e1893697be7c91",
   "pins" : [
     {
       "identity" : "compressedrtf",
@@ -20,6 +20,15 @@
       }
     },
     {
+      "identity" : "mimereader",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/MimeReader",
+      "state" : {
+        "revision" : "1c354e53b670ddb35155345c871b49399fdef065",
+        "version" : "1.2.1"
+      }
+    },
+    {
       "identity" : "swiftbitfield",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/SwiftBitField",
@@ -33,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/SwiftMAPI",
       "state" : {
-        "revision" : "f4ba86f97f8687d06cbc83cbf42bf7aa55926b50",
-        "version" : "2.4.1"
+        "revision" : "295ed01808be3acf59fb974eca6e2e4c717155f0",
+        "version" : "2.5.0"
       }
     },
     {
