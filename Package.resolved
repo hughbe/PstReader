@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/MimeReader",
       "state" : {
-        "revision" : "d481e855c75a1e612c1c222885d4912da6100c2e",
-        "version" : "1.2.0"
+        "revision" : "1c354e53b670ddb35155345c871b49399fdef065",
+        "version" : "1.2.1"
       }
     },
     {
