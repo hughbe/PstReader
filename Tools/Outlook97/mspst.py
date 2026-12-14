@@ -1,18 +1,18 @@
-"""Outlook 97's own Personal Folders provider, MSPST32.DLL 5.0.1457.3 from the Outlook 97 CD, run headless in the
-OrgPlusChartReader harness's emulator (its realmapi.py), so PSTs can be made by the program that defined the format.
+"""Outlook 97's own Personal Folders provider, MSPST32.DLL 5.0.1457.3 from the Outlook 97 CD, run headless in
+WindowsHarness's x86 emulator (its realmapi.py), so PSTs can be made by the program that defined the format.
 
-The harness lives in the OrgPlusChartReader repository, next to this one; HARNESS points elsewhere. It needs the
-Outlook 97 CD image, which it finds as its own README says (OUTLOOK97_ISO).
+WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
+which has it installed. It needs the Outlook 97 CD image, which it finds as its own README says (OUTLOOK97_ISO).
 """
 import os
 import struct
 import sys
 from typing import Dict, List, Optional
 
-HARNESS = os.environ.get("HARNESS", os.path.join(os.path.dirname(__file__), "..", "..", "..", "OrgPlusChartReader", "Harness"))
+HARNESS = os.environ.get("HARNESS", os.path.join(os.path.dirname(__file__), "..", "..", "..", "WindowsHarness"))
 sys.path.insert(0, os.path.abspath(HARNESS))
 
-from orgharness import outlook97, realmapi as rm  # noqa: E402
+from windowsharness import outlook97, realmapi as rm  # noqa: E402
 
 PST = "C:\\WINDOWS\\SAMPLE.PST"
 
