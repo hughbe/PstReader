@@ -63,6 +63,21 @@ def check(what: str, hr: int) -> None:
     rm.check(what, hr)
 
 
+def open_imsg(emu, session: int, malloc: int, storage: int) -> int:
+    """An IMessage on a storage (MAPI32's OpenIMsgOnIStg). IMsg can refuse a .msg file with a warning rather than an
+    error: MAPI_W_ERRORS_RETURNED, and no message, when an attachment is missing PR_RECORD_KEY or
+    PR_RENDERING_POSITION. That is a failure here too, rather than a message pointer left over from an earlier call."""
+    out = emu.alloc(4)
+    emu.put_u32(out, 0)
+    hr = rm.call(emu, "OpenIMsgOnIStg", session, rm.export(emu, "MAPIAllocateBuffer"), rm.export(emu, "MAPIAllocateMore"),
+                 rm.export(emu, "MAPIFreeBuffer"), malloc, 0, storage, 0, 0, 0, out)
+    check("OpenIMsgOnIStg", hr)
+    message = emu.u32(out)
+    if not message:
+        raise rm.MapiError("OpenIMsgOnIStg (no message)", hr)
+    return message
+
+
 class Store:
     """A profile with one Personal Folders file, logged on: the store MSPST32 makes, ready to fill."""
 
@@ -302,10 +317,7 @@ class Store:
         check("StgCreateDocfile", ole32.StgCreateDocfile(
             emu, name, STGM_READWRITE | STGM_SHARE_EXCLUSIVE | STGM_CREATE | STGM_TRANSACTED, 0, out))
         storage = emu.u32(out)
-        check("OpenIMsgOnIStg", rm.call(emu, "OpenIMsgOnIStg", session, rm.export(emu, "MAPIAllocateBuffer"),
-                                        rm.export(emu, "MAPIAllocateMore"), rm.export(emu, "MAPIFreeBuffer"), malloc,
-                                        0, storage, 0, 0, 0, out))
-        copy = emu.u32(out)
+        copy = open_imsg(emu, session, malloc, storage)
         check("CopyTo", rm.vcall(emu, message, COPY_TO, 0, 0, 0, 0, 0, emu.alloc_bytes(IID_IMESSAGE), copy, 0,
                                  emu.alloc(4)))
         check("SaveChanges(.msg)", rm.vcall(emu, copy, SAVE_CHANGES, 0))
@@ -460,10 +472,13 @@ class Store:
         check("StgOpenStorage", ole32.StgOpenStorage(emu, emu.alloc_bytes(MSG.encode("utf-16-le") + b"\0\0"), 0,
                                                      STGM_READ | STGM_SHARE_DENY_WRITE, 0, 0, out))
         storage = emu.u32(out)
-        check("OpenIMsgOnIStg", rm.call(emu, "OpenIMsgOnIStg", session, rm.export(emu, "MAPIAllocateBuffer"),
-                                        rm.export(emu, "MAPIAllocateMore"), rm.export(emu, "MAPIFreeBuffer"), malloc,
-                                        0, storage, 0, 0, 0, out))
-        message = emu.u32(out)
+        try:
+            message = open_imsg(emu, session, malloc, storage)
+        except rm.MapiError:
+            rm.vcall(emu, storage, rm.UNKNOWN_RELEASE)
+            rm.call(emu, "CloseIMsgSession", session)
+            del emu.files[path]
+            raise
         result = self.dump(message)
         rm.vcall(emu, message, rm.UNKNOWN_RELEASE)
         rm.vcall(emu, storage, rm.UNKNOWN_RELEASE)
