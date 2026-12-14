@@ -422,7 +422,7 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 2.1.1 makes PstReader's types `Sendable`, builds it in the Swift 6 language mode, and reads message bodies with SwiftMAPI's `bestBody`. These changes can break code written for 2.1.0:
 
 - **Swift 6.0:** PstReader needs Swift 6.0 or later, Xcode 16 or later, to build. Code using it can still be in the Swift 5 language mode.
-- **SwiftMAPI 2.5.0:** PstReader requires SwiftMAPI 2.5.0, for `bestBody`, and WindowsDataTypes 1.2.0, whose types are `Sendable`. SwiftMAPI 2.3.0 changed seven properties that held `Any` into enums, and removed its deprecated names; see [its release notes](https://github.com/hughbe/SwiftMAPI/releases/tag/2.3.0). The one PstReader's own values meet is a rule's condition: `condition.packet as? Restriction.AndRestriction` becomes `if case let .and(and) = condition.packet`.
+- **SwiftMAPI 2.4.1:** PstReader requires SwiftMAPI 2.4.1, for `bestBody`, and WindowsDataTypes 1.2.0, whose types are `Sendable`. SwiftMAPI 2.3.0 changed seven properties that held `Any` into enums, and removed its deprecated names; see [its release notes](https://github.com/hughbe/SwiftMAPI/releases/tag/2.3.0). The one PstReader's own values meet is a rule's condition: `condition.packet as? Restriction.AndRestriction` becomes `if case let .and(and) = condition.packet`.
 - **`PstFile` is `final`**, so it can't be subclassed.
 - **`PropertiesReader(propertyFactories:)`** takes `@Sendable` closures. Code in the Swift 6 language mode can't capture a non-`Sendable` value in one; Swift 5 code gets a warning.
 - **Body accessors removed**, in favour of SwiftMAPI's, which every `MessageStorage` has, so PstReader and MsgReader read bodies the same way:
