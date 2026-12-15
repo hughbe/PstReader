@@ -24,6 +24,8 @@ public enum PstInspect: Sendable {
       save-attachment <message> <attachment> --output <path>
                                 Write an attachment's data to a file
       names                     The named-property map
+      dump                      The message store, and every folder, message, recipient, attachment and
+                                embedded message, with all of their properties
 
     Forensics:
       check                     Everything MS-PST says is wrong with the file; exits 1 if anything is
@@ -194,6 +196,7 @@ struct Inspector {
             "message": { try $0.message() },
             "save-attachment": { try $0.saveAttachment() },
             "names": { try $0.names() },
+            "dump": { try $0.dump() },
             "carve": { try $0.carve() },
             "nodes": { try $0.nodes() },
             "blocks": { try $0.blocks() },
@@ -370,7 +373,8 @@ struct Inspector {
             return .string(Self.dateFormatter.string(from: date))
         case let data as Data:
             return bytes(data, shorten: shorten)
-        case let data as [UInt8]:
+        // An empty array of any type casts to [UInt8], so an empty multi-valued property is an array.
+        case let data as [UInt8] where type(of: value) == [UInt8].self:
             return bytes(Data(data), shorten: shorten)
         case let guid as GUID:
             return .string(guid.description)
@@ -653,6 +657,99 @@ struct Inspector {
                 return .object(fields)
             })),
         ])
+    }
+
+    /// Every property an object lists, by ID, with its value or the error reading it. `calculated` marks a value
+    /// PstReader calculates rather than reads as stored ([MS-PST] 2.5).
+    private func allProperties(_ properties: PropertiesReader) -> Report {
+        return .array(properties.propertyIds.map { id in
+            var fields: [(String, Report)] = [("id", .string(Self.hex(id)))]
+            do {
+                fields.append(("value", value(try properties.getProperty(id: id))))
+            } catch {
+                fields.append(("error", Self.describe(error)))
+            }
+            if properties.isCalculated(id: id) {
+                fields.append(("calculated", .bool(true)))
+            }
+            return .object(fields)
+        })
+    }
+
+    /// A message with all of its properties, recipients and attachments, and each attachment's embedded message.
+    private func dump(_ listed: PstFile.Message) -> Report {
+        var fields: [(String, Report)] = [("nid", Self.hex(listed.nid))]
+        let message: PstFile.Message
+        do {
+            message = try listed.getMessageDetails()
+        } catch {
+            return .object(fields + [("error", Self.describe(error))])
+        }
+        fields.append(("properties", allProperties(message.properties)))
+        // [MS-PST] 2.5.3.1: PidTagMessageStatus is read from the folder's contents table, and isn't listed.
+        fields.append(("status", property(message.properties, .tagMessageStatus)))
+        if let error = message.propertiesError {
+            fields.append(("propertiesError", Self.describe(error)))
+        }
+        fields.append(("recipients", .array(message.recipients.map { .object([("properties", allProperties($0.properties))]) })))
+        if let error = message.recipientsError {
+            fields.append(("recipientsError", Self.describe(error)))
+        }
+        fields.append(("attachments", .array(message.attachments.map { listed in
+            var fields: [(String, Report)] = [("nid", Self.hex(listed.nid))]
+            do {
+                let attachment = try listed.getAttachmentDetails()
+                fields.append(("properties", allProperties(attachment.properties)))
+                if let error = attachment.propertiesError {
+                    fields.append(("propertiesError", Self.describe(error)))
+                }
+                if let embedded = try attachment.getEmbeddedMessage() {
+                    fields.append(("embedded", dump(embedded)))
+                }
+            } catch {
+                fields.append(("error", Self.describe(error)))
+            }
+            return .object(fields)
+        })))
+        if let error = message.attachmentsError {
+            fields.append(("attachmentsError", Self.describe(error)))
+        }
+        return .object(fields)
+    }
+
+    private mutating func dump() throws -> Report {
+        let file = try open()
+        func report(_ folder: PstFile.Folder) -> Report {
+            var fields: [(String, Report)] = [("nid", Self.hex(folder.nid)), ("properties", allProperties(folder.properties))]
+            if let error = folder.propertiesError {
+                fields.append(("propertiesError", Self.describe(error)))
+            }
+            for (key, messages) in [("messages", { try folder.messages() }), ("associated", { try folder.associatedContents() })] as [(String, () throws -> PstFile.Messages)] {
+                do {
+                    fields.append((key, .array(try messages().map(dump))))
+                } catch {
+                    fields.append((key + "Error", Self.describe(error)))
+                }
+            }
+            if let error = folder.subfoldersError {
+                fields.append(("subfoldersError", Self.describe(error)))
+            }
+            fields.append(("subfolders", .array(folder.children.map(report))))
+            if !folder.searchFolders.isEmpty {
+                fields.append(("searchFolders", .array(folder.searchFolders.map(report))))
+            }
+            return .object(fields)
+        }
+        var fields: [(String, Report)] = []
+        if let store = file.messageStore {
+            fields.append(("store", allProperties(store.properties)))
+        }
+        do {
+            fields.append(("root", report(try file.getRootFolder())))
+        } catch {
+            fields.append(("rootError", Self.describe(error)))
+        }
+        return .object(fields)
     }
 
     // MARK: - Forensics
