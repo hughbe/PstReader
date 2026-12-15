@@ -16,7 +16,7 @@ import XCTest
 /// PstReader reads back exactly what it wrote.
 final class OutlookTests: XCTestCase {
     /// The versions whose samples are in Resources/outlook<version>.
-    static let versions = ["97", "98"]
+    static let versions = ["97", "98", "2000"]
 
     /// 1 January 1997, 12:00 UTC.
     private static let noon1997 = Date(timeIntervalSince1970: 852_120_000)

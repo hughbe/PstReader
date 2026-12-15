@@ -340,6 +340,21 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertEqual("Deleted Items", deletedItems.displayName)
     }
 
+    /// With Deleted Items' comment (0x3004) retyped 0xFFFF, a type [MS-OXCDATA] 2.11.1 doesn't define, Outlook 2000's
+    /// MSPST32 reads past the end of its type table and crashes, and Outlook 97's and 98's return bytes from
+    /// elsewhere in their images as the value (OutlookBugs.md). PstReader leaves the value out, keeps the folder's
+    /// other values, and FileCheck reports the type.
+    func testUndefinedPropertyTypeIsLeftOut() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_attachments"))
+        bytes[25408 + 30] = 0xFF
+        bytes[25408 + 31] = 0xFF
+        let deletedItems = try folder(nid: 0x8042, in: try PstFile(data: Data(bytes), options: .skipIntegrityChecks))
+        XCTAssertNil(try deletedItems.properties.getProperty(id: 0x3004))
+        XCTAssertEqual("Deleted Items", deletedItems.displayName)
+        XCTAssertNil(deletedItems.propertiesError)
+        XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains { $0.kind == .invalidPropertyType(0xFFFF) && $0.property == 0x3004 })
+    }
+
     /// With the cEnt of message 0x200024's SLBLOCK (block 0xA6, at 24,832) set to 0x3D01, the block claims 15,617
     /// entries in its 16 bytes. Outlook 97's Inbox Repair Tool reads that many and crashes (OutlookBugs.md).
     /// PstReader lists every message, reads the message's own values, and says why its subnodes can't be read.

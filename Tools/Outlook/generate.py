@@ -1,7 +1,7 @@
 """Make PstReader's Outlook samples: one PST per feature, each written by an Outlook version's MSPST32.DLL itself
 (mspst.py).
 
-    python3 -I generate.py [--outlook 97|98] [recipe ...]
+    python3 -I generate.py [--outlook 97|98|2000] [recipe ...]
 
 Writes Tests/PstReaderTests/Resources/outlook<version>/outlook<version>_<recipe>.pst and outlook<version>_manifest.json, which records
 how each was made. Outlook 97 is the default. The same recipe always makes the same bytes. The tests (OutlookTests.swift)
@@ -30,7 +30,8 @@ PREFIX = "outlook" + mspst.VERSION
 OUT = os.path.join(RESOURCES, PREFIX)
 # What wrote each version's files.
 WRITERS = {"97": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in WindowsHarness",
-           "98": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"}
+           "98": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness",
+           "2000": "MSPST32.DLL 5.5.2817.0 (Outlook 2000), in WindowsHarness"}
 
 # Property tags.
 MESSAGE_CLASS, SUBJECT, BODY, IMPORTANCE = 0x001A001E, 0x0037001E, 0x1000001E, 0x00170003
