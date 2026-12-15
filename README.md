@@ -487,59 +487,6 @@ Every command takes these options:
 
 The commands are in the `PstInspectCore` module, so other tools can run them too: `PstInspect.run(arguments, output:error:)` returns the exit status, and passes the report to `output`.
 
-## Upgrading to 2.2.0
-
-2.2.0 gives each object the calculated properties Outlook 97's own reader gives it (see [Calculated properties](#calculated-properties)). These changes can break code written for 2.1.1:
-
-- PidTagStoreRecordKey is the store's record key, not its entry ID, and every object has it. PidTagStoreProvider of an ANSI file is the Personal Folders provider's MAPIUID, not the store's record key.
-- These aren't listed, though `getProperty` still reads them: PidTagStoreProvider on folders and messages, PidTagRtfInSync on a message that doesn't store it, an embedded message's PidTagRecordKey, and a recipient's PidTagLtpRowId and PidTagLtpRowVer.
-- An attachment and an embedded message have no PidTagEntryId. An embedded message's PidTagAttachDataObject (`attachDataObject`) is nil: use `getEmbeddedMessage()`, or `properties.location(id:)` for its bytes.
-- Each recipient has PidTagRowid and PidTagInstanceKey.
-- `PropertiesReader.isCalculated(id:)` is also true for a stored property PstReader doesn't list.
-- `FileCheck.Kind` has three new cases: `unmappedNamedProperty`, for a named property ID the Name-to-ID-Map has no entry for; `misplacedPageMap`, for a heap page map that isn't just after its allocations; and `missingColumn`, for a table without a column MS-PST requires. A `switch` over `FileCheck.Kind` without a `default` needs cases for them.
-- Only an HID that is all zero is empty. One whose `hidIndex` is 0 but whose `hidBlockIndex` isn't is invalid: reading it throws `invalidHid`, as MSPST32 gives `MAPI_E_CORRUPT_DATA` for it. `HID.isEmpty` says which is which.
-- A heap allocation can't run into the page map after it. Reading one throws `invalidHid`, as MSPST32 gives `MAPI_E_CORRUPT_STORE`. `HNDataBlock.ibHnpm` says where the page map is.
-
-2.2.0 also adds `attachment(contentId:)`, `attachment(url:baseURL:)` and `security` to messages (see [Inline images and signed messages](#inline-images-and-signed-messages)). It requires SwiftMAPI 2.5.0.
-
-## Upgrading to 2.1.1
-
-2.1.1 makes PstReader's types `Sendable`, builds it in the Swift 6 language mode, and reads message bodies with SwiftMAPI's `bestBody`. These changes can break code written for 2.1.0:
-
-- PstReader needs Swift 6.0 or later, Xcode 16 or later, to build. Code using it can still be in the Swift 5 language mode.
-- PstReader requires SwiftMAPI 2.4.1, for `bestBody`, and WindowsDataTypes 1.2.0, whose types are `Sendable`. SwiftMAPI 2.3.0 changed seven properties that held `Any` into enums, and removed its deprecated names; see [its release notes](https://github.com/hughbe/SwiftMAPI/releases/tag/2.3.0). The one PstReader's own values meet is a rule's condition: `condition.packet as? Restriction.AndRestriction` becomes `if case let .and(and) = condition.packet`.
-- `PstFile` is `final`, so it can't be subclassed.
-- `PropertiesReader(propertyFactories:)` takes `@Sendable` closures. Code in the Swift 6 language mode can't capture a non-`Sendable` value in one; Swift 5 code gets a warning.
-- PstReader's body accessors are removed, in favour of SwiftMAPI's, which every `MessageStorage` has, so PstReader and MsgReader read bodies the same way:
-  - `bodyHtmlString` read only PidTagHtml, so it missed HTML stored in the RTF body. Use `htmlBody`, or `bestBody`.
-  - `getBodyRtf()` is `rtfBody`, which is nil instead of throwing when the RTF is damaged.
-  - `bodyRtfString`, the RTF markup as a string, is gone: use `rtfBody`'s bytes, or `textBody` or `htmlBody` for what the RTF was made from.
-  - `bodyText` is `body`. `textBody` also reads plain text from the RTF body.
-- CompressedRtf isn't a direct dependency: SwiftMAPI uses it.
-
-## Upgrading to 2.0.1
-
-2.0.1 reads damaged files as Outlook's MSPST32 does, recovers deleted items, and makes the lower layers public. These changes can break code written for 2.0.0:
-
-- `.skipIntegrityChecks` is gone. `.recover` replaces it: it reads past damage, as `.skipIntegrityChecks` did, and more, and lists what it read past in `problems`. See [Recovering damaged files](#recovering-damaged-files).
-- `PstReadError` has new cases, so a `switch` over it needs a `default` or cases for `invalidCEntMax`, `entryOutOfOrder`, `missingRowID` and `subnodeTreeNotFound`. `invalidLcbTotal`'s second value is now `capacity:`, the most the data tree can hold, where it was `actual:`.
-- A message's `folder` is optional, since a recovered message's folder is often unknown. A message in a folder, or embedded in one, still has it.
-- `PropertiesReader` gains `location(id:)` and `isCalculated(id:)`. `HID` is now `Hashable`. Nothing that existed changes.
-- `file.namedPropertyMap()` gives the Name-to-ID-Map, and `NAMEID` is public. `PstReadError` gains `invalidNamedProperty`, and `FileCheck.Kind` gains `namedPropertyMap`. A map whose bucket count MS-PST doesn't allow is now refused, so `getProperty(name:)` finds no name in such a file, as MSPST32 finds none; `.recover` reads it.
-- A file whose first PMap's trailer is damaged is now refused, with `invalidPageMap`, as MSPST32 refuses it. `ROOT.fAMapValid` is `.invalid` for a value MS-PST doesn't define, which only `.recover` reads past; `fAMapValidRawValue` is the byte as stored.
-
-## Upgrading from 1.x
-
-2.0.0 reads files more correctly, as Outlook does, and only reads what you use. Some of that changes public API:
-
-- A password-protected file throws `passwordRequired` or `incorrectPassword` unless you give its password. Open it with `password: .ignoreProtection` to read it anyway. See [Password-protected files](#password-protected-files).
-- Pages and blocks are checked as Outlook checks them, so a damaged item is left out or reported instead of read as if it were intact. `.recover` reads past damage instead, and lists what it read past in `problems`. See [Damaged files](#damaged-files) and [Recovering damaged files](#recovering-damaged-files).
-- Property values use SwiftMAPI 2.1's types, which fix many values 1.x read wrongly (dates, counters, flags). Integers are signed, as MS-OXCDATA defines them, so `emailCount`, `unreadCount` and `sizeInBytes` are `Int32?`. SwiftMAPI's README lists every change.
-- `Folder` is a class, and its `children` and `searchFolders` are read the first time they're used. `getRootFolder()` throws where `rootFolder` returns nil. `folder.messages()` reads messages one at a time; see [Large files](#large-files).
-- A folder, message or attachment that can't be fully read reports why, in `propertiesError`, `recipientsError`, `attachmentsError` or `subfoldersError`, rather than being dropped.
-- The node database, heaps, PCs and TCs are public, in place of `readBlock(dataBid:)` and `readSubNodeBlock(subNodeTree:nid:)`. See [Reading the file's structure](#reading-the-files-structure).
-
-
 ## Development
 
 - `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged and Outlook 97 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
