@@ -417,22 +417,24 @@ The check follows Outlook, so the files Outlook 97's and 98's MSPST32 write chec
 - Outlook leaves a contents table column for a named property ID its Name-to-ID-Map doesn't have, with no value in any row, as in `Outlook98Backup.pst` and the EDRM Enron `sample.pst`. Such a column isn't listed; one that a row has a value in is.
 - MS-PST's lists of a table's columns include ones Outlook 2000 and 2003 added, such as the replication columns (`0x0E30`, `0x0E33`, `0x0E34`, `0x0E38`) and a hierarchy table's `PidTagContainerClass`, which files from Outlook 97 to 2002 don't have. Only the columns every version writes are required: they're the ones Outlook 97's Inbox Repair Tool requires, and every sample file has them.
 
-#### Compared with Outlook 97
+#### Compared with Outlook 97 and 98
 
-The check was run on 4,000 copies of 16 PSTs, each with one random change inside a real structure and its CRCs recomputed, and so was MSPST32:
+The check was run on 4,000 copies of 15 PSTs, each with one to three random changes inside real structures and its CRCs recomputed, and so was each version's MSPST32 (`Tools/Outlook/fuzz.py`). The same seed made the same changes in each version's own samples:
 
 | What MSPST32 did | Copies | The check found a problem in |
 |---|---|---|
-| Read the file as before | 1,643 | 1,473 |
-| Read different values | 743 | 691 |
-| Read a different structure | 478 | 477 |
-| Lost an object | 550 | 550 |
-| Refused the file | 572 | 571 |
-| Crashed | 14 | 14 |
+| Read the file as before | 1,363 | 1,259 |
+| Read different values | 246 | 199 |
+| Read a different structure | 1,178 | 1,174 |
+| Lost an object | 434 | 434 |
+| Refused the file | 754 | 753 |
+| Crashed | 24 | 24 |
+
+Outlook 97's and 98's MSPST32 did the same with every copy. The only difference in what they read: given a property whose stored type is `0xFFFF`, Outlook 97's `GetProps` reports the type as `0xCFFF`, without the multi-value bits, and Outlook 98's as `0xFFFF`. One copy whose values the comparison script couldn't decode is left out.
 
 The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and so does PstReader; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
 
-The one refusal it doesn't report is a change to the stored password, which MSPST32 rightly asks for. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
+The one refusal it doesn't report is a message store whose heap's `cFree` was changed from 0 to 1, in a file another program wrote. MSPST32 read every copy of Outlook's own samples with only `cFree` changed. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
 
 #### Compared with Outlook 97's Inbox Repair Tool
 
