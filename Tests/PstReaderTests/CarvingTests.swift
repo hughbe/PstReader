@@ -11,7 +11,7 @@ import XCTest
 import PstReader
 
 /// Recovering deleted messages and earlier versions from blocks the BBT doesn't reference, through the public API
-/// only. The expected values are what Tools/Outlook97/generate.py had Outlook 97's MSPST32 write.
+/// only. The expected values are what Tools/Outlook/generate.py had Outlook 97's MSPST32 write.
 final class CarvingTests: XCTestCase {
     private func open(_ name: String) throws -> PstFile {
         return try PstFile(data: try getData(name: name))

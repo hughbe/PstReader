@@ -1,15 +1,16 @@
-"""Make PstReader's Outlook 97 samples: one PST per feature, each written by MSPST32.DLL itself (mspst.py).
+"""Make PstReader's Outlook samples: one PST per feature, each written by an Outlook version's MSPST32.DLL itself
+(mspst.py).
 
-    python3 -I generate.py [recipe ...]
+    python3 -I generate.py [--outlook 97|98] [recipe ...]
 
-Writes Tests/PstReaderTests/Resources/outlook97/outlook97_<recipe>.pst and manifest.json, which records how each was
-made. The same recipe always makes the same bytes. The tests (Outlook97Tests.swift) check PstReader reads back what
-each recipe wrote.
+Writes Tests/PstReaderTests/Resources/outlook<version>/outlook<version>_<recipe>.pst and outlook<version>_manifest.json, which records
+how each was made. Outlook 97 is the default. The same recipe always makes the same bytes. The tests (OutlookTests.swift)
+check PstReader reads back what each recipe wrote.
 
 MSPST32's own view of each message, and of the message store and its folders, is written to mapi/, for
-Outlook97MapiTests.swift to check that PstReader reads them as MSPST32 does. With MSGREADER set to a MsgReader checkout,
-each message is also saved as a .msg file by Outlook 97's own MAPI, as Save As does, with IMsg's view of it, into that
-checkout's test resources, for MsgReader to check the same way.
+OutlookMapiTests.swift to check that PstReader reads them as MSPST32 does. With MSGREADER set to a MsgReader checkout,
+each message is also saved as a .msg file by the same version's MAPI, as Save As does, with IMsg's view of it, into
+that checkout's test resources, for MsgReader to check the same way.
 """
 import hashlib
 import json
@@ -23,8 +24,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mspst  # noqa: E402
 from mspst import Store  # noqa: E402
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "Tests", "PstReaderTests", "Resources",
-                   "outlook97")
+RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "Tests", "PstReaderTests", "Resources")
+# Where the samples go, and the start of their names: outlook97 or outlook98.
+PREFIX = "outlook" + mspst.VERSION
+OUT = os.path.join(RESOURCES, PREFIX)
+# What wrote each version's files.
+WRITERS = {"97": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in WindowsHarness",
+           "98": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"}
 
 # Property tags.
 MESSAGE_CLASS, SUBJECT, BODY, IMPORTANCE = 0x001A001E, 0x0037001E, 0x1000001E, 0x00170003
@@ -285,10 +291,10 @@ def ansi_block(data: bytes, bid: int):
 
 
 def zero_row_size() -> bytes:
-    """outlook97_attachments.pst with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its
+    """The attachments sample with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its
     empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the
     table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md."""
-    data = bytearray(open(os.path.join(OUT, "outlook97_attachments.pst"), "rb").read())
+    data = bytearray(open(os.path.join(OUT, f"{PREFIX}_attachments.pst"), "rb").read())
     assert data[461] == 0, "the block is changed as stored, so the file mustn't be encrypted"
     ib, cb = ansi_block(data, 0x4)
     ib_hnpm, signature, client_signature, hid_user_root = struct.unpack_from("<HBBI", data, ib)
@@ -303,7 +309,7 @@ def zero_row_size() -> bytes:
     return bytes(data)
 
 
-zero_row_size.writer = "generate.py, by changing outlook97_attachments.pst"
+zero_row_size.writer = "generate.py, by changing the attachments sample"
 
 
 RECIPES = {
@@ -322,9 +328,14 @@ RECIPES = {
     "deleted": deleted,
     "deleted_details": deleted_details,
     "password": password,
-    # Made from outlook97_attachments.pst, so it comes after it.
+    # Made from the attachments sample, so it comes after it.
     "zero_row_size": zero_row_size,
 }
+
+
+# Recipes made only for some versions. huge_attachment's 17 MB file has the same blocks and nodes under Outlook 97 and
+# 98, so only Outlook 97's is kept.
+ONLY_FOR = {"huge_attachment": ("97",)}
 
 
 # The most messages a recipe saves as .msg files: many_messages's are alike, and huge_attachment's is 17 MB.
@@ -336,8 +347,8 @@ MSGREADER = os.environ.get("MSGREADER")
 
 
 def write_views(folder: str, name: str, msgs: dict, folders) -> None:
-    """Writes <recipe>.<NID>.msg, .mspst32.json and .imsg.json for each message given, and <recipe>.folders.mspst32.json,
-    replacing the recipe's old files."""
+    """Writes <name>.<NID>.msg, .mspst32.json and .imsg.json for each message given, and <name>.folders.mspst32.json,
+    replacing the old files whose names start with <name>."""
     os.makedirs(folder, exist_ok=True)
     for old in os.listdir(folder):
         if old.startswith(f"{name}."):
@@ -362,9 +373,10 @@ def write_views(folder: str, name: str, msgs: dict, folders) -> None:
 
 def main(names) -> None:
     os.makedirs(OUT, exist_ok=True)
-    manifest_path = os.path.join(OUT, "manifest.json")
+    names = names or [name for name in RECIPES if mspst.VERSION in ONLY_FOR.get(name, (mspst.VERSION,))]
+    manifest_path = os.path.join(OUT, f"{PREFIX}_manifest.json")
     manifest = json.load(open(manifest_path)) if os.path.exists(manifest_path) else {}
-    for name in names or RECIPES:
+    for name in names:
         start = time.time()
         # The .msg files come from a second run of the recipe, because opening and copying the messages changes
         # what MSPST32 writes to the PST. The same recipe makes the same messages with the same NIDs.
@@ -375,24 +387,33 @@ def main(names) -> None:
             mspst.MSG_LIMIT = MSG_LIMITS.get(name)
             RECIPES[name]()
             mspst.MSG_LIMIT = 0
-        # MSPST32's view of each message, the store and its folders, for Outlook97MapiTests. Each file starts
-        # with its recipe, as SwiftPM puts the test bundle's resources in one folder.
-        write_views(os.path.join(OUT, "mapi"), name, {nid: (None, pst_view, None) for nid, (_, pst_view, _) in mspst.last_msgs.items()}, mspst.last_folders)
+        # MSPST32's view of each message, the store and its folders, for OutlookMapiTests. Each file starts
+        # with its version and recipe, as SwiftPM puts the test bundle's resources in one folder.
+        write_views(os.path.join(OUT, "mapi"), f"{PREFIX}_{name}", {nid: (None, pst_view, None) for nid, (_, pst_view, _) in mspst.last_msgs.items()}, mspst.last_folders)
         # The .msg files and IMsg's view of them, for MsgReader's tests, if its checkout is given.
         if MSGREADER:
-            write_views(os.path.join(MSGREADER, "Tests", "MsgReaderTests", "Resources", "outlook97"), name, {nid: (msg, None, msg_view) for nid, (msg, _, msg_view) in mspst.last_msgs.items()}, None)
-        file = f"outlook97_{name}.pst"
+            write_views(os.path.join(MSGREADER, "Tests", "MsgReaderTests", "Resources", PREFIX), name, {nid: (msg, None, msg_view) for nid, (msg, _, msg_view) in mspst.last_msgs.items()}, None)
+        file = f"{PREFIX}_{name}.pst"
         with open(os.path.join(OUT, file), "wb") as f:
             f.write(data)
         manifest[file] = {"recipe": name, "description": " ".join((RECIPES[name].__doc__ or "").split()),
                           "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                          "writer": getattr(RECIPES[name], "writer",
-                                            "MSPST32.DLL 5.0.1457.3 (Outlook 97), in WindowsHarness")}
+                          "writer": getattr(RECIPES[name], "writer", WRITERS[mspst.VERSION])}
         print(f"{file}: {len(data):,} bytes and {len(mspst.last_msgs)} .msg files in {time.time() - start:.1f} s")
     with open(manifest_path, "w") as f:
         json.dump(dict(sorted(manifest.items())), f, indent=2)
         f.write("\n")
 
 
+def version(args):
+    """The version --outlook gives, and the other arguments."""
+    if args[:1] == ["--outlook"]:
+        return args[1], args[2:]
+    return "97", args
+
+
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    mspst.VERSION, recipes = version(sys.argv[1:])
+    PREFIX = "outlook" + mspst.VERSION
+    OUT = os.path.join(RESOURCES, PREFIX)
+    main(recipes)

@@ -10,7 +10,7 @@
 //
 //     .build/release/pstbench oracle IN.pst OUT.json [password]
 //
-// writes everything PstReader reads from one file as JSON, to compare with Outlook 97's MSPST32 (Tools/Outlook97).
+// writes everything PstReader reads from one file as JSON, to compare with Outlook's MSPST32 (Tools/Outlook/fuzz.py).
 
 import Foundation
 import MAPI

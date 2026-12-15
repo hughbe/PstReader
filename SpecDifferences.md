@@ -1,0 +1,56 @@
+# Where Outlook differs from MS-PST
+
+[MS-PST] describes the file format, and Outlook's Personal Folders provider, `MSPST32.DLL`, writes and reads the files. This page lists where the two disagree, and where Outlook stores data MS-PST doesn't describe. The findings come from the sample files in `Tests/PstReaderTests/Resources`, and from running Outlook 97's and Outlook 98's MSPST32 with [`Tools/Outlook`](Tools/Outlook/README.md). Section and note numbers are those of [MS-PST] revision 11.2 (18 February 2025). [OutlookBugs.md](OutlookBugs.md) lists the damage that crashes MSPST32.
+
+## The header
+
+### `dwReserved1` and `dwReserved2` say the file is open
+
+MS-PST 2.2.2.6 says implementations SHOULD NOT modify `dwReserved1` and `dwReserved2`. Its notes 9 and 10 say Outlook 2003 to 2013 use them "for implementation-specific data".
+
+Outlook uses them as a mark that the file is open, and has since Outlook 97. MSPST32 writes two nonzero values there when it opens a file, and zeros when it closes it. A file that still has them set was copied while Outlook had it open, or Outlook stopped without closing it. 23 of the 88 sample PSTs and OSTs are marked, from Outlook 97 files to Outlook 2013 OSTs. So is the example header in MS-PST section 3.1, with `0x0000075C` and `0x0B997BD0`.
+
+Notes 9 and 10 warn that changing the values can stop Outlook reading the file. A stale mark doesn't stop Outlook 97 or 98: they open the file as any other, write their own values, and clear them on closing. In files they write, `dwReserved1` is `0x58` and `dwReserved2` changes with each open.
+
+PstReader ignores the mark when it reads a file. `FileCheck` reports it as `markedOpen`.
+
+### A token after the header
+
+MSPST32 keeps a list of the processes that have each PST open, with each one's handle to the file. When it opens a file the list already has, it checks whether the two handles are to the same file:
+
+1. It duplicates the other process's handle and reads the header through it.
+2. If `dwReserved1` and `dwReserved2` are the ones it has for the open store, it writes 16 bytes through that handle.
+3. It reads the 16 bytes back through its own handle.
+
+It leaves the 16 bytes in the file:
+
+| Offset | Size | Value |
+|---|---|---|
+| 0 | 4 | `GetTickCount()` when it checked |
+| 4 | 4 | `dwReserved2` |
+| 8 | 4 | the address of the structure in which MSPST32 keeps the open store's `dwReserved1` and `dwReserved2` |
+| 12 | 4 | the duplicated handle |
+
+An ANSI file has them at offset `0x200`, just after its 512-byte header. A Unicode file has them at `0x238`, the first multiple of 8 after its 564-byte header. MS-PST describes nothing between the header and the first AMap, at `0x4400`. In Outlook 97's `MSPST32.DLL` the check is the code around RVA `0x21400`, and the list is added to at RVA `0x21050`.
+
+17 of the sample files have a token, ANSI and Unicode. The `password` samples in `Resources/outlook97` and `Resources/outlook98` have one because setting the password reopens the file while MAPI still has it open, so their tick count, address and handle come from the machine that made them. PstReader doesn't read the token.
+
+## The node database
+
+### A BID's reserved bit
+
+MS-PST 2.2.2.2 says writers MUST set a BID's reserved bit to zero, and its note 4 says Outlook 2003 to 2013 use the bit "for implementation-specific data". Outlook 97 and 98 set it in some of the BIDs that XBLOCKs, XXBLOCKs and SLBLOCKs hold, and in page BIDs, which they count up one at a time. They never set it in an NBT entry, a BBT entry or a block trailer. MSPST32 ignores the bit in an NBT entry's `bidData`, but can't find a block whose BBT key has it set, and neither can PstReader. `FileCheck` checks only the three places Outlook never sets it.
+
+### A page trailer's BID
+
+MS-PST 2.2.2.7.1 gives a page trailer's `bid` as the BID of the page, but doesn't say it must be the BID in the header's or parent page's BREF that points to the page. MSPST32 refuses a file where they differ, with `MAPI_E_CORRUPT_STORE` (`0x80040600`). Aspose.Email writes files like this. PstReader reads them, and `FileCheck` reports them as `pageBidDiffers`.
+
+## The messaging layer
+
+- MS-PST 2.4.5.1.1 lists `PidTagMessageStatus` as a property every message has, but 2.5.2.3 and 2.5.3.1 say to read it from the folder's contents table, and Outlook stores it only there.
+- MS-PST 2.4.5.3 says every message has a recipient table, but Outlook writes none for a message without recipients.
+- Outlook leaves a contents table column for a named property ID its Name-to-ID-Map doesn't have, with no value in any row, as in `Outlook98Backup.pst` and the EDRM Enron `sample.pst`.
+- MS-PST's lists of a table's columns include ones Outlook 2000 and 2003 added, such as the replication columns (`0x0E30`, `0x0E33`, `0x0E34`, `0x0E38`) and a hierarchy table's `PidTagContainerClass`. Files from Outlook 97 to 2002 don't have them.
+- MSPST32 calculates some properties differently from MS-PST 2.5. The README's [calculated properties](README.md#calculated-properties) section lists them, and which one PstReader follows.
+
+[MS-PST]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/141923d5-15ab-4ef1-a524-6dce75aae546

@@ -1,14 +1,15 @@
-"""Outlook 97's Inbox Repair Tool, SCANPST.EXE 5.0.1457.3 from the Outlook 97 CD, run headless under WindowsHarness,
-and a comparison of what it finds in damaged files with what PstReader finds.
+"""An Outlook version's Inbox Repair Tool, SCANPST.EXE from its CD, run headless under WindowsHarness, and a comparison
+of what it finds in damaged files with what PstReader finds. --outlook picks the version: 97 (5.0.1457.3, the default)
+or 98 (5.5.2174.0).
 
 SCANPST.EXE has its own PST code: it doesn't use MSPST32. It is driven as a user would: the file's path is entered,
 Start is pressed, the report is read, and Repair is pressed if asked for. It writes a log (TEST.LOG) beside the file.
 
-    scanpst.py scan <file.pst> [--repair <out.pst>]
+    scanpst.py [--outlook 97|98] scan <file.pst> [--repair <out.pst>]
         Scans one file and prints the report and log. With --repair, repairs it too, without a backup, and saves the
         result.
 
-    scanpst.py compare <pstinspect> <seeds> <records> [--per-seed N]
+    scanpst.py [--outlook 97|98] compare <pstinspect> <seeds> <records> [--per-seed N]
         Makes N damaged copies of each .pst in <seeds>, each with one byte of a block or B-tree page changed and its
         CRC recomputed, so that only the structure's own rules can find the change. Runs SCANPST.EXE and pstinspect
         (check, folders, folders --recover) on each, and writes what each found to <records>/<name>.json. The copies
@@ -22,16 +23,14 @@ Start is pressed, the report is read, and Repair is pressed if asked for. It wri
         Counts what each found, and groups the files where only SCANPST.EXE found something by its first message.
 
 WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
-which has it installed. It needs the Outlook 97 CD image, which it finds as its own README says (OUTLOOK97_ISO).
+which has it installed. It needs the version's CD image, which it finds as WindowsHarness's messaging module says.
 """
 import collections
 import glob
-import hashlib
 import json
 import os
 import random
 import re
-import shutil
 import struct
 import subprocess
 import sys
@@ -41,11 +40,12 @@ from concurrent.futures import ProcessPoolExecutor
 HARNESS = os.environ.get("HARNESS", os.path.join(os.path.dirname(__file__), "..", "..", "..", "WindowsHarness"))
 sys.path.insert(0, os.path.abspath(HARNESS))
 
-from windowsharness import binary, clock, user32  # noqa: E402
+from windowsharness import clock, messaging, user32  # noqa: E402
 from windowsharness.emu import Emulator, EmuError  # noqa: E402
 from windowsharness.winapi import load_library_now  # noqa: E402
 
-SCANPST = ("Office/WMS/WinNT/scanpst.exe", "292ee2b4bd46838ed4fc4e5e60acdcf24d4c558f021c65583626b010af9fd6e0")
+# The Outlook version whose Inbox Repair Tool runs.
+VERSION = os.environ.get("SCANPST_OUTLOOK", "97")
 PATH, LOG = "C:\\TEST.PST", "C:\\TEST.LOG"
 WM_COMMAND, BM_SETCHECK = 0x0111, 0x00F1
 # The controls of its two dialogs, both titled "Inbox Repair Tool": the file's path and Start; the report, the
@@ -55,21 +55,8 @@ REPORT, BACKUP, REPAIR = 1043, 1044, 1048
 
 
 def executable() -> bytes:
-    """SCANPST.EXE, taken from the CD into WindowsHarness's cache the first time."""
-    target = os.path.join(binary.CACHE_DIR, "SCANPST.EXE")
-    if not os.path.exists(target):
-        member, sha256 = SCANPST
-        if not os.path.exists(binary.OUTLOOK97_ISO):
-            raise RuntimeError(f"The Outlook 97 CD image wasn't found at {binary.OUTLOOK97_ISO}: set OUTLOOK97_ISO")
-        os.makedirs(binary.CACHE_DIR, exist_ok=True)
-        with tempfile.TemporaryDirectory() as tmp:
-            subprocess.run(["bsdtar", "-xf", binary.OUTLOOK97_ISO, "-C", tmp, member], check=True)
-            extracted = os.path.join(tmp, member)
-            digest = hashlib.sha256(open(extracted, "rb").read()).hexdigest()
-            if digest != sha256:
-                raise RuntimeError(f"{member} has SHA-256 {digest}, not {sha256}")
-            shutil.move(extracted, target)
-    return open(target, "rb").read()
+    """VERSION's SCANPST.EXE, taken from its CD into WindowsHarness's cache the first time."""
+    return messaging.scanpst_exe(VERSION)
 
 
 def _control(windows, ident):
@@ -86,9 +73,10 @@ def scan(pst: bytes, repair: bool = False, exe: bytes = None, budget: int = 2_00
     emu.module_path = b"C:\\OFFICE\\SCANPST.EXE"
     emu.files["C:\\OFFICE\\SCANPST.EXE"] = bytearray(exe)
     emu.files[PATH] = bytearray(pst)
-    # Its only other DLL is GAPI32.DLL, Windows Messaging's dialog helpers.
-    emu.__dict__.setdefault("libraries", {})["GAPI32.DLL"] = binary.path("GAPI32.DLL")
-    load_library_now(emu, "GAPI32.DLL", binary.path("GAPI32.DLL"))
+    # Its only other DLL is GAPI32.DLL, Windows Messaging's dialog helpers, from the same CD.
+    gapi = messaging.path(VERSION, "GAPI32.DLL")
+    emu.__dict__.setdefault("libraries", {})["GAPI32.DLL"] = gapi
+    load_library_now(emu, "GAPI32.DLL", gapi)
     # Its dialogs are made with DialogBoxIndirectParamA, so they run for real, and the driver acts when it's idle.
     emu.run_modal_dialogs = True
     out = {"report": None, "repaired": False}
@@ -286,7 +274,12 @@ def summary(records: str) -> None:
 
 
 if __name__ == "__main__":
-    command, args = sys.argv[1], sys.argv[2:]
+    arguments = sys.argv[1:]
+    if arguments[:1] == ["--outlook"]:
+        VERSION, arguments = arguments[1], arguments[2:]
+        # The worker processes compare starts import this module afresh, so they're told through the environment.
+        os.environ["SCANPST_OUTLOOK"] = VERSION
+    command, args = arguments[0], arguments[1:]
     if command == "scan":
         result = scan(open(args[0], "rb").read(), repair="--repair" in args)
         print(result["report"] or result["stopped"])

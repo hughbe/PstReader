@@ -170,6 +170,24 @@ final class FileCheckTests: XCTestCase {
         XCTAssertEqual(problems, [FileCheck.Problem(.notZero(field: "nidParent", value: 0x122), at: .node(NID(rawValue: 0x21)))])
     }
 
+    /// [MS-PST] 2.2.2.6: MSPST32 sets dwReserved1 and dwReserved2 while it has a file open and clears them when it
+    /// closes it. Outlook98Backup.pst was copied, or left, with them set.
+    func testFileMarkedOpen() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        XCTAssertEqual([], try FileCheck(data: Data(bytes)).problems)
+
+        // dwReserved1 and dwReserved2, at 0x10, as they are in Outlook98Backup.pst. dwCRCPartial covers
+        // them, in an ANSI header as in a Unicode one.
+        bytes.replaceSubrange(0x10 ..< 0x18, with: [0xB0, 0x99, 0, 0, 0x04, 0xB5, 0x04, 0])
+        withUnsafeBytes(of: CRC32.compute(bytes[8 ..< 479]).littleEndian) { bytes.replaceSubrange(4 ..< 8, with: $0) }
+        let expected = [FileCheck.Problem(.markedOpen(dwReserved1: 0x99B0, dwReserved2: 0x4B504), at: .header)]
+        XCTAssertEqual(expected, try FileCheck(data: Data(bytes)).problems)
+        XCTAssertNoThrow(try PstFile(data: Data(bytes)).getRootFolder())
+
+        let backup = try FileCheck(data: try getData(name: "Outlook98Backup")).problems
+        XCTAssertEqual(expected, backup.filter { $0.location == .header })
+    }
+
     /// [MS-PST] 2.2.2.7.1: a BTree page's trailer gives the page's BID, the one its parent page's entry gives.
     /// MSPST32 refuses a file where they differ, from either side. PstReader reads it.
     func testPageBidDiffersFromItsParentEntry() throws {
@@ -352,6 +370,26 @@ final class FileCheckTests: XCTestCase {
         }
         XCTAssertEqual("node 0x8542: misplacedPageMap(ibHnpm: 76, allocationsEnd: 77) ([MS-PST] 2.3.1.5, 2.6.2.1.3)",
                        FileCheck.Problem(.misplacedPageMap(ibHnpm: 76, allocationsEnd: 77), at: .node(folder)).description)
+    }
+
+    /// [MS-PST] 2.3.1.5: a heap's cFree is the number of its freed allocations, which have length 0. MSPST32 reads a
+    /// heap whose cFree is wrong, but refuses the store when it allocates in it.
+    func testWrongFreeCount() throws {
+        let original = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, context, block, _) = try storeRecords(original)
+        let heapBlock = try XCTUnwrap(context.heap.blocks.first)
+        XCTAssertEqual(0, heapBlock.pageMap.cFree)
+        XCTAssertFalse(zip(heapBlock.pageMap.rgibAlloc, heapBlock.pageMap.rgibAlloc.dropFirst()).contains { $0 == $1 })
+        XCTAssertEqual([], try FileCheck(data: Data(original)).problems)
+
+        for cFree in [UInt16(1), heapBlock.pageMap.cAlloc + 1] {
+            var bytes = original
+            // The page map: cAlloc, cFree, then rgibAlloc.
+            try patchBlock(&bytes, ndb, block.bid, at: Int(heapBlock.ibHnpm) + 2, [UInt8(cFree & 0xFF), UInt8(cFree >> 8)])
+            XCTAssertEqual([FileCheck.Problem(.wrongFreeCount(cFree: cFree, freed: 0), at: .node(NID.SpecialInternal.messageStore))],
+                           try FileCheck(data: Data(bytes)).problems)
+            XCTAssertNoThrow(try PstFile(data: Data(bytes)).getRootFolder())
+        }
     }
 
     /// [MS-PST] 2.3.3.3: a record's wPropType is a type [MS-OXCDATA] 2.11.1 defines; 0x0009 isn't one.

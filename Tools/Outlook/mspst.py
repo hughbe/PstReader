@@ -1,8 +1,9 @@
-"""Outlook 97's own Personal Folders provider, MSPST32.DLL 5.0.1457.3 from the Outlook 97 CD, run headless under
-WindowsHarness, so PSTs can be made by the program that defined the format.
+"""An Outlook version's own Personal Folders provider, MSPST32.DLL from its CD, run headless under WindowsHarness, so
+PSTs can be made by the program that defined the format. VERSION picks the version: "97" (MSPST32.DLL 5.0.1457.3) or
+"98" (5.5.2175.1), as WindowsHarness's messaging module lists them.
 
 WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
-which has it installed. It needs the Outlook 97 CD image, which it finds as its own README says (OUTLOOK97_ISO).
+which has it installed. It needs the version's CD image, which it finds as WindowsHarness's messaging module says.
 """
 import hashlib
 import os
@@ -13,7 +14,10 @@ from typing import Dict, List, Optional
 HARNESS = os.environ.get("HARNESS", os.path.join(os.path.dirname(__file__), "..", "..", "..", "WindowsHarness"))
 sys.path.insert(0, os.path.abspath(HARNESS))
 
-from windowsharness import filesystem, ole32, outlook97, realmapi as rm  # noqa: E402
+from windowsharness import filesystem, messaging, ole32, realmapi as rm  # noqa: E402
+
+# The Outlook version whose MSPST32 runs.
+VERSION = "97"
 
 PST = "C:\\WINDOWS\\SAMPLE.PST"
 MSG = "C:\\WINDOWS\\SAMPLE.MSG"
@@ -78,13 +82,36 @@ def open_imsg(emu, session: int, malloc: int, storage: int) -> int:
     return message
 
 
-class Store:
-    """A profile with one Personal Folders file, logged on: the store MSPST32 makes, ready to fill."""
+MAPI_ASSOCIATED = 0x40
 
-    def __init__(self, encryption: Optional[int] = None):
-        self.emu = emu = outlook97.emulator(profile=None)
-        outlook97.install_mapi(emu)
-        rm.initialize(emu)
+
+def emulator():
+    """An emulated machine with VERSION's Windows Messaging installed and initialized, and no profile yet."""
+    emu = messaging.emulator(VERSION)
+    rm.initialize(emu)
+    return emu
+
+
+def ansi(data: bytes) -> str:
+    """Windows-1252 text as Windows decodes it: the five bytes the code page leaves undefined (0x81, 0x8D, 0x8F, 0x90
+    and 0x9D) become the characters with the same numbers, where Python's codec refuses them."""
+    return "".join(chr(b) if b in (0x81, 0x8D, 0x8F, 0x90, 0x9D) else bytes([b]).decode("cp1252") for b in data) \
+        if any(b in (0x81, 0x8D, 0x8F, 0x90, 0x9D) for b in data) else data.decode("cp1252")
+
+
+# The size and struct format of each fixed-size type's values in a multi-valued property.
+MULTIPLE = {0x0002: (2, "<h"), 0x0003: (4, "<i"), 0x0004: (4, "<f"), 0x0005: (8, "<d"), 0x0007: (8, "<d"),
+            0x0006: (8, "<q"), 0x0014: (8, "<q"), 0x0040: (8, "<Q")}
+
+class Store:
+    """A profile with one Personal Folders file, logged on: the store MSPST32 makes, ready to fill, or with `data`,
+    the file given, opened as Outlook opens a Personal Folders file someone adds. `emu` is a machine from emulator(),
+    to make it on."""
+
+    def __init__(self, encryption: Optional[int] = None, data: Optional[bytes] = None, emu=None):
+        self.emu = emu = emu or emulator()
+        if data is not None:
+            emu.files[PST] = bytearray(data)
         with self.services() as services:
             check("CreateMsgService", rm.vcall(emu, services, rm.SERVICEADMIN_CREATE, rm._text(emu, "MSPST MS"),
                                                rm._text(emu, "Personal Folders"), 0, 0))
@@ -281,8 +308,8 @@ class Store:
         check("DeleteMessages", rm.vcall(emu, folder, DELETE_MESSAGES, entrylist, 0, 0, 0))
 
     def delete_folder(self, parent: int, entry_id: bytes) -> None:
-        """IMAPIFolder::DeleteFolder of an empty folder: MSPST32 refuses DEL_MESSAGES and DEL_FOLDERS as unknown
-        flags (MAPI_E_UNKNOWN_FLAGS)."""
+        """IMAPIFolder::DeleteFolder of an empty folder: MSPST32 refuses DEL_MESSAGES as an unknown flag
+        (MAPI_E_UNKNOWN_FLAGS)."""
         emu = self.emu
         check("DeleteFolder", rm.vcall(emu, parent, DELETE_FOLDER, len(entry_id), emu.alloc_bytes(entry_id), 0, 0, 0))
 
@@ -358,7 +385,7 @@ class Store:
             return data.hex()
 
         def text(data: bytes):
-            return small(data) if len(data) > DUMP_LIMIT else data.decode("cp1252")
+            return small(data) if len(data) > DUMP_LIMIT else ansi(data)
 
         for i in range(count):
             at = p_props + 16 * i
@@ -402,13 +429,14 @@ class Store:
                 if one == 0x0102:
                     value = [small(emu.read(emu.u32(hi + 8 * j + 4), emu.u32(hi + 8 * j))) for j in range(lo)]
                 elif one == 0x001E:
-                    value = [emu.cstr(emu.u32(hi + 4 * j)).decode("cp1252") for j in range(lo)]
+                    value = [ansi(emu.cstr(emu.u32(hi + 4 * j))) for j in range(lo)]
                 elif one == 0x0048:
                     value = [emu.read(hi + 16 * j, 16).hex() for j in range(lo)]
-                else:
-                    size, fmt = {0x0002: (2, "<h"), 0x0003: (4, "<i"), 0x0004: (4, "<f"), 0x0005: (8, "<d"),
-                                 0x0007: (8, "<d"), 0x0006: (8, "<q"), 0x0014: (8, "<q"), 0x0040: (8, "<Q")}[one]
+                elif one in MULTIPLE:
+                    size, fmt = MULTIPLE[one]
                     value = [struct.unpack(fmt, emu.read(hi + size * j, size))[0] for j in range(lo)]
+                else:
+                    value = {"type": f"{kind:04X}", "raw": raw.hex()}
             else:
                 value = {"type": f"{kind:04X}", "raw": raw.hex()}
             values[f"{tag:08X}"] = value
@@ -503,6 +531,95 @@ class Store:
         check("OpenEntry(root)", rm.vcall(emu, self.store, rm.STORE_OPEN_ENTRY, 0, 0, 0, rm.MAPI_BEST_ACCESS, kind, out))
         walk(emu.u32(out))
         return {"store": self.all_props(self.store), "folders": dict(sorted(folders.items()))}
+
+    def dump_all(self) -> Dict[str, object]:
+        """Everything MSPST32 reads from the file, in the shape `pstbench oracle` writes PstReader's reading in: the
+        store's properties, and each folder and message under the root folder by its NID in hex, with each message's
+        recipients and attachments. An object MSPST32 can't open or read has {"hresult": …} for its properties, and
+        a table it can't open is listed in "errors". The root folder is opened as a client opens it, so a file it
+        refuses raises rm.MapiError."""
+        emu = self.emu
+        objects, errors, seen = {}, [], set()
+
+        def nid(entry_id: bytes) -> str:
+            return f"{struct.unpack('<I', entry_id[-4:])[0]:X}"
+
+        def failed(e: rm.MapiError) -> Dict[str, str]:
+            return {"hresult": f"{e.hr:08X}"}
+
+        def rows(what: str, key: str, call) -> List[Dict[str, object]]:
+            try:
+                return call()
+            except rm.MapiError as e:
+                errors.append(f"{what} {key}: {e}")
+                return []
+
+        def table(obj: int, method: int, flags: int = 0) -> List[Dict[str, object]]:
+            out = emu.alloc(4)
+            check("table", rm.vcall(emu, obj, method, flags, out))
+            result = self.table_rows(emu.u32(out))
+            rm.vcall(emu, emu.u32(out), rm.UNKNOWN_RELEASE)
+            return result
+
+        def message(key: str, entry_id: bytes) -> None:
+            try:
+                obj = rm.open_entry(emu, self.store, entry_id)
+            except rm.MapiError as e:
+                objects[key] = {"kind": "message", "props": failed(e)}
+                return
+            try:
+                record = {"kind": "message", "props": self.all_props(obj)}
+            except rm.MapiError as e:
+                record = {"kind": "message", "props": failed(e)}
+            record["recipients"] = rows("recipients", key, lambda: table(obj, GET_RECIPIENT_TABLE))
+            attachments, out = [], emu.alloc(4)
+            for row in rows("attachments", key, lambda: table(obj, GET_ATTACHMENT_TABLE)):
+                try:
+                    check("OpenAttach", rm.vcall(emu, obj, OPEN_ATTACH, row.get(f"{PR_ATTACH_NUM:08X}", 0), 0,
+                                                 rm.MAPI_BEST_ACCESS, out))
+                    attach = emu.u32(out)
+                    try:
+                        attachments.append({"props": self.all_props(attach)})
+                    finally:
+                        rm.vcall(emu, attach, rm.UNKNOWN_RELEASE)
+                except rm.MapiError as e:
+                    attachments.append(failed(e))
+            record["attachments"] = attachments
+            objects[key] = record
+            rm.vcall(emu, obj, rm.UNKNOWN_RELEASE)
+
+        def folder(key: str, obj: int, depth: int) -> None:
+            # A folder listed twice, as a damaged hierarchy can, is read once.
+            if depth >= 64 or key in seen:
+                return
+            seen.add(key)
+            try:
+                objects[key] = {"kind": "folder", "props": self.all_props(obj)}
+            except rm.MapiError as e:
+                objects[key] = {"kind": "folder", "props": failed(e)}
+            for what, flags in (("contents", 0), ("assoc", MAPI_ASSOCIATED)):
+                for row in rows(what, key, lambda: table(obj, rm.CONTAINER_GET_CONTENTS_TABLE, flags)):
+                    entry_id = bytes.fromhex(row.get(f"{PR_ENTRYID:08X}", ""))
+                    if entry_id:
+                        message(nid(entry_id), entry_id)
+            for row in rows("hierarchy", key, lambda: table(obj, rm.CONTAINER_GET_HIERARCHY_TABLE)):
+                entry_id = bytes.fromhex(row.get(f"{PR_ENTRYID:08X}", ""))
+                if not entry_id:
+                    continue
+                try:
+                    child = rm.open_entry(emu, self.store, entry_id)
+                except rm.MapiError as e:
+                    objects.setdefault(nid(entry_id), {"kind": "folder", "props": failed(e)})
+                    continue
+                folder(nid(entry_id), child, depth + 1)
+                rm.vcall(emu, child, rm.UNKNOWN_RELEASE)
+
+        out, kind = emu.alloc(4), emu.alloc(4)
+        check("OpenEntry(root)", rm.vcall(emu, self.store, rm.STORE_OPEN_ENTRY, 0, 0, 0, rm.MAPI_BEST_ACCESS, kind, out))
+        root = emu.u32(out)
+        root_props = self.all_props(root)
+        folder(nid(bytes.fromhex(root_props[f"{PR_ENTRYID:08X}"])), root, 0)
+        return {"store": self.all_props(self.store), "objects": objects, "errors": errors}
 
     def messages(self, folder: Optional[int] = None):
         """Every message in the IPM subtree, depth first, as (entry ID, opened message)."""
