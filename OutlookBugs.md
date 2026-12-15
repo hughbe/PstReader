@@ -98,6 +98,6 @@ cmp   dword ptr [eax], ecx        ; each entry's nid, past the end of the block,
 
 An SLBLOCK whose `cEnt` is far more than its entries sets it off, with the block's CRC recomputed. An ANSI SLBLOCK of 16 bytes holds one entry; a `cEnt` of `0x3D01` claims 15,617.
 
-The tool reads past the end of its image, at `0x455000`, and crashes with an access violation before writing anything. It was run on 2,250 damaged copies of the Outlook 97 sample files (`Tools/Outlook/scanpst.py compare`), and crashed on 3, each an SLBLOCK with its `cEnt`'s high byte changed. It gave up with "An error has occurred which caused the scan to be stopped" on 3 more, all with damaged internal blocks, without crashing.
+The tool reads past the end of its image, at `0x455000`, and crashes with an access violation before writing anything. Each version's tool was run on damaged copies of its own sample files (`Tools/Outlook/scanpst.py compare`): Outlook 97's on 2,400 and Outlook 98's on 2,250. Each crashed on 3, every one an SLBLOCK with its `cEnt` changed. Without crashing, Outlook 97's gave up with "An error has occurred which caused the scan to be stopped" on 3 more, all with damaged internal blocks, and Outlook 98's on 5, four with damaged internal blocks and one with a damaged NBT page.
 
 PstReader opens the file and lists every message. The message reads its own values, and its `propertiesError`, `recipientsError` and `attachmentsError` say why its subnodes can't be read. `FileCheck` reports the block. `StructureDamageTests.testSubnodeBlockWithTooManyEntries` checks this.

@@ -436,19 +436,20 @@ The allocation maps were compared separately, on 194 copies of five ANSI PSTs wi
 
 The one refusal it doesn't report is a message store whose heap's `cFree` was changed from 0 to 1, in a file another program wrote. MSPST32 read every copy of Outlook's own samples with only `cFree` changed. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
 
-#### Compared with Outlook 97's Inbox Repair Tool
+#### Compared with Outlook 97's and 98's Inbox Repair Tool
 
-`SCANPST.EXE` has its own PST code. It was run, with `Tools/Outlook/scanpst.py`, on 2,250 copies of the 15 Outlook 97 sample files, each with one byte of a block or B-tree page changed and its CRC recomputed:
+`SCANPST.EXE` has its own PST code. Each version's was run, with `Tools/Outlook/scanpst.py`, on copies of that version's sample files, 150 of each, each with one byte of a block or B-tree page changed and its CRC recomputed:
 
-| | Copies |
-|---|---|
-| Neither found anything | 640 |
-| Both found something | 1,466 |
-| Only the check found something | 73 |
-| Only the Inbox Repair Tool found something | 65 |
-| The Inbox Repair Tool stopped or crashed | 6 |
+| | Outlook 97 | Outlook 98 |
+|---|---|---|
+| Copies | 2,400 | 2,250 |
+| Neither found anything | 640 | 581 |
+| Both found something | 1,629 | 1,522 |
+| Only the check found something | 73 | 83 |
+| Only the Inbox Repair Tool found something | 52 | 56 |
+| The Inbox Repair Tool stopped or crashed | 6 | 8 |
 
-In 2,072 copies, PstReader's recovery found the same folders and items as the Inbox Repair Tool. What only the check finds are rules the Inbox Repair Tool doesn't enforce, such as a table's deprecated `hidIndex` and the Name-to-ID-Map. The check also enforces the structural rules that only the Inbox Repair Tool found broken: a zero `hidIndex` in an HID that isn't all zero, a page map that isn't just after the allocations, a table's required columns, a BTree page whose trailer gives a different BID from its parent page's entry, and a block BID with its reserved bit set. The Inbox Repair Tool also checks rules of Outlook's messaging layer that MS-PST doesn't give, and the check doesn't: the receive folder table's message classes, a message's `PidTagDisplayTo`, `PidTagDisplayCc` and `PidTagDisplayBcc` against its recipients (a change it calls "minor"), and its flags against its attachments. Its crashes are in [OutlookBugs.md](OutlookBugs.md).
+In 2,208 of the 2,394 Outlook 97 copies the Inbox Repair Tool reported on, and 2,055 of the 2,242 Outlook 98 ones, PstReader's recovery found the same folders and items as it did. Most of what only the Inbox Repair Tool found are changes it calls minor and doesn't log: 34 of Outlook 97's 52 and 41 of Outlook 98's 56. What only the check finds are rules the Inbox Repair Tool doesn't enforce, such as a table's deprecated `hidIndex` and the Name-to-ID-Map. The check also enforces the structural rules that only the Inbox Repair Tool found broken: a zero `hidIndex` in an HID that isn't all zero, a page map that isn't just after the allocations, a table's required columns, a BTree page whose trailer gives a different BID from its parent page's entry, and a block BID with its reserved bit set. The Inbox Repair Tool also checks rules of Outlook's messaging layer that MS-PST doesn't give, and the check doesn't: the receive folder table's message classes, a message's `PidTagDisplayTo`, `PidTagDisplayCc` and `PidTagDisplayBcc` against its recipients (a change it calls "minor"), and its flags against its attachments. Its crashes are in [OutlookBugs.md](OutlookBugs.md).
 
 The check also compares a row's subject with its message's without the prefix marker ([MS-PST] 2.5.3.1.1.1), since some tables leave the marker out. It leaves out `PidTagLtpRowId` and `PidTagLtpRowVer`, which belong to the row, not the object.
 
