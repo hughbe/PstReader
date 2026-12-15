@@ -377,6 +377,7 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 - **Heaps, PCs and TCs** ([MS-PST] 2.3):
   - every PC value and table cell is read, and every value stored in a subnode finds it;
   - every property's type is one [MS-OXCDATA] defines;
+  - every named property ID (0x8000 or more) in a PC, or in a table column a row has a value in, has an entry in the Name-to-ID-Map ([MS-PST] 2.4.2.2, 2.4.7), as MsgReader's check requires of a .msg file's named property mapping. Aspose.Email breaks this rule: in its three sample files, 2,415 values on messages and in contents tables have IDs past the end of their maps;
   - heap page maps, and values of fixed-size types longer than 4 bytes are in allocations of their size;
   - BTHs: keys in order, allocations holding whole records, no index record pointing nowhere, and no levels in an empty one;
   - table columns: in tag order, the size their type needs, inside their part of the row, not overlapping, each with its own Cell Existence bit, and `PidTagLtpRowId` and `PidTagLtpRowVer` where they must be, as PtypInteger32;
@@ -395,6 +396,7 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 
 - MS-PST 2.4.5.1.1 lists `PidTagMessageStatus` as a property every message has, but 2.5.2.3 and 2.5.3.1 say to read it from the folder's contents table, and Outlook stores it only there.
 - MS-PST 2.4.5.3 says every message has a recipient table, but Outlook writes none for a message without recipients.
+- Outlook leaves a contents table column for a named property ID its Name-to-ID-Map doesn't have, with no value in any row, as in `Outlook98Backup.pst` and the EDRM Enron `sample.pst`. Such a column isn't listed; one that a row has a value in is.
 
 **Compared with Outlook 97.** The check was run on 4,000 copies of 16 PSTs, each with one random change inside a real structure and its CRCs recomputed, and so was MSPST32:
 
@@ -460,6 +462,7 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 - **Removed:** an attachment's and an embedded message's PidTagEntryId. An embedded message's PidTagAttachDataObject (`attachDataObject`) is nil: use `getEmbeddedMessage()`, or `properties.location(id:)` for its bytes.
 - **Added:** each recipient's PidTagRowid and PidTagInstanceKey.
 - **`PropertiesReader.isCalculated(id:)`** is also true for a stored property PstReader doesn't list.
+- **`FileCheck.Kind.unmappedNamedProperty`** is new, for a named property ID the Name-to-ID-Map has no entry for. A `switch` over `FileCheck.Kind` without a `default` needs a case for it.
 
 2.2.0 also adds `attachment(contentId:)`, `attachment(url:baseURL:)` and `security` to messages (see [Inline images and signed messages](#inline-images-and-signed-messages)). It requires SwiftMAPI 2.5.0.
 

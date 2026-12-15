@@ -142,8 +142,13 @@ final class FileCheckTests: XCTestCase {
 
     /// The message store's property context, and where its BTH records are.
     private func storeRecords(_ bytes: [UInt8]) throws -> (ndb: NodeDatabase, context: PropertyContext, block: BlockEntry, records: Range<Int>) {
+        return try pcRecords(bytes, of: NID.SpecialInternal.messageStore)
+    }
+
+    /// A node's PC, its block, and where its BTH records are in the block.
+    private func pcRecords(_ bytes: [UInt8], of nid: NID) throws -> (ndb: NodeDatabase, context: PropertyContext, block: BlockEntry, records: Range<Int>) {
         let ndb = try PstFile(data: Data(bytes)).nodeDatabase
-        let node = try XCTUnwrap(try ndb.node(NID.SpecialInternal.messageStore))
+        let node = try XCTUnwrap(try ndb.node(nid))
         let context = try PropertyContext.read(ndb, nid: node.nid)
         var header = DataStream(try context.heap.data(try XCTUnwrap(context.heap.userRoot)))
         let records = try context.heap.range(of: try BTHHEADER(dataStream: &header, type: ndb.type).hidRoot).bytes
@@ -197,6 +202,64 @@ final class FileCheckTests: XCTestCase {
 
         let problems = try FileCheck(data: Data(bytes)).problems
         XCTAssertEqual(problems, [FileCheck.Problem(.wrongPropertyType(expected: 0x0102, actual: 0x0001), at: .node(NID.SpecialInternal.messageStore), property: 0x35E5)])
+    }
+
+    // MARK: - Named property IDs
+
+    /// [MS-PST] 2.4.2.2, 2.4.7: a property ID of 0x8000 or more is a named property's, so the named property map
+    /// has an entry for it. outlook97_encryption_none's map is empty, so 0x8000 is unmapped; as the message's
+    /// last record, PidTagSearchKey (0x300B), it keeps the records in order.
+    func testUnmappedNamedProperty() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let message = NID(rawValue: 0x200024)
+        let (ndb, context, block, records) = try pcRecords(bytes, of: message)
+        XCTAssertEqual(0x300B, context.records.last?.wPropId)
+        XCTAssertEqual(0, try PstFile(data: Data(bytes)).namedPropertyMap().entries.count)
+        try patchBlock(&bytes, ndb, block.bid, at: try record(0x300B, in: context, at: records), [0x00, 0x80])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems.filter { $0.kind == .unmappedNamedProperty },
+                       [FileCheck.Problem(.unmappedNamedProperty, at: .node(message), property: 0x8000)])
+        XCTAssertEqual("node 0x200024, property 0x8000: unmappedNamedProperty ([MS-PST] 2.4.2.2, 2.4.7)",
+                       FileCheck.Problem(.unmappedNamedProperty, at: .node(message), property: 0x8000).description)
+    }
+
+    /// A table column for an unmapped named property ID is listed when a row has a value in it. The root hierarchy
+    /// table's last column, PidTagLtpRowVer (0x67F3), has a value in every row.
+    func testUnmappedNamedPropertyColumn() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let column = try XCTUnwrap(table.columns.firstIndex { $0.tag.id == 0x67F3 })
+        XCTAssertEqual(column, table.columns.count - 1)
+        let tcInfo = try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes
+        // TCINFO's columns start at 22; each starts with its tag, type then ID.
+        try patchBlock(&bytes, ndb, block.bid, at: tcInfo.lowerBound + 22 + column * 8 + 2, [0x00, 0x80])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems.filter { $0.kind == .unmappedNamedProperty },
+                       [FileCheck.Problem(.unmappedNamedProperty, at: .node(NID(rawValue: 0x12D)), property: 0x8000)])
+    }
+
+    /// Aspose.Email stores named properties its map doesn't have on messages and in contents tables.
+    func testAsposeUnmappedNamedProperties() throws {
+        let problems = try FileCheck(data: try getData(name: "test")).problems.filter { $0.kind == .unmappedNamedProperty }
+        XCTAssertEqual(1213, problems.count)
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.unmappedNamedProperty, at: .node(NID(rawValue: 0x200044)), property: 0x80DF)))
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.unmappedNamedProperty, at: .node(NID(rawValue: 0x810E)), property: 0x80B1)))
+    }
+
+    /// Outlook leaves a contents table column for a named property ID that its map doesn't have, with no value in
+    /// any row. The check follows Outlook, so it doesn't list such a column.
+    func testOutlookEmptyUnmappedColumn() throws {
+        for (name, table, id) in [("Outlook98Backup.pst", 0x802E, 0x8002), ("sample", 0x808E, 0x81F8)] as [(String, UInt32, UInt16)] {
+            let data = try getData(name: name)
+            let pst = try PstFile(data: data)
+            let contents = try TableContext(pst.nodeDatabase, nid: NID(rawValue: table))
+            XCTAssertTrue(contents.columns.contains { $0.tag.id == id }, name)
+            XCTAssertNil(try pst.namedPropertyMap().entry(for: id), name)
+            XCTAssertFalse(try contents.rows().contains { $0.properties.hasProperty(id: id) }, name)
+            XCTAssertFalse(try FileCheck(data: data).problems.contains { $0.kind == .unmappedNamedProperty }, name)
+        }
     }
 
     // MARK: - Tables
