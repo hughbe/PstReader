@@ -261,7 +261,7 @@ Every stored value PstReader returns as stored, of every folder, message, conten
 
 ### Calculated properties
 
-Some properties aren't stored, but calculated when they're read ([MS-PST] 2.5), such as an object's entry ID, or a message's subject without its prefix. PstReader gives each object the properties Outlook 97's own reader, MSPST32, lists for it, with the same values: `Outlook97MapiTests.swift` checks every message, recipient, attachment, embedded message, folder and message store in the Outlook 97 samples against what MSPST32 itself reported. Where MS-PST and MSPST32 disagree, PstReader follows MSPST32, and MAPI's own definitions:
+Some properties aren't stored, but calculated when they're read ([MS-PST] 2.5), such as an object's entry ID, or a message's subject without its prefix. PstReader gives each object the properties Outlook's own reader, MSPST32, lists for it, with the same values: `OutlookMapiTests.swift` checks every message, recipient, attachment, embedded message, folder and message store in the Outlook 97 and 98 samples against what that version's MSPST32 itself reported. Where MS-PST and MSPST32 disagree, PstReader follows MSPST32, and MAPI's own definitions:
 
 - PidTagStoreRecordKey is the message store's record key, as MAPI defines it. MS-PST gives the store's entry ID.
 - PidTagStoreProvider is the Personal Folders provider's own MAPIUID (`4E495441-F9BF-B801-00AA-0037D96E0000`) for an ANSI file, as MAPI defines it, and only the message store lists it; folders and messages give it to `getProperty`. MS-PST gives the store's record key, and lists it on every object. Outlook 97 can't say what a Unicode file's provider gives, so for one PstReader keeps MS-PST's value.
@@ -377,6 +377,7 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 
 #### What it checks
 
+- The header: whether it says a program has the file open. Outlook sets `dwReserved1` and `dwReserved2` when it opens a file and clears them when it closes it, so a file with them set was copied while open, or Outlook stopped without closing it.
 - The node database ([MS-PST] 2.2):
   - every page's and block's CRC, signature and trailer;
   - BTree pages: keys in order, inside their parent's range and not repeated, each page one level below its parent, and none reached twice. Each page's trailer gives the BID that the header or parent page entry pointing to it gives, as MSPST32 requires ([MS-PST] 2.2.2.7.1);
@@ -409,7 +410,7 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 
 #### Where Outlook departs from MS-PST
 
-The check follows Outlook, so the files Outlook 97's MSPST32 writes check clean:
+The check follows Outlook, so the files Outlook 97's and 98's MSPST32 write check clean. [SpecDifferences.md](SpecDifferences.md) lists every difference found between Outlook and MS-PST. These are the ones that change what the check requires:
 
 - MS-PST 2.4.5.1.1 lists `PidTagMessageStatus` as a property every message has, but 2.5.2.3 and 2.5.3.1 say to read it from the folder's contents table, and Outlook stores it only there.
 - MS-PST 2.4.5.3 says every message has a recipient table, but Outlook writes none for a message without recipients.
@@ -435,7 +436,7 @@ The one refusal it doesn't report is a change to the stored password, which MSPS
 
 #### Compared with Outlook 97's Inbox Repair Tool
 
-`SCANPST.EXE` has its own PST code. It was run, with `Tools/Outlook97/scanpst.py`, on 2,250 copies of the 15 Outlook 97 sample files, each with one byte of a block or B-tree page changed and its CRC recomputed:
+`SCANPST.EXE` has its own PST code. It was run, with `Tools/Outlook/scanpst.py`, on 2,250 copies of the 15 Outlook 97 sample files, each with one byte of a block or B-tree page changed and its CRC recomputed:
 
 | | Copies |
 |---|---|
@@ -490,8 +491,8 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 
 ## Development
 
-- `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged and Outlook 97 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
-- [Tools/Outlook97](Tools/Outlook97/README.md) has Outlook 97's own Personal Folders provider write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `Outlook97MapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in that provider.
+- `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged, Outlook 97 and Outlook 98 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
+- [Tools/Outlook](Tools/Outlook/README.md) has each Outlook version's own Personal Folders provider, Outlook 97's or Outlook 98's, write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `OutlookMapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in those providers, and [SpecDifferences.md](SpecDifferences.md) where they differ from MS-PST.
 - `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:
 
   ```bash

@@ -1,32 +1,39 @@
-# Outlook 97 samples
+# Outlook samples
 
-`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97`, one feature each, with Outlook 97's own Personal Folders provider: `MSPST32.DLL` 5.0.1457.3 from the Outlook 97 CD. It runs headless under WindowsHarness, through Windows Messaging's own `MAPI32.DLL`. `Outlook97Tests.swift` checks that PstReader reads back exactly what each recipe wrote.
+`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97` and `outlook98`, one feature each, with each Outlook version's own Personal Folders provider. It runs headless under WindowsHarness, on a machine with only that version's Windows Messaging installed, through its own `MAPI32.DLL`. `OutlookTests.swift` checks that PstReader reads back exactly what each recipe wrote.
+
+| Version | `MSPST32.DLL` | `MAPI32.DLL` and `SCANPST.EXE` | From the CD |
+|---|---|---|---|
+| Outlook 97 | 5.0.1457.3 | 5.0.1457.3 | `Office/WMS/WinNT` |
+| Outlook 98 | 5.5.2175.1 | 5.5.2174.0 | the cabinets in `EN/OL98/MPINT.CAB`, `MPINT_2S.CAB` and `MPINT_3S.CAB` |
+
+Outlook 98's provider writes the same blocks and nodes as Outlook 97's, and reports the same properties. Some blocks are at other offsets, and the creation and modification times differ.
 
 ## Running it
 
 It needs:
 - the WindowsHarness repository next to this one, set up as its README says, or `HARNESS` pointing at it;
-- the Outlook 97 CD image, at `~/Downloads/microsoft-outlook-97.iso` or wherever `OUTLOOK97_ISO` points.
+- the version's CD image: for Outlook 97, wherever `OUTLOOK97_ISO` points (WindowsHarness's `binary.py` has a default); for Outlook 98, wherever `OUTLOOK98_ISO` points, or `OUTLOOK98.ISO` in WindowsHarness's cache. Outlook 98's files are in cabinets, which need `cabextract`.
 
 ```bash
 ../../../WindowsHarness/.venv/bin/python -I generate.py
 ```
 
 ```bash
-../../../WindowsHarness/.venv/bin/python -I generate.py attachments password
+../../../WindowsHarness/.venv/bin/python -I generate.py --outlook 98 attachments password
 ```
 
-It also writes what MSPST32 reports about each object to `mapi/`: `<recipe>.<NID>.mspst32.json` for each message, with its recipients, attachments and embedded messages, and `<recipe>.folders.mspst32.json` for the message store and its folders, each as `IMAPIProp::GetProps` with no tags gives them. `Outlook97MapiTests.swift` checks that PstReader gives the same. Three recipes save only some of their messages: `many_messages` 3, and `huge_attachment` and `zero_row_size` none.
+The first command makes every Outlook 97 sample, in under a minute; the second makes only the Outlook 98 recipes named. On the same machine, the same recipe always makes the same bytes. `outlook<version>_manifest.json` records each file's recipe, size and SHA-256.
 
-With `MSGREADER` pointing at a MsgReader checkout, it also saves each of those messages as a .msg file, with Outlook 97's own MAPI as Save As does (`OpenIMsgOnIStg`, then `CopyTo`), into that checkout's `Tests/MsgReaderTests/Resources/outlook97`, with what IMsg reports about it (`<recipe>.<NID>.imsg.json`), for MsgReader to check the same way:
+It also writes what MSPST32 reports about each object to `mapi/`: `outlook<version>_<recipe>.<NID>.mspst32.json` for each message, with its recipients, attachments and embedded messages, and `outlook<version>_<recipe>.folders.mspst32.json` for the message store and its folders, each as `IMAPIProp::GetProps` with no tags gives them. `OutlookMapiTests.swift` checks that PstReader gives the same. Three recipes save only some of their messages: `many_messages` 3, and `huge_attachment` and `zero_row_size` none.
+
+With `MSGREADER` pointing at a MsgReader checkout, it also saves each of those messages as a .msg file, with the same version's MAPI as Save As does (`OpenIMsgOnIStg`, then `CopyTo`), into that checkout's `Tests/MsgReaderTests/Resources/outlook<version>`, with what IMsg reports about it (`<recipe>.<NID>.imsg.json`), for MsgReader to check the same way:
 
 ```bash
 MSGREADER=../../../MsgReader ../../../WindowsHarness/.venv/bin/python -I generate.py
 ```
 
 Saving a message changes the PST MSPST32 writes, so each recipe is run again to save its messages: the same recipe makes the same NIDs. The .msg files' storage times are fixed at 1 January 1997, so they're the same bytes each time too.
-
-The first command makes every sample, in under a minute; the second makes only the recipes named. The same recipe always makes the same bytes. `manifest.json` records each file's recipe, size and SHA-256.
 
 ## The samples
 
@@ -37,7 +44,7 @@ The first command makes every sample, in under a minute; the second makes only t
 | `folders` | Six levels of folders, a folder with 40 subfolders, and calendar, contact and task folders |
 | `property_types` | Every property type an ANSI PST holds, multi-valued ones included |
 | `value_sizes` | Values either side of the heap's 3,580-byte limit, and bodies big enough for a data tree |
-| `huge_attachment` | A 17,000,000-byte attachment, whose data tree has an XXBLOCK |
+| `huge_attachment` | A 17,000,000-byte attachment, whose data tree has an XXBLOCK. Outlook 97's only: Outlook 98's has the same blocks and nodes |
 | `many_messages` | 600 messages in one folder |
 | `recipients` | To, Cc and Bcc recipients |
 | `attachments` | Attachments by value, and an embedded message inside another |
@@ -47,31 +54,48 @@ The first command makes every sample, in under a minute; the second makes only t
 | `password` | Protected with the password `café` |
 | `zero_row_size` | Not written by MSPST32: `attachments` with one byte changed, so that a table's row size is 0, which crashes MSPST32 ([OutlookBugs.md](../../OutlookBugs.md)) |
 
+The `password` samples have a 16-byte token after the header, and the bytes in it depend on the machine that made them ([SpecDifferences.md](../../SpecDifferences.md#a-token-after-the-header)).
+
 ## What MSPST32 showed
 
-- Outlook 97's PSTs are ANSI only: `SetProps` refuses `PT_UNICODE` values with `MAPI_E_BAD_CHARWIDTH`.
+Outlook 97's and 98's providers behave the same way in each of these:
+
+- Their PSTs are ANSI only: `SetProps` refuses `PT_UNICODE` values with `MAPI_E_BAD_CHARWIDTH`.
 - The password's CRC is of its ANSI bytes, as typed: `café` is stored as the CRC of `63 61 66 E9`, its Windows-1252 bytes, with no change of case.
 - Properties `0x6600`–`0x67FF` are the provider's own: `SetProps` refuses them with `E_ACCESSDENIED`.
-- `DeleteFolder` takes no flags: `DEL_MESSAGES` and `DEL_FOLDERS` are refused as unknown, so a folder is emptied before it's deleted.
+- `DeleteFolder` refuses `DEL_MESSAGES` as an unknown flag (`MAPI_E_UNKNOWN_FLAGS`), so a folder is emptied before it's deleted.
 - `PR_PST_ENCRYPTION` (`0x67020003`: `0x80000000` none, `0x40000000` compressible, `0x20000000` high) is honoured when the file is made. A password (`PR_PST_PW_SZ_NEW`, `0x6704001E`) given then is set too, but logging on then needs it, and MSPST32 asks for it in a dialog. So `generate.py` fills the store first, logs off, and sets the password by configuring the service again, with the old password (empty) in `PR_PST_PW_SZ_OLD` (`0x6703001E`), as Change Password does.
+- While a file is open, its header's `dwReserved1` and `dwReserved2` say so ([SpecDifferences.md](../../SpecDifferences.md)).
+
+## Damaged copies
+
+`fuzz.py` makes damaged copies of a version's samples and of four ANSI files other programs wrote, each with one to three fields of a real structure changed and its CRCs and signatures made right again (`pstlayout.py`). For each copy it records what that version's MSPST32 did compared with the undamaged file, whether FileCheck found a problem the undamaged file doesn't have, and how PstReader's reading differs from MSPST32's (`pstdiff.py`). MSPST32 runs in a copy of one emulated machine, forked for each file. The same `--seed` makes the same copies, so the versions can be compared.
+
+```bash
+(cd ../../Benchmarks && swift build -c release -Xswiftc -enable-testing)
+../../../WindowsHarness/.venv/bin/python -I fuzz.py /tmp/fuzz98 4000 --outlook 98
+../../../WindowsHarness/.venv/bin/python -I fuzz.py /tmp/fuzz98 --report
+```
+
+A copy takes about a second with 10 processes. `findings/` keeps up to three copies of each kind of difference, with both readings.
 
 ## The Inbox Repair Tool
 
-`scanpst.py` runs Outlook 97's Inbox Repair Tool, `SCANPST.EXE` 5.0.1457.3 from the CD's `Office/WMS/WinNT`, the same way. It has its own PST code, not MSPST32's. The script drives its dialogs as a user would: it enters the file's path, presses Start, reads the report and, if asked, presses Repair. A scan takes about half a second.
+`scanpst.py` runs a version's Inbox Repair Tool, `SCANPST.EXE`, the same way. It has its own PST code, not MSPST32's. The script drives its dialogs as a user would: it enters the file's path, presses Start, reads the report and, if asked, presses Repair. Outlook 97's and 98's have the same dialogs. A scan takes about half a second.
 
 ```bash
-../../../WindowsHarness/.venv/bin/python -I scanpst.py scan ../../Tests/PstReaderTests/Resources/outlook97/outlook97_zero_row_size.pst
+../../../WindowsHarness/.venv/bin/python -I scanpst.py --outlook 98 scan ../../Tests/PstReaderTests/Resources/outlook98/outlook98_zero_row_size.pst
 ```
 
 `compare` makes damaged copies of each sample, each with one byte of a block or B-tree page changed and its CRC recomputed, and records what the Inbox Repair Tool and `pstinspect` find in each. `summary` counts them. The copies aren't kept: `copy` makes any one of them again from its seed file and index.
 
 ```bash
 swift build -c release
-../../../WindowsHarness/.venv/bin/python -I scanpst.py compare ../../.build/release/pstinspect ../../Tests/PstReaderTests/Resources/outlook97 /tmp/scanpst --per-seed 150
-../../../WindowsHarness/.venv/bin/python -I scanpst.py summary /tmp/scanpst
+../../../WindowsHarness/.venv/bin/python -I scanpst.py --outlook 98 compare ../../.build/release/pstinspect ../../Tests/PstReaderTests/Resources/outlook98 /tmp/scanpst98 --per-seed 150
+../../../WindowsHarness/.venv/bin/python -I scanpst.py summary /tmp/scanpst98
 ```
 
 What it showed is in the README's [Checking a file](../../README.md#checking-a-file), and its crash in [OutlookBugs.md](../../OutlookBugs.md). It also showed that:
 
 - Its report has three outcomes: no errors; "only minor inconsistencies", which it logs nothing for and leaves repair optional; and errors. Changing a recipient's name, so that a message's `PR_DISPLAY_TO` no longer matches it, is minor.
-- It writes a log beside the file (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes.
+- It writes a log beside the file (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes. Outlook 98's has the same ones.

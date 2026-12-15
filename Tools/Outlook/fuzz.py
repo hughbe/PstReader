@@ -1,0 +1,390 @@
+"""Damages PSTs inside their structures and compares how an Outlook version's MSPST32, PstReader and FileCheck take
+each damaged copy.
+
+    python3 -I fuzz.py OUT COPIES [--outlook 97|98] [--seed N] [--jobs N] [--batch N] [--only REGION]
+    python3 -I fuzz.py --report OUT
+
+Each copy is one of SEEDS with one to three fields of a real structure changed, and its CRCs and signatures made right
+again (pstlayout.py), so the damage gets past the first checks. For each copy:
+
+- MSPST32 opens it and reads everything (mspst.Store.dump_all), in a copy of one emulated machine forked for each
+  file. What it did is compared with what it did with the undamaged file: read the file as before, read different
+  values, read a different structure, lost an object, refused the file, or crashed.
+- PstReader reads everything (`pstbench oracle`), and the differences from MSPST32's reading that the undamaged file
+  doesn't have are grouped into kinds (pstdiff.py).
+- FileCheck checks it (`pstbench checkfiles`), and finds a problem if it lists one the undamaged file doesn't have.
+
+OUT/log.jsonl has a line for each copy, and OUT/findings up to EXAMPLES copies of each kind of difference, with both
+readings. The same --seed makes the same copies, so a campaign can be run against each version and compared. --report
+prints what MSPST32 did, and in how many of those copies FileCheck found a problem, then the commonest kinds of
+difference.
+
+Run with WindowsHarness's venv, after building pstbench (`swift build -c release -Xswiftc -enable-testing` in
+Benchmarks).
+"""
+import argparse
+import collections
+import concurrent.futures
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import traceback
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import mspst  # noqa: E402
+import pstdiff  # noqa: E402
+import pstlayout  # noqa: E402
+from windowsharness import realmapi as rm  # noqa: E402
+
+RESOURCES = os.path.join(HERE, "..", "..", "Tests", "PstReaderTests", "Resources")
+PSTBENCH = os.path.join(HERE, "..", "..", "Benchmarks", ".build", "release", "pstbench")
+# The version's own samples, then ANSI files other programs and Outlook versions wrote. Encrypted with high
+# encryption, password-protected and the damaged sample are left out.
+RECIPES = ("attachments", "deleted", "empty", "encryption_compressible", "encryption_none", "folders",
+           "many_messages", "named_properties", "property_types", "recipients", "value_sizes")
+OTHERS = ("EDRM Enron Email Data Set/sample.pst", "hughbe/Outlook98Backup.pst", "hughbe/Personal Folders.pst",
+          "farnulfo/pst-exp/sample2.pst")
+# The most copies kept for each kind of difference.
+EXAMPLES = 3
+# What MSPST32 did with a copy, from least to most changed.
+CHANGES = ("Read the file as before", "Read different values", "Read a different structure", "Lost an object",
+           "Refused the file", "Crashed", "Hung")
+
+
+def seeds(version):
+    return [f"outlook{version}/outlook{version}_{recipe}.pst" for recipe in RECIPES] + list(OTHERS)
+
+
+class Seed:
+    def __init__(self, path):
+        self.path = path
+        self.name = path.replace("/", "_").replace(" ", "_")[:-4]
+        with open(os.path.join(RESOURCES, path), "rb") as f:
+            self.pst = pstlayout.Pst(f.read())
+        self.regions = collections.defaultdict(list)
+        for field in self.pst.fields:
+            # Blocks whose encryption can't be undone here are left alone.
+            if field.where.startswith("block") and self.pst.block(int(field.where[5:], 16)) is None:
+                continue
+            self.regions[field.region].append(field)
+        self.mspst = self.ours = None
+        self.problems = set()
+
+    def mutate(self, rng, only=None):
+        """A damaged copy, and its edits: one field most of the time, else two or three, usually near each other."""
+        regions = sorted(r for r in self.regions if not only or r.startswith(only))
+        edits, first = [], None
+        for _ in range(1 if rng.random() < 0.75 else rng.randrange(2, 4)):
+            if first is not None and rng.random() < 0.7:
+                field = rng.choice([f for f in self.pst.fields if f.where == first.where])
+            else:
+                field = rng.choice(self.regions[rng.choice(regions)])
+            first = first or field
+            old = self.pst.read(field.where, field.offset, field.width)
+            if len(old) != field.width:
+                continue
+            edits.append((field, old, value_for(field, old, self.pst, rng)))
+        data = self.pst.apply([(f.where, f.offset, new) for f, _, new in edits])
+        return data, [{"region": f.region, "where": f.where, "offset": f.offset, "old": old.hex(), "new": new.hex()}
+                      for f, old, new in edits]
+
+
+PROP_TYPES = [0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x000A, 0x000B, 0x000D, 0x0014, 0x001E, 0x001F, 0x0040,
+              0x0048, 0x0102, 0x1002, 0x1003, 0x1014, 0x101E, 0x101F, 0x1040, 0x1048, 0x1102, 0x0000, 0x0001, 0xFFFF]
+SIGNATURES = [0xEC, 0xBC, 0x7C, 0xB5, 0x6C, 0x8C, 0xA5, 0x00, 0x01, 0x02, 0xFF]
+
+
+def edge_value(old, width, rng):
+    top = (1 << (8 * width)) - 1
+    choices = [0, 1, 2, top, top - 1, top >> 1, (top >> 1) + 1, (old + 1) & top, (old - 1) & top,
+               (old * 2) & top, old ^ (1 << rng.randrange(8 * width)), rng.randrange(top + 1)]
+    if width > 1:
+        choices += [0xFF, 0x100, 0x1FF4, 0x1FF8, 0x2000, 0xEC, 0x7FFF & top]
+    return rng.choice(choices) & top
+
+
+def value_for(field, old, pst, rng):
+    """New bytes for a field: usually a value of the field's kind, such as another HID or BID in the file, so the
+    damage gets past the first checks, and otherwise an edge or arbitrary value."""
+    width, kind, chance = field.width, field.kind, rng.random()
+    old_value = int.from_bytes(old, "little")
+    top = (1 << (8 * width)) - 1
+    if kind in ("hid", "hnid") and chance < 0.6 and pst.hids:
+        value = rng.choice(sorted(pst.hids))
+        if rng.random() < 0.2:
+            value = (value & 0xFFFF) | (rng.randrange(1, 4) << 16)
+        elif kind == "hnid" and rng.random() < 0.3 and pst.nids:
+            value = rng.choice(sorted(pst.nids))
+    elif kind == "nid" and chance < 0.6 and pst.nids:
+        value = rng.choice(sorted(pst.nids))
+        if rng.random() < 0.3:
+            value = (value & ~0x1F) | rng.randrange(0x20)
+    elif kind == "bid" and chance < 0.6 and pst.bids:
+        value = rng.choice(pst.bids) | rng.choice([0, 0, 1])
+        if rng.random() < 0.2:
+            value ^= 2
+    elif kind == "type" and chance < 0.7:
+        value = rng.choice(PROP_TYPES)
+    elif kind == "tag" and chance < 0.7:
+        if width == 2:
+            value = rng.randrange(0x10000) if rng.random() < 0.5 else (old_value + rng.choice([-1, 1])) & 0xFFFF
+        elif rng.random() < 0.6:
+            value = (old_value & ~0xFFFF) | rng.choice(PROP_TYPES)
+        else:
+            value = (rng.randrange(0x10000) << 16) | (old_value & 0xFFFF)
+    elif kind == "sig" and chance < 0.6:
+        value = rng.choice(SIGNATURES)
+    elif kind in ("value", "byte") and chance < 0.5:
+        return bytes(rng.randrange(256) for _ in range(width))
+    else:
+        value = edge_value(old_value, width, rng)
+    value &= top
+    if value == old_value:
+        value = (old_value + 1) & top
+    return value.to_bytes(width, "little")
+
+
+# MSPST32
+
+def mspst_child(emu, path, timeout):
+    """In a forked copy of the machine: what MSPST32 reads from the file, written beside it as .mspst.json."""
+    signal.alarm(timeout)
+    try:
+        with open(path, "rb") as f:
+            store = mspst.Store(data=f.read(), emu=emu)
+        result = store.dump_all()
+        result["outcome"] = "ok"
+    except rm.MapiError as e:
+        result = {"outcome": "rejected", "detail": str(e)[:300]}
+    except BaseException as e:
+        # The emulated code faulting, or running into something the machine can't do.
+        result = {"outcome": "crashed", "detail": f"{type(e).__name__}: {e}"[:300], "at": crash_site(emu, str(e)),
+                  "where": traceback.format_exc(limit=-3)[-600:]}
+    with open(path[:-4] + ".mspst.json", "w") as f:
+        json.dump(result, f, sort_keys=True)
+    os._exit(0)
+
+
+def crash_site(emu, detail):
+    """The module and offset in its image of the first address in a crash's message, such as MSPST32.DLL+0x40980."""
+    match = re.search(r"0x([0-9A-Fa-f]{6,8})", detail)
+    if not match:
+        return None
+    address = int(match.group(1), 16)
+    for module in emu.modules.values():
+        if module.base <= address < module.base + len(module.image):
+            return f"{module.names[0]}+0x{address - module.base:X}"
+    return f"0x{address:X}"
+
+
+def run_mspst(emu, paths, jobs, timeout):
+    running = {}
+
+    def reap():
+        pid, status = os.wait()
+        path = running.pop(pid)
+        out = path[:-4] + ".mspst.json"
+        if not os.path.exists(out):
+            hung = os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGALRM
+            with open(out, "w") as f:
+                json.dump({"outcome": "hung" if hung else "crashed", "detail": f"child status {status}"}, f)
+
+    for path in paths:
+        while len(running) >= jobs:
+            reap()
+        pid = os.fork()
+        if pid == 0:
+            mspst_child(emu, path, timeout)
+        running[pid] = path
+    while running:
+        reap()
+
+
+# PstReader
+
+def run_ours(paths, jobs, timeout):
+    def one(path):
+        out = path[:-4] + ".ours.json"
+        try:
+            result = subprocess.run([PSTBENCH, "oracle", path, out], capture_output=True, text=True, timeout=timeout)
+            if result.returncode != 0 or not os.path.exists(out):
+                with open(out, "w") as f:
+                    json.dump({"outcome": "crashed", "detail": (result.stderr or result.stdout)[-400:]}, f)
+        except subprocess.TimeoutExpired:
+            with open(out, "w") as f:
+                json.dump({"outcome": "hung", "detail": f"over {timeout}s"}, f)
+
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        list(pool.map(one, paths))
+
+
+def run_check(paths, timeout):
+    """FileCheck's problems in each file, by path. A file that crashes the check has the crash as its problem."""
+    found = {}
+    pending = list(paths)
+    while pending:
+        try:
+            result = subprocess.run([PSTBENCH, "checkfiles"], input="\n".join(pending) + "\n", capture_output=True,
+                                    text=True, timeout=timeout * len(pending))
+            lines = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        except subprocess.TimeoutExpired as e:
+            lines = [json.loads(line) for line in (e.stdout or b"").decode().splitlines() if line.startswith("{")]
+        for line in lines:
+            found[line["file"]] = set(line["problems"])
+        pending = pending[len(lines):]
+        if pending:
+            found[pending[0]] = {"the check crashed or hung"}
+            pending = pending[1:]
+    return found
+
+
+def kind_id(kind):
+    return hashlib.sha1(json.dumps(kind).encode()).hexdigest()[:10]
+
+
+def campaign(args):
+    mspst.VERSION = args.outlook
+    mspst.DUMP_LIMIT = 1 << 31
+    os.makedirs(os.path.join(args.out, "findings"), exist_ok=True)
+    work = os.path.join(args.out, "work")
+    os.makedirs(work, exist_ok=True)
+    rng = random.Random(args.seed)
+    emu = mspst.emulator()
+
+    # How each reader and the check take each undamaged file.
+    all_seeds = [Seed(path) for path in seeds(args.outlook)]
+    paths = []
+    for seed in all_seeds:
+        path = os.path.join(work, f"base_{seed.name}.pst")
+        shutil.copy(os.path.join(RESOURCES, seed.path), path)
+        paths.append(path)
+    run_mspst(emu, paths, args.jobs, args.timeout)
+    run_ours(paths, args.jobs, args.timeout)
+    checked = run_check(paths, args.timeout)
+    usable = []
+    for seed, path in zip(all_seeds, paths):
+        seed.mspst = pstdiff.load(path[:-4] + ".mspst.json")
+        seed.ours = pstdiff.load(path[:-4] + ".ours.json")
+        seed.problems = checked.get(path, set())
+        if (seed.mspst or {}).get("outcome") != "ok":
+            print(f"{seed.name}: left out, as MSPST32 doesn't read it undamaged: {(seed.mspst or {}).get('detail')}")
+            continue
+        seed.baseline = pstdiff.diffs(seed.mspst, seed.ours)
+        usable.append(seed)
+        print(f"{seed.name}: {len(seed.pst.fields)} fields, {len(seed.baseline)} differences and "
+              f"{len(seed.problems)} problems undamaged", flush=True)
+
+    index_path = os.path.join(args.out, "findings", "index.json")
+    index = pstdiff.load(index_path) or {}
+    with open(os.path.join(args.out, "campaign.json"), "w") as f:
+        json.dump({"outlook": args.outlook, "seed": args.seed, "copies": args.copies,
+                   "seeds": [s.path for s in usable]}, f, indent=1)
+    log = open(os.path.join(args.out, "log.jsonl"), "a")
+    done, start = 0, time.time()
+    while done < args.copies:
+        batch = []
+        for i in range(min(args.batch, args.copies - done)):
+            seed = rng.choice(usable)
+            data, edits = seed.mutate(rng, args.only)
+            path = os.path.join(work, f"c{done + i:06d}.pst")
+            with open(path, "wb") as f:
+                f.write(data)
+            batch.append((seed, path, edits))
+        copies = [path for _, path, _ in batch]
+        run_mspst(emu, copies, args.jobs, args.timeout)
+        run_ours(copies, args.jobs, args.timeout)
+        checked = run_check(copies, args.timeout)
+        for seed, path, edits in batch:
+            ref, ours = pstdiff.load(path[:-4] + ".mspst.json"), pstdiff.load(path[:-4] + ".ours.json")
+            new = pstdiff.diffs(ref, ours) - seed.baseline
+            kinds = sorted({pstdiff.signature(d) for d in new}, key=json.dumps)
+            problems = sorted(checked.get(path, set()) - seed.problems)
+            log.write(json.dumps({"copy": os.path.basename(path), "seed": seed.path, "edits": edits,
+                                  "mspst": pstdiff.mspst_change(seed.mspst, ref),
+                                  "mspst_detail": None if (ref or {}).get("outcome") == "ok" else
+                                  {k: (ref or {}).get(k) for k in ("outcome", "detail", "at")},
+                                  "outcome": pstdiff.outcome(ref, ours), "problems": problems[:5],
+                                  "kinds": kinds}) + "\n")
+            keep = False
+            for kind in kinds:
+                entry = index.setdefault(kind_id(kind), {"kind": kind, "count": 0, "examples": [], "regions": {}})
+                entry["count"] += 1
+                region = edits[0]["region"] if edits else "?"
+                entry["regions"][region] = entry["regions"].get(region, 0) + 1
+                if len(entry["examples"]) < EXAMPLES:
+                    entry["examples"].append(os.path.basename(path)[:-4])
+                    keep = True
+            base = path[:-4]
+            if keep:
+                dest = os.path.join(args.out, "findings", "copies")
+                os.makedirs(dest, exist_ok=True)
+                for ext in (".pst", ".mspst.json", ".ours.json"):
+                    if os.path.exists(base + ext):
+                        shutil.move(base + ext, os.path.join(dest, os.path.basename(base) + ext))
+                with open(os.path.join(dest, os.path.basename(base) + ".meta.json"), "w") as f:
+                    json.dump({"seed": seed.path, "edits": edits, "new": sorted(map(list, new))}, f, indent=1)
+            for ext in (".pst", ".mspst.json", ".ours.json"):
+                if os.path.exists(base + ext):
+                    os.remove(base + ext)
+        done += len(batch)
+        log.flush()
+        with open(index_path, "w") as f:
+            json.dump(index, f, indent=1)
+        print(f"{done} copies, {done / (time.time() - start):.1f} a second, {len(index)} kinds of difference",
+              flush=True)
+
+
+def report(out):
+    with open(os.path.join(out, "campaign.json")) as f:
+        info = json.load(f)
+    rows = [json.loads(line) for line in open(os.path.join(out, "log.jsonl"))]
+    print(f"Outlook {info['outlook']}: {len(rows)} copies of {len(info['seeds'])} PSTs, seed {info['seed']}\n")
+    print("| What MSPST32 did | Copies | The check found a problem in |")
+    print("|---|---|---|")
+    for change in CHANGES:
+        these = [r for r in rows if r["mspst"] == change]
+        if these:
+            print(f"| {change} | {len(these):,} | {sum(1 for r in these if r['problems']):,} |")
+    sites = collections.Counter((r.get("mspst_detail") or {}).get("at") or "?" for r in rows
+                                if r["mspst"] in ("Crashed", "Hung"))
+    if sites:
+        print("\nWhere MSPST32 crashed:")
+        for site, count in sites.most_common():
+            print(f"{count:6,}  {site}")
+    kinds = collections.Counter(" | ".join(str(x) for x in k if x) for r in rows for k in r["kinds"])
+    print(f"\n{sum(1 for r in rows if r['kinds']):,} copies that PstReader read differently from MSPST32, "
+          f"in {len(kinds)} kinds of difference. The commonest:")
+    for kind, count in kinds.most_common(25):
+        print(f"{count:6,}  {kind[:150]}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("out")
+    parser.add_argument("copies", type=int, nargs="?")
+    parser.add_argument("--outlook", default="97", choices=("97", "98"))
+    parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--jobs", type=int, default=8)
+    parser.add_argument("--batch", type=int, default=200)
+    parser.add_argument("--timeout", type=int, default=60)
+    parser.add_argument("--only", help="change only regions whose names start with this")
+    parser.add_argument("--report", action="store_true")
+    args = parser.parse_args()
+    if args.report:
+        report(args.out)
+    elif args.copies:
+        campaign(args)
+    else:
+        parser.error("give the number of copies, or --report")
+
+
+if __name__ == "__main__":
+    main()

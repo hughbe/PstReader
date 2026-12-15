@@ -80,7 +80,7 @@
     "recipe": "password",
     "description": "Protected with \"caf\u00e9\": MSPST32 stores the CRC of its Windows-1252 bytes.",
     "bytes": 32768,
-    "sha256": "5f42240fb933504a1ec85f3126547736d25dfedc59e4a2f058bf52b23edcc769",
+    "sha256": "ca68450caef440c1afd0736b6ec4f539056cb002f46c262a169bd5f8b2904c7d",
     "writer": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in WindowsHarness"
   },
   "outlook97_property_types.pst": {
@@ -106,9 +106,9 @@
   },
   "outlook97_zero_row_size.pst": {
     "recipe": "zero_row_size",
-    "description": "outlook97_attachments.pst with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md.",
+    "description": "The attachments sample with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md.",
     "bytes": 98304,
     "sha256": "91a0dfbbf26ee738a8f23741822231d8d5d68d7acb018f48542dcc24d765cd27",
-    "writer": "generate.py, by changing outlook97_attachments.pst"
+    "writer": "generate.py, by changing the attachments sample"
   }
 }

@@ -1,5 +1,5 @@
 //
-//  Outlook97MapiTests.swift
+//  OutlookMapiTests.swift
 //
 //
 //  Created by Hugh Bellamy on 14/12/2026.
@@ -11,14 +11,15 @@ import WindowsDataTypes
 import XCTest
 @testable import PstReader
 
-/// Checks that PstReader gives every object in the Outlook 97 samples the properties Outlook 97's own reader,
-/// MSPST32, gives it: each property it lists, with the same value, and no others.
+/// Checks that PstReader gives every object in each Outlook version's samples the properties that version's own
+/// reader, MSPST32, gives it: each property it lists, with the same value, and no others.
 ///
-/// Tools/Outlook97/generate.py asked MSPST32 for each object's properties (IMAPIProp::GetProps with no tags), and
-/// wrote them to Resources/outlook97/mapi: <recipe>.<NID>.mspst32.json for each message, with its recipients,
-/// attachments and embedded messages, and <recipe>.folders.mspst32.json for the message store and every folder.
-/// `expectedDifferences` lists where PstReader deliberately differs, each explained in the README.
-final class Outlook97MapiTests: XCTestCase {
+/// Tools/Outlook/generate.py asked MSPST32 for each object's properties (IMAPIProp::GetProps with no tags), and wrote
+/// them to Resources/outlook<version>/mapi: outlook<version>_<recipe>.<NID>.mspst32.json for each message, with its
+/// recipients, attachments and embedded messages, and outlook<version>_<recipe>.folders.mspst32.json for the message
+/// store and every folder. The properties below list where PstReader deliberately differs, each explained in the
+/// README.
+final class OutlookMapiTests: XCTestCase {
     /// What an object is, for the differences each kind is allowed.
     enum Kind: String {
         case store, folder, message, recipient, attachment
@@ -51,7 +52,7 @@ final class Outlook97MapiTests: XCTestCase {
     /// A property whose value PstReader deliberately calculates differently from MSPST32.
     static func differsOnPurpose(_ kind: Kind, _ id: UInt16) -> Bool {
         // PidTagStoreState: MS-PST gives STORE_HAS_SEARCHES when the file has a search activity list, which every
-        // file Outlook 97 writes has; MSPST32 gives 0.
+        // file Outlook 97 and 98 write has; MSPST32 gives 0.
         return kind == .store && id == 0x340E
     }
 
@@ -62,12 +63,13 @@ final class Outlook97MapiTests: XCTestCase {
         return try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any], name)
     }
 
-    private func open(_ recipe: String) throws -> PstFile {
-        let data = try getData(name: "outlook97_\(recipe)")
-        return try PstFile(data: data, password: recipe == "password" ? "café" : nil)
+    /// A sample, by its name: outlook<version>_<recipe>.
+    private func open(_ sample: String) throws -> PstFile {
+        let data = try getData(name: sample)
+        return try PstFile(data: data, password: sample.hasSuffix("_password") ? "café" : nil)
     }
 
-    /// The JSON files for each recipe: "<recipe>.<NID>.mspst32" names, by recipe.
+    /// The JSON files for each sample: "outlook<version>_<recipe>.<NID>.mspst32" names, by sample.
     private func views() throws -> [String: [String]] {
         let folder = try XCTUnwrap(Bundle.module.resourceURL)
         var names: [String: [String]] = [:]
@@ -81,7 +83,8 @@ final class Outlook97MapiTests: XCTestCase {
 
     func testEveryObjectHasMspst32sProperties() throws {
         let views = try views()
-        XCTAssertEqual(14, views.count, "a recipe's views are missing")
+        // Fourteen recipes for each version.
+        XCTAssertEqual(14 * OutlookTests.versions.count, views.count, "a recipe's views are missing")
         var messageCount = 0
         for (recipe, names) in views.sorted(by: { $0.key < $1.key }) {
             let pst = try open(recipe)
@@ -120,7 +123,7 @@ final class Outlook97MapiTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(27, messageCount)
+        XCTAssertEqual(27 * OutlookTests.versions.count, messageCount)
         XCTAssert(failures.isEmpty, "\(failures.count) differences from MSPST32:\n" + failures.prefix(40).joined(separator: "\n"))
     }
 

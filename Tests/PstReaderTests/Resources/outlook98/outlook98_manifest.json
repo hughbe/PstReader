@@ -1,0 +1,107 @@
+{
+  "outlook98_attachments.pst": {
+    "recipe": "attachments",
+    "description": "Attachments by value, small and large, and embedded messages, one inside another.",
+    "bytes": 98304,
+    "sha256": "f676c19a10b34be7420814e04a308da5dc4fda1bfeb2efa0ea4843aa1ac23429",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_deleted.pst": {
+    "recipe": "deleted",
+    "description": "Ten messages, four of them deleted, and a folder deleted after its message.",
+    "bytes": 98304,
+    "sha256": "41f9813d944a0b5af8dd936ef19dd7fd98ce4424992a50c8227b9c6ac52c9889",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_deleted_details.pst": {
+    "recipe": "deleted_details",
+    "description": "Six messages, each with its own body, recipient and attachment, three of them then deleted; and a message changed after it was saved, which leaves its first version behind.",
+    "bytes": 196608,
+    "sha256": "4282b102fc5a5f2ed89be71fe26a3ab9769d9e687fc4a3c624a28c5a3357efe7",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_empty.pst": {
+    "recipe": "empty",
+    "description": "A store as MSPST32 makes it, with its default (compressible) encryption.",
+    "bytes": 32768,
+    "sha256": "4a1a8c02319d9777eea2b1d38fb28ae5d679eb4cf1e008b1555a1723a33e9b28",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_encryption_compressible.pst": {
+    "recipe": "encryption_compressible",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "66d2ca81fcc8985911cdff5ea463623e9b9d08038d1dbe36b00aef778584034c",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_encryption_high.pst": {
+    "recipe": "encryption_high",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "c8500742c2329e3dccb6927cfb08069dbd7b1d39d5f036e59237c6ded8e6f126",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_encryption_none.pst": {
+    "recipe": "encryption_none",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "eace723a16262609bfc18011e8831b6daa5854b90c78ad768fd67980bf8218d1",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_folders.pst": {
+    "recipe": "folders",
+    "description": "A folder tree: six levels deep, a folder with 40 subfolders, and folders of other classes.",
+    "bytes": 49152,
+    "sha256": "ec405205ef4b94d39119ee3296824d017dcdcdcf0f1206669081ef0e440d0007",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_many_messages.pst": {
+    "recipe": "many_messages",
+    "description": "600 messages in one folder: its contents table spans many blocks and the B-trees have more than one level.",
+    "bytes": 327680,
+    "sha256": "5c9d7b7e80b56d01ac3867837b857f07872a4d754667c2be0e99e16f1cc624a3",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_named_properties.pst": {
+    "recipe": "named_properties",
+    "description": "Named properties by number and by name, in two property sets, on two messages.",
+    "bytes": 49152,
+    "sha256": "0ad4785ef5fc81ee23cc51ab448ff09484918487f45a54efbd0c34d2d06cffee",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_password.pst": {
+    "recipe": "password",
+    "description": "Protected with \"caf\u00e9\": MSPST32 stores the CRC of its Windows-1252 bytes.",
+    "bytes": 32768,
+    "sha256": "cdf88bc57d753fd1de7eb1057c98767319f9d4032776a60e73cec58bceea230a",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_property_types.pst": {
+    "recipe": "property_types",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "ba72b06f574a6215aee552a2b355a42e0cc49e7a48cc51532b2df527051d6ac9",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_recipients.pst": {
+    "recipe": "recipients",
+    "description": "",
+    "bytes": 32768,
+    "sha256": "53cd9db07affdbf8960e4ae10a8e68ba2f4d8315938359295420fb50887f22e5",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_value_sizes.pst": {
+    "recipe": "value_sizes",
+    "description": "Values either side of where a heap item becomes a subnode (3,580 bytes, [MS-PST] 2.3.1.1), a body that needs a data tree (XBLOCK) and a binary value written through a stream.",
+    "bytes": 196608,
+    "sha256": "fda5181b0313791c8ec03e0b87ff32b97b1b990db7bc6c17b6c0216fef7f44d6",
+    "writer": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness"
+  },
+  "outlook98_zero_row_size.pst": {
+    "recipe": "zero_row_size",
+    "description": "The attachments sample with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md.",
+    "bytes": 98304,
+    "sha256": "96c1ced9782cf4857cbd83c139110c6f25da1b7cfa358802a2c21b68fa907ccb",
+    "writer": "generate.py, by changing the attachments sample"
+  }
+}

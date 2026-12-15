@@ -58,6 +58,12 @@ public struct FileCheck: Sendable {
         /// A header field that describes the allocation maps doesn't match them: `ibAMapLast`, the last AMap's
         /// offset, or `cbAMapFree`, the free space all the AMaps give ([MS-PST] 2.2.2.5, 2.6.1.1.1).
         case wrongHeaderValue(field: String, stored: UInt64, expected: UInt64)
+        /// The header says a program has the file open: `dwReserved1` and `dwReserved2` aren't zero. MSPST32 sets
+        /// them when it opens a file and sets them back to zero when it closes it, so the file was copied while it
+        /// was open, or what had it open stopped without closing it. Outlook writes them on every open from
+        /// Outlook 97 on, though [MS-PST] 2.2.2.6 says implementations SHOULD NOT modify them. MSPST32 opens such a
+        /// file as any other and puts its own values there.
+        case markedOpen(dwReserved1: UInt32, dwReserved2: UInt32)
         /// A page or block the BTrees use, or a map page, is in space its AMap marks as free, so the next write could
         /// overwrite it ([MS-PST] 2.2.2.7.2).
         case inFreeSpace
@@ -251,6 +257,8 @@ public struct FileCheck: Sendable {
                 return "2.2.2.7.1"
             case .wrongHeaderValue:
                 return "2.2.2.5, 2.6.1.1.1"
+            case .markedOpen:
+                return "2.2.2.6"
             case .inFreeSpace:
                 return "2.2.2.7.2"
             case .allocatedButUnused:
@@ -427,6 +435,7 @@ private final class Checker {
     func run() {
         // What reading the header and the BTrees' root pages found.
         attribute(to: .header)
+        checkHeader()
         checkBTrees()
         checkBlocks()
         checkAllocationMaps()
@@ -505,6 +514,13 @@ private final class Checker {
 
     /// Reads every page of the NBT and BBT, checking that keys are in order and within the range their parent
     /// gives them, and that no two entries have the same key ([MS-PST] 2.2.2.7.7.1).
+    func checkHeader() {
+        let header = ndb.header
+        if header.dwReserved1 != 0 || header.dwReserved2 != 0 {
+            add(.markedOpen(dwReserved1: header.dwReserved1, dwReserved2: header.dwReserved2), at: .header)
+        }
+    }
+
     func checkBTrees() {
         var pageRanges: [(offset: UInt64, end: UInt64)] = []
         for (root, ptype) in [(ndb.header.root.BREFNBT, PageType.nodeBTree), (ndb.header.root.BREFBBT, PageType.blockBTree)] {

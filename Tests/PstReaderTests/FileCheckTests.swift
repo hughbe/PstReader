@@ -170,6 +170,24 @@ final class FileCheckTests: XCTestCase {
         XCTAssertEqual(problems, [FileCheck.Problem(.notZero(field: "nidParent", value: 0x122), at: .node(NID(rawValue: 0x21)))])
     }
 
+    /// [MS-PST] 2.2.2.6: MSPST32 sets dwReserved1 and dwReserved2 while it has a file open and clears them when it
+    /// closes it. Outlook98Backup.pst was copied, or left, with them set.
+    func testFileMarkedOpen() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        XCTAssertEqual([], try FileCheck(data: Data(bytes)).problems)
+
+        // dwReserved1 and dwReserved2, at 0x10, as they are in Outlook98Backup.pst. dwCRCPartial covers
+        // them, in an ANSI header as in a Unicode one.
+        bytes.replaceSubrange(0x10 ..< 0x18, with: [0xB0, 0x99, 0, 0, 0x04, 0xB5, 0x04, 0])
+        withUnsafeBytes(of: CRC32.compute(bytes[8 ..< 479]).littleEndian) { bytes.replaceSubrange(4 ..< 8, with: $0) }
+        let expected = [FileCheck.Problem(.markedOpen(dwReserved1: 0x99B0, dwReserved2: 0x4B504), at: .header)]
+        XCTAssertEqual(expected, try FileCheck(data: Data(bytes)).problems)
+        XCTAssertNoThrow(try PstFile(data: Data(bytes)).getRootFolder())
+
+        let backup = try FileCheck(data: try getData(name: "Outlook98Backup")).problems
+        XCTAssertEqual(expected, backup.filter { $0.location == .header })
+    }
+
     /// [MS-PST] 2.2.2.7.1: a BTree page's trailer gives the page's BID, the one its parent page's entry gives.
     /// MSPST32 refuses a file where they differ, from either side. PstReader reads it.
     func testPageBidDiffersFromItsParentEntry() throws {
