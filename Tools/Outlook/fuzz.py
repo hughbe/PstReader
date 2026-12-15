@@ -56,7 +56,9 @@ OTHERS = ("EDRM Enron Email Data Set/sample.pst", "hughbe/Outlook98Backup.pst", 
 EXAMPLES = 3
 # What MSPST32 did with a copy, from least to most changed.
 CHANGES = ("Read the file as before", "Read different values", "Read a different structure", "Lost an object",
-           "Refused the file", "Crashed", "Hung")
+           "Refused the file", "Crashed", "Hung", "The script failed")
+# The exceptions the emulated code raises when it faults; any other comes from these scripts, not from MSPST32.
+FAULTS = ("EmuError", "UcError")
 
 
 def seeds(version):
@@ -346,6 +348,10 @@ def report(out):
     with open(os.path.join(out, "campaign.json")) as f:
         info = json.load(f)
     rows = [json.loads(line) for line in open(os.path.join(out, "log.jsonl"))]
+    for row in rows:
+        detail = (row.get("mspst_detail") or {}).get("detail") or ""
+        if row["mspst"] == "Crashed" and not detail.startswith(FAULTS) and not detail.startswith("child status"):
+            row["mspst"] = "The script failed"
     print(f"Outlook {info['outlook']}: {len(rows)} copies of {len(info['seeds'])} PSTs, seed {info['seed']}\n")
     print("| What MSPST32 did | Copies | The check found a problem in |")
     print("|---|---|---|")

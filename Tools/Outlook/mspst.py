@@ -92,6 +92,13 @@ def emulator():
     return emu
 
 
+def ansi(data: bytes) -> str:
+    """Windows-1252 text as Windows decodes it: the five bytes the code page leaves undefined (0x81, 0x8D, 0x8F, 0x90
+    and 0x9D) become the characters with the same numbers, where Python's codec refuses them."""
+    return "".join(chr(b) if b in (0x81, 0x8D, 0x8F, 0x90, 0x9D) else bytes([b]).decode("cp1252") for b in data) \
+        if any(b in (0x81, 0x8D, 0x8F, 0x90, 0x9D) for b in data) else data.decode("cp1252")
+
+
 # The size and struct format of each fixed-size type's values in a multi-valued property.
 MULTIPLE = {0x0002: (2, "<h"), 0x0003: (4, "<i"), 0x0004: (4, "<f"), 0x0005: (8, "<d"), 0x0007: (8, "<d"),
             0x0006: (8, "<q"), 0x0014: (8, "<q"), 0x0040: (8, "<Q")}
@@ -378,7 +385,7 @@ class Store:
             return data.hex()
 
         def text(data: bytes):
-            return small(data) if len(data) > DUMP_LIMIT else data.decode("cp1252")
+            return small(data) if len(data) > DUMP_LIMIT else ansi(data)
 
         for i in range(count):
             at = p_props + 16 * i
@@ -422,7 +429,7 @@ class Store:
                 if one == 0x0102:
                     value = [small(emu.read(emu.u32(hi + 8 * j + 4), emu.u32(hi + 8 * j))) for j in range(lo)]
                 elif one == 0x001E:
-                    value = [emu.cstr(emu.u32(hi + 4 * j)).decode("cp1252") for j in range(lo)]
+                    value = [ansi(emu.cstr(emu.u32(hi + 4 * j))) for j in range(lo)]
                 elif one == 0x0048:
                     value = [emu.read(hi + 16 * j, 16).hex() for j in range(lo)]
                 elif one in MULTIPLE:
