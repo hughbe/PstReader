@@ -49,11 +49,11 @@ The first command makes every sample, in under a minute; the second makes only t
 
 ## What MSPST32 showed
 
-- **No Unicode strings.** Outlook 97's PSTs are ANSI only: `SetProps` refuses `PT_UNICODE` values with `MAPI_E_BAD_CHARWIDTH`.
-- **The password's CRC is of its ANSI bytes, as typed.** `café` is stored as the CRC of `63 61 66 E9`, its Windows-1252 bytes, with no change of case.
-- **Provider IDs are off limits.** Properties `0x6600`–`0x67FF` are the provider's own: `SetProps` refuses them with `E_ACCESSDENIED`.
-- **`DeleteFolder` takes no flags.** `DEL_MESSAGES` and `DEL_FOLDERS` are refused as unknown, so a folder is emptied before it's deleted.
-- **Configuration properties:** `PR_PST_ENCRYPTION` (`0x67020003`: `0x80000000` none, `0x40000000` compressible, `0x20000000` high) is honoured when the file is made. A password (`PR_PST_PW_SZ_NEW`, `0x6704001E`) given then is set too, but logging on then needs it, and MSPST32 asks for it in a dialog. So `generate.py` fills the store first, logs off, and sets the password by configuring the service again, with the old password (empty) in `PR_PST_PW_SZ_OLD` (`0x6703001E`), as Change Password does.
+- Outlook 97's PSTs are ANSI only: `SetProps` refuses `PT_UNICODE` values with `MAPI_E_BAD_CHARWIDTH`.
+- The password's CRC is of its ANSI bytes, as typed: `café` is stored as the CRC of `63 61 66 E9`, its Windows-1252 bytes, with no change of case.
+- Properties `0x6600`–`0x67FF` are the provider's own: `SetProps` refuses them with `E_ACCESSDENIED`.
+- `DeleteFolder` takes no flags: `DEL_MESSAGES` and `DEL_FOLDERS` are refused as unknown, so a folder is emptied before it's deleted.
+- `PR_PST_ENCRYPTION` (`0x67020003`: `0x80000000` none, `0x40000000` compressible, `0x20000000` high) is honoured when the file is made. A password (`PR_PST_PW_SZ_NEW`, `0x6704001E`) given then is set too, but logging on then needs it, and MSPST32 asks for it in a dialog. So `generate.py` fills the store first, logs off, and sets the password by configuring the service again, with the old password (empty) in `PR_PST_PW_SZ_OLD` (`0x6703001E`), as Change Password does.
 
 ## The Inbox Repair Tool
 
@@ -73,5 +73,5 @@ swift build -c release
 
 What it showed is in the README's [Checking a file](../../README.md#checking-a-file), and its crash in [OutlookBugs.md](../../OutlookBugs.md). It also showed that:
 
-- **Its report has three outcomes**: no errors; "only minor inconsistencies", which it logs nothing for and leaves repair optional; and errors. Changing a recipient's name, so that a message's `PR_DISPLAY_TO` no longer matches it, is minor.
-- **It writes a log beside the file** (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes.
+- Its report has three outcomes: no errors; "only minor inconsistencies", which it logs nothing for and leaves repair optional; and errors. Changing a recipient's name, so that a message's `PR_DISPLAY_TO` no longer matches it, is minor.
+- It writes a log beside the file (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes.
