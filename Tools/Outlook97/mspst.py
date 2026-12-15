@@ -1,5 +1,5 @@
-"""Outlook 97's own Personal Folders provider, MSPST32.DLL 5.0.1457.3 from the Outlook 97 CD, run headless in
-WindowsHarness's x86 emulator (its realmapi.py), so PSTs can be made by the program that defined the format.
+"""Outlook 97's own Personal Folders provider, MSPST32.DLL 5.0.1457.3 from the Outlook 97 CD, run headless under
+WindowsHarness, so PSTs can be made by the program that defined the format.
 
 WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
 which has it installed. It needs the Outlook 97 CD image, which it finds as its own README says (OUTLOOK97_ISO).
@@ -54,8 +54,8 @@ MAPI_E_NOT_ENOUGH_MEMORY = 0x8007000E
 DUMP_LIMIT = 4096
 STORAGE_COMMIT = 9  # IStorage::Commit
 STGM_SHARE_EXCLUSIVE, STGM_TRANSACTED = 0x10, 0x10000
-# The time the compound file's storages are made and changed at (the harness takes this machine's time otherwise),
-# so the same message always makes the same .msg file: 1 January 1997 12:00 UTC.
+# The time the compound file's storages are made and changed at, whatever this machine's clock says, so the same
+# message always makes the same .msg file: 1 January 1997 12:00 UTC.
 MSG_STORAGE_TIME = 0x01BBF7DB_504DE000
 
 

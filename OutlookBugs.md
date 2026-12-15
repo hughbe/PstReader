@@ -2,7 +2,7 @@
 
 Bugs in Outlook's own PST code, found by comparing PstReader with it. PstReader doesn't copy them: each section says what PstReader does instead, and which test checks it.
 
-They were found with Outlook 97's Personal Folders provider running in WindowsHarness's x86 emulator, which began as the [OrgPlusChartReader](https://github.com/hughbe/OrgPlusChartReader) harness (see `Tools/Outlook97/README.md`), not in Outlook on Windows.
+They were found by running Outlook 97's Personal Folders provider and Inbox Repair Tool, from the Outlook 97 CD, with the scripts in [`Tools/Outlook97`](Tools/Outlook97/README.md).
 
 ## Outlook 97: a table whose row size is 0 crashes it
 
@@ -54,7 +54,7 @@ call  dword ptr [eax + 0xC]
 
 **What sets it off:** a `cbData` of 0x84 or 0x8D for the message class column (`0x001A001E`) of the receive folder table (`0x62B`), or for the display name column (`0x3001001E`) of the root folder's hierarchy table (`0x12D`), with the block's CRC recomputed.
 
-**What happens:** a write to whatever address the overwritten pointer holds. In the emulator that was an unmapped address and the program crashed; on Windows it could just as well corrupt memory silently.
+**What happens:** a write to whatever address the overwritten pointer holds. The program crashes if nothing is mapped there, and memory is silently corrupted if something is.
 
 **What PstReader does:** it reads the cell as a 4-byte HNID, as MSPST32 does in tables it reads later, and reads the file normally. `StructureDamageTests.testOversizedStringColumnIsReadAsAnHnid` checks this.
 
@@ -76,8 +76,29 @@ call  dword ptr [eax + 0xC]
 
 **What goes wrong:** MSPST32 allocates `lcbTotal` bytes for the value and copies each data block's contents in. When `lcbTotal` is more than the blocks hold, it copies past the end of the last block's data, returning that block's padding and trailer, and then leaves the rest of the buffer as it was allocated.
 
-**What sets it off:** an XBLOCK or XXBLOCK whose `lcbTotal` is more than its data blocks hold, with the block's CRC recomputed. A large attachment or body is the usual victim. (In the emulator, an `lcbTotal` above a few megabytes made the value disappear instead, because the emulated heap couldn't allocate it.)
+**What sets it off:** an XBLOCK or XXBLOCK whose `lcbTotal` is more than its data blocks hold, with the block's CRC recomputed. A large attachment or body is the usual victim.
 
 **What happens:** the value is returned with the right length, but its end is the block trailer followed by whatever was in that heap memory before.
 
-**What PstReader does:** up to what the tree's blocks could hold, the value is `lcbTotal` bytes with zeros after the data. More than that is an error (`invalidLcbTotal`); before, PstReader produced up to 4 GB of zeros. `StructureDamageTests.testDataTreeLongerThanItsBlocksIsZeroFilled` and `testDataTreeLongerThanItsBlocksCouldHoldIsAnError` check this.
+**What PstReader does:** up to what the tree's blocks could hold, the value is `lcbTotal` bytes with zeros after the data. More than that is an error (`invalidLcbTotal`). `StructureDamageTests.testDataTreeLongerThanItsBlocksIsZeroFilled` and `testDataTreeLongerThanItsBlocksCouldHoldIsAnError` check this.
+
+## Outlook 97's Inbox Repair Tool: a subnode block with too many entries crashes it
+
+**Where:** `SCANPST.EXE` 5.0.1457.3, Outlook 97's Inbox Repair Tool, at offset `0x13CFC` in its image. It has its own PST code; it doesn't use MSPST32.
+
+**What goes wrong:** to check a node's subnode BTree, the Inbox Repair Tool reads each SLBLOCK into a buffer in its own data section, at `0x447F00`, and walks its `cEnt` entries ([MS-PST] 2.2.2.8.3.3.1), without checking `cEnt` against the size of the block:
+
+```nasm
+mov   ax, word ptr [ebp + 2]      ; cEnt
+...
+lea   eax, [ebp + 4]              ; rgentries
+mov   dword ptr [esp + 0x18], eax
+...
+cmp   dword ptr [eax], ecx        ; each entry's nid, past the end of the block, and then of the image
+```
+
+**What sets it off:** an SLBLOCK whose `cEnt` is far more than its entries, with the block's CRC recomputed. An ANSI SLBLOCK of 16 bytes holds one entry; a `cEnt` of `0x3D01` claims 15,617.
+
+**What happens:** it reads past the end of its image, at `0x455000`, and crashes with an access violation, before writing anything. It was run on 2,250 damaged copies of the Outlook 97 sample files (`Tools/Outlook97/scanpst.py compare`), and crashed on 3, each an SLBLOCK with its `cEnt`'s high byte changed. It gave up with "An error has occurred which caused the scan to be stopped" on 3 more, all with damaged internal blocks, without crashing.
+
+**What PstReader does:** it opens the file and lists every message. The message reads its own values, and its `propertiesError`, `recipientsError` and `attachmentsError` say why its subnodes can't be read. `FileCheck` reports the block. `StructureDamageTests.testSubnodeBlockWithTooManyEntries` checks this.

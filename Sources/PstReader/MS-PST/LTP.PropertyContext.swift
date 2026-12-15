@@ -232,7 +232,7 @@ public struct PropertyContext: LTPContext, Sendable {
             let hnid = property.dwValueHnid
             if hnid.hidType == .hid {
                 // A zero-length value is stored as a zero HID; the property still exists.
-                if try hnid.hid.hidIndex == 0 {
+                if try hnid.hid.isEmpty {
                     return true
                 }
 
@@ -417,7 +417,7 @@ public struct PropertyContext: LTPContext, Sendable {
             return try readData { (dataStream, count) in try RuleAction(dataStream: &dataStream, standard: true) }
         case .binary:
             // A zero-length value is stored as a zero HID; the property still exists.
-            if property.dwValueHnid.hidType == .hid, try property.dwValueHnid.hid.hidIndex == 0 {
+            if property.dwValueHnid.hidType == .hid, try property.dwValueHnid.hid.isEmpty {
                 return Data()
             }
 

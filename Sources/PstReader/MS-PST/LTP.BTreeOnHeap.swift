@@ -48,7 +48,7 @@ internal extension LTP {
             var positions: [(hid: HID, offset: Int)] = []
             func readBTHIndexHelper(hid: HID, level: UInt8, bthList: inout [T]) throws {
                 // An empty BTH has hidRoot set to zero. [MS-PST] 2.3.2.1
-                if hid.hidIndex == 0 {
+                if hid.isEmpty {
                     return
                 }
 
@@ -88,7 +88,7 @@ internal extension LTP {
                     for i in 0..<recCount {
                         try dataStream.seek(to: start + i * recordSize)
                         let intermediate = try IntermediateBTH(dataStream: &dataStream, cbKey: sizes.cbKey, type: heapOnNode.type)
-                        if intermediate.hidNextLevel.hidIndex == 0 {
+                        if intermediate.hidNextLevel.isEmpty {
                             try ndb.recover(.emptyIndexRecord, by: .leftOut)
                             continue
                         }

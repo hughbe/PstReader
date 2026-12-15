@@ -1,6 +1,6 @@
 # Outlook 97 samples
 
-`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97`, one feature each, with Outlook 97's own Personal Folders provider: `MSPST32.DLL` 5.0.1457.3 from the Outlook 97 CD. It runs headless in the x86 emulator of WindowsHarness, through Windows Messaging's own `MAPI32.DLL` (the harness's `realmapi.py`). `Outlook97Tests.swift` checks that PstReader reads back exactly what each recipe wrote.
+`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97`, one feature each, with Outlook 97's own Personal Folders provider: `MSPST32.DLL` 5.0.1457.3 from the Outlook 97 CD. It runs headless under WindowsHarness, through Windows Messaging's own `MAPI32.DLL`. `Outlook97Tests.swift` checks that PstReader reads back exactly what each recipe wrote.
 
 ## Running it
 
@@ -54,3 +54,24 @@ The first command makes every sample, in under a minute; the second makes only t
 - **Provider IDs are off limits.** Properties `0x6600`–`0x67FF` are the provider's own: `SetProps` refuses them with `E_ACCESSDENIED`.
 - **`DeleteFolder` takes no flags.** `DEL_MESSAGES` and `DEL_FOLDERS` are refused as unknown, so a folder is emptied before it's deleted.
 - **Configuration properties:** `PR_PST_ENCRYPTION` (`0x67020003`: `0x80000000` none, `0x40000000` compressible, `0x20000000` high) is honoured when the file is made. A password (`PR_PST_PW_SZ_NEW`, `0x6704001E`) given then is set too, but logging on then needs it, and MSPST32 asks for it in a dialog. So `generate.py` fills the store first, logs off, and sets the password by configuring the service again, with the old password (empty) in `PR_PST_PW_SZ_OLD` (`0x6703001E`), as Change Password does.
+
+## The Inbox Repair Tool
+
+`scanpst.py` runs Outlook 97's Inbox Repair Tool, `SCANPST.EXE` 5.0.1457.3 from the CD's `Office/WMS/WinNT`, the same way. It has its own PST code, not MSPST32's. The script drives its dialogs as a user would: it enters the file's path, presses Start, reads the report and, if asked, presses Repair. A scan takes about half a second.
+
+```bash
+../../../WindowsHarness/.venv/bin/python -I scanpst.py scan ../../Tests/PstReaderTests/Resources/outlook97/outlook97_zero_row_size.pst
+```
+
+`compare` makes damaged copies of each sample, each with one byte of a block or B-tree page changed and its CRC recomputed, and records what the Inbox Repair Tool and `pstinspect` find in each. `summary` counts them. The copies aren't kept: `copy` makes any one of them again from its seed file and index.
+
+```bash
+swift build -c release
+../../../WindowsHarness/.venv/bin/python -I scanpst.py compare ../../.build/release/pstinspect ../../Tests/PstReaderTests/Resources/outlook97 /tmp/scanpst --per-seed 150
+../../../WindowsHarness/.venv/bin/python -I scanpst.py summary /tmp/scanpst
+```
+
+What it showed is in the README's [Checking a file](../../README.md#checking-a-file), and its crash in [OutlookBugs.md](../../OutlookBugs.md). It also showed that:
+
+- **Its report has three outcomes**: no errors; "only minor inconsistencies", which it logs nothing for and leaves repair optional; and errors. Changing a recipient's name, so that a message's `PR_DISPLAY_TO` no longer matches it, is minor.
+- **It writes a log beside the file** (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes.

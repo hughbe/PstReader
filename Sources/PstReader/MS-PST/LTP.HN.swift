@@ -74,36 +74,41 @@ public struct Heap: Sendable {
         /// The block's page map ([MS-PST] 2.3.1.5): its allocation and free counts, and where each allocation
         /// starts.
         public let pageMap: HNPAGEMAP
+        /// Where the page map starts: the header's ibHnpm ([MS-PST] 2.3.1.2 to 2.3.1.4). The heap's allocations come
+        /// before it, tightly packed ([MS-PST] 2.6.2.1.3).
+        public let ibHnpm: UInt16
 
         // In first block only
         public let bClientSig: ClientSignature?
         public let hidUserRoot: HID?
         
-        init(index: Int, buffer: [UInt8], pageMap: HNPAGEMAP, bClientSig: ClientSignature, hidUserRoot: HID) {
+        init(index: Int, buffer: [UInt8], pageMap: HNPAGEMAP, ibHnpm: UInt16, bClientSig: ClientSignature, hidUserRoot: HID) {
             self.index = index
             self.buffer = buffer
             self.rgbidAlloc = pageMap.rgibAlloc
             self.pageMap = pageMap
+            self.ibHnpm = ibHnpm
             self.bClientSig = bClientSig
             self.hidUserRoot = hidUserRoot
         }
         
-        /// A block with a page map made from its allocations, with no freed items.
+        /// A block with a page map made from its allocations, with no freed items, just after them.
         init(index: Int, buffer: [UInt8], rgbidAlloc: [UInt16], bClientSig: ClientSignature, hidUserRoot: HID) {
             let pageMap = HNPAGEMAP(cAlloc: UInt16(max(rgbidAlloc.count - 1, 0)), cFree: 0, rgibAlloc: rgbidAlloc)
-            self.init(index: index, buffer: buffer, pageMap: pageMap, bClientSig: bClientSig, hidUserRoot: hidUserRoot)
+            self.init(index: index, buffer: buffer, pageMap: pageMap, ibHnpm: rgbidAlloc.last ?? 0, bClientSig: bClientSig, hidUserRoot: hidUserRoot)
         }
 
-        /// A block with a page map made from its allocations, with no freed items.
+        /// A block with a page map made from its allocations, with no freed items, just after them.
         init(index: Int, buffer: [UInt8], rgbidAlloc: [UInt16]) {
-            self.init(index: index, buffer: buffer, pageMap: HNPAGEMAP(cAlloc: UInt16(max(rgbidAlloc.count - 1, 0)), cFree: 0, rgibAlloc: rgbidAlloc))
+            self.init(index: index, buffer: buffer, pageMap: HNPAGEMAP(cAlloc: UInt16(max(rgbidAlloc.count - 1, 0)), cFree: 0, rgibAlloc: rgbidAlloc), ibHnpm: rgbidAlloc.last ?? 0)
         }
 
-        init(index: Int, buffer: [UInt8], pageMap: HNPAGEMAP) {
+        init(index: Int, buffer: [UInt8], pageMap: HNPAGEMAP, ibHnpm: UInt16) {
             self.index = index
             self.buffer = buffer
             self.rgbidAlloc = pageMap.rgibAlloc
             self.pageMap = pageMap
+            self.ibHnpm = ibHnpm
             self.bClientSig = nil
             self.hidUserRoot = nil
         }
@@ -121,7 +126,7 @@ public struct Heap: Sendable {
                 try bufferDataStream.seek(to: Int(header.ibHnpm))
                 let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
-                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap, bClientSig: header.bClientSig, hidUserRoot: header.hidUserRoot)
+                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap, ibHnpm: header.ibHnpm, bClientSig: header.bClientSig, hidUserRoot: header.hidUserRoot)
                 blocks.append(block)
             }
             // Blocks 8, 136, then every 128th contains a HNBITMAPHDR
@@ -130,7 +135,7 @@ public struct Heap: Sendable {
                 try bufferDataStream.seek(to: Int(header.ibHnpm))
                 let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
-                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap)
+                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap, ibHnpm: header.ibHnpm)
                 blocks.append(block)
             }
             // All other blocks contain a HNPAGEHDR
@@ -139,7 +144,7 @@ public struct Heap: Sendable {
                 try bufferDataStream.seek(to: Int(header.ibHnpm))
                 let pageMap = try HNPAGEMAP(dataStream: &bufferDataStream)
 
-                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap)
+                let block = HNDataBlock(index: entry.offset, buffer: entry.element, pageMap: pageMap, ibHnpm: header.ibHnpm)
                 blocks.append(block)
             }
         }
@@ -161,7 +166,9 @@ public struct Heap: Sendable {
         let block = blocks[blockIndex]
         let start = Int(block.rgbidAlloc[index - 1])
         let end = Int(block.rgbidAlloc[index])
-        guard start <= end, end <= block.buffer.count else {
+        // An allocation can't run into the page map after it ([MS-PST] 2.6.2.1.3). Outlook 97's MSPST32 gives
+        // MAPI_E_CORRUPT_STORE for a value that does.
+        guard start <= end, end <= block.buffer.count, end <= Int(block.ibHnpm) else {
             throw PstReadError.invalidHid(hidBlockIndex: hid.hidBlockIndex, hidIndex: hid.hidIndex)
         }
 
@@ -177,7 +184,7 @@ public struct Heap: Sendable {
     
     /// The size of the allocation the HID refers to; zero for the empty HID.
     func getSize(hid: HID) throws -> UInt16 {
-        if hid.hidIndex == 0 {
+        if hid.isEmpty {
             return 0
         }
 
@@ -190,7 +197,7 @@ public struct Heap: Sendable {
         // NID of a subnode.
         if hnid.wValue1 & 0x1F == NIDType.hid.rawValue {
             let hid = try hnid.hid
-            if hid.hidIndex == 0 {
+            if hid.isEmpty {
                 return nil
             }
             

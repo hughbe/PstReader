@@ -378,11 +378,13 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
   - every PC value and table cell is read, and every value stored in a subnode finds it;
   - every property's type is one [MS-OXCDATA] defines;
   - every named property ID (0x8000 or more) in a PC, or in a table column a row has a value in, has an entry in the Name-to-ID-Map ([MS-PST] 2.4.2.2, 2.4.7), as MsgReader's check requires of a .msg file's named property mapping. Aspose.Email breaks this rule: in its three sample files, 2,415 values on messages and in contents tables have IDs past the end of their maps;
-  - heap page maps, and values of fixed-size types longer than 4 bytes are in allocations of their size;
+  - heap page maps: each allocation inside its block, and the page map just after the last one, at an even offset ([MS-PST] 2.6.2.1.3), where every writer puts it;
+  - values of fixed-size types longer than 4 bytes are in allocations of their size;
   - BTHs: keys in order, allocations holding whole records, no index record pointing nowhere, and no levels in an empty one;
   - table columns: in tag order, the size their type needs, inside their part of the row, not overlapping, each with its own Cell Existence bit, and `PidTagLtpRowId` and `PidTagLtpRowVer` where they must be, as PtypInteger32;
   - the Cell Existence Block's size, the row matrix holds whole rows, and the deprecated `hidIndex` is zero;
-  - each row index entry gives its own row, and that row has a `PidTagLtpRowId` cell holding the entry's ID.
+  - each row index entry gives its own row, and that row has a `PidTagLtpRowId` cell holding the entry's ID;
+  - each hierarchy, contents, FAI contents, recipient and attachment table has the columns MS-PST requires of its kind of table ([MS-PST] 2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.5.3.1, 2.4.6.1.1).
 - **The messaging layer** ([MS-PST] 2.4, 2.7):
   - the nodes every file must have, and the message store's required properties, their types, and the folders its entry IDs name;
   - each folder's and message's parent is a folder, and other nodes have none;
@@ -397,6 +399,7 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 - MS-PST 2.4.5.1.1 lists `PidTagMessageStatus` as a property every message has, but 2.5.2.3 and 2.5.3.1 say to read it from the folder's contents table, and Outlook stores it only there.
 - MS-PST 2.4.5.3 says every message has a recipient table, but Outlook writes none for a message without recipients.
 - Outlook leaves a contents table column for a named property ID its Name-to-ID-Map doesn't have, with no value in any row, as in `Outlook98Backup.pst` and the EDRM Enron `sample.pst`. Such a column isn't listed; one that a row has a value in is.
+- MS-PST's lists of a table's columns include ones Outlook 2000 and 2003 added, such as the replication columns (`0x0E30`, `0x0E33`, `0x0E34`, `0x0E38`) and a hierarchy table's `PidTagContainerClass`, which files from Outlook 97 to 2002 don't have. Only the columns every version writes are required: they're the ones Outlook 97's Inbox Repair Tool requires, and every sample file has them.
 
 **Compared with Outlook 97.** The check was run on 4,000 copies of 16 PSTs, each with one random change inside a real structure and its CRCs recomputed, and so was MSPST32:
 
@@ -409,9 +412,21 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 | Refused the file | 572 | 571 |
 | Crashed | 14 | 14 |
 
-The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and PstReader now does too; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
+The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and so does PstReader; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
 
 The one refusal it doesn't report is a change to the stored password, which MSPST32 rightly asks for. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
+
+**Compared with Outlook 97's Inbox Repair Tool.** `SCANPST.EXE` has its own PST code. It was run, with `Tools/Outlook97/scanpst.py`, on 2,250 copies of the 15 Outlook 97 sample files, each with one byte of a block or B-tree page changed and its CRC recomputed:
+
+| | Copies |
+|---|---|
+| Neither found anything | 640 |
+| Both found something | 1,466 |
+| Only the check found something | 73 |
+| Only the Inbox Repair Tool found something | 65 |
+| The Inbox Repair Tool stopped or crashed | 6 |
+
+In 2,072 copies, PstReader's recovery found the same folders and items as the Inbox Repair Tool. What only the check finds are rules the Inbox Repair Tool doesn't enforce, such as a table's deprecated `hidIndex` and the Name-to-ID-Map. The check also enforces the structural rules that only the Inbox Repair Tool found broken: a zero `hidIndex` in an HID that isn't all zero, a page map that isn't just after the allocations, and a table's required columns. The Inbox Repair Tool also checks rules of Outlook's messaging layer that MS-PST doesn't give, and the check doesn't: the receive folder table's message classes, a message's `PidTagDisplayTo`, `PidTagDisplayCc` and `PidTagDisplayBcc` against its recipients (a change it calls "minor"), and its flags against its attachments. Its crashes are in [OutlookBugs.md](OutlookBugs.md).
 
 The check also compares a row's subject with its message's without the prefix marker ([MS-PST] 2.5.3.1.1.1), since some tables leave the marker out. It leaves out `PidTagLtpRowId` and `PidTagLtpRowVer`, which belong to the row, not the object.
 
@@ -462,7 +477,9 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 - **Removed:** an attachment's and an embedded message's PidTagEntryId. An embedded message's PidTagAttachDataObject (`attachDataObject`) is nil: use `getEmbeddedMessage()`, or `properties.location(id:)` for its bytes.
 - **Added:** each recipient's PidTagRowid and PidTagInstanceKey.
 - **`PropertiesReader.isCalculated(id:)`** is also true for a stored property PstReader doesn't list.
-- **`FileCheck.Kind.unmappedNamedProperty`** is new, for a named property ID the Name-to-ID-Map has no entry for. A `switch` over `FileCheck.Kind` without a `default` needs a case for it.
+- **`FileCheck.Kind`** has three new cases: `unmappedNamedProperty`, for a named property ID the Name-to-ID-Map has no entry for; `misplacedPageMap`, for a heap page map that isn't just after its allocations; and `missingColumn`, for a table without a column MS-PST requires. A `switch` over `FileCheck.Kind` without a `default` needs cases for them.
+- **Only an HID that is all zero is empty.** One whose `hidIndex` is 0 but whose `hidBlockIndex` isn't is invalid: reading it throws `invalidHid`, as MSPST32 gives `MAPI_E_CORRUPT_DATA` for it. `HID.isEmpty` says which is which.
+- **A heap allocation can't run into the page map after it.** Reading one throws `invalidHid`, as MSPST32 gives `MAPI_E_CORRUPT_STORE`. `HNDataBlock.ibHnpm` says where the page map is.
 
 2.2.0 also adds `attachment(contentId:)`, `attachment(url:baseURL:)` and `security` to messages (see [Inline images and signed messages](#inline-images-and-signed-messages)). It requires SwiftMAPI 2.5.0.
 
