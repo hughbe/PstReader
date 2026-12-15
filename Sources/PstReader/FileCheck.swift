@@ -110,6 +110,9 @@ public struct FileCheck: Sendable {
         case missingSubnode(NID)
         /// A property MS-PST requires isn't stored ([MS-PST] 2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1).
         case missingProperty
+        /// A named property ID (0x8000 or more) that the named property map has no entry for ([MS-PST] 2.4.2.2,
+        /// 2.4.7), in a property context or a table's columns. MsgReader's check reports the same in a .msg file.
+        case unmappedNamedProperty
         /// An entry ID in the message store doesn't refer to a folder in this file ([MS-PST] 2.4.3.2).
         case unresolvedEntryId
         /// A message store property is stored with a type other than the one [MS-PST] 2.4.3.1 or [MS-OXPROPS]
@@ -256,6 +259,8 @@ public struct FileCheck: Sendable {
                 return "2.7.1"
             case .missingSubnode:
                 return "2.4.5.3, 2.4.6.1.3"
+            case .unmappedNamedProperty:
+                return "2.4.2.2, 2.4.7"
             case .missingProperty:
                 return "2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1"
             case .unresolvedEntryId:
@@ -383,6 +388,8 @@ private final class Checker {
     private var blocks: [UInt64: BlockEntry] = [:]
     /// How many references to each block were found, by BID without its reserved bit.
     private var references: [UInt64: Int] = [:]
+    /// The named property map, read once, or nil when it's missing or can't be read, which the map check reports.
+    private lazy var namedPropertyMap: NamedPropertyMap? = nodes[NamedPropertyMap.nid.rawValue] == nil ? nil : try? NamedPropertyMap(ndb: ndb)
 
     init(_ ndb: NodeDatabase) {
         self.ndb = ndb
@@ -868,6 +875,7 @@ private final class Checker {
                 checkBTH(header: userRoot, keys: context.records.map { UInt32($0.wPropId) }, in: context.heap, at: location)
             }
             checkValueSizes(context, at: location)
+            checkNamedPropertyIds(context.records.map(\.wPropId), at: location)
             readProperties(context.properties, at: location)
         case .tableContext:
             guard let table = reading(location, { try TableContext(ndb, nid: nid, in: subnodes) }) else {
@@ -881,7 +889,9 @@ private final class Checker {
             }
             let hasRowIdColumn = table.columns.contains { $0.tag.id == 0x67F2 }
             var positions = Set<UInt32>()
+            var valued = Set<UInt16>()
             for (index, row) in rows.enumerated() {
+                valued.formUnion(row.properties.propertyIds)
                 if !positions.insert(row.rowIndex.dwRowIndex).inserted {
                     add(.rowReused(dwRowIndex: row.rowIndex.dwRowIndex), at: location, row: index)
                 }
@@ -895,8 +905,23 @@ private final class Checker {
                 }
                 readProperties(row.properties, at: location, row: index)
             }
+            // Outlook leaves a contents table column for a named property ID its map doesn't have, with no value in
+            // any row, as in Outlook98Backup.pst and the EDRM Enron sample. So a column is checked only if a row has a
+            // value in it.
+            checkNamedPropertyIds(table.columns.map(\.tag.id).filter(valued.contains), at: location)
         case .none:
             break
+        }
+    }
+
+    /// [MS-PST] 2.4.2.2, 2.4.7: a property ID of 0x8000 or more is a named property's, which the named property map
+    /// names by the entry at its index from 0x8000. MsgReader checks the same in a .msg file's named property mapping.
+    func checkNamedPropertyIds(_ ids: [UInt16], at location: FileCheck.Location) {
+        guard let map = namedPropertyMap else {
+            return
+        }
+        for id in ids where id >= 0x8000 && map.entry(for: id) == nil {
+            add(.unmappedNamedProperty, at: location, property: id)
         }
     }
 
