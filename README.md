@@ -127,8 +127,8 @@ PstReader checks these as it reads a file ([MS-PST] sections 2.2.2.6–2.2.2.8):
 - The header's `dwCRCPartial` and, in Unicode files, `dwCRCFull`.
 - That the file is at least as long as the header's `ibFileEof`, and that its `fAMapValid` is one of the values MS-PST defines.
 - The first PMap's trailer, at `0x4600` ([MS-PST] 2.2.2.7.3), unless `fAMapValid` says the maps aren't valid: MSPST32 refuses the file otherwise. PstReader doesn't use the PMap, and checks only the first, as MSPST32 does; `FileCheck` checks them all.
-- Each node and block BTree page's CRC, and its header: `cbEnt` must hold an entry, `cEntMax` must be the number of entries of that size the page holds, and `cEnt` can't be more ([MS-PST] 2.2.2.7.7.1).
-- Each block's trailer: its `cb` and `bid` must be the block's, and its `dwCRC` must match the block's data.
+- Each node and block BTree page's CRC and signature ([MS-PST] 5.5), and its header: `cbEnt` must hold an entry, `cEntMax` must be the number of entries of that size the page holds, and `cEnt` can't be more ([MS-PST] 2.2.2.7.7.1).
+- Each block's trailer: its `cb` and `bid` must be the block's, its `wSig` must be the signature of its offset and BID, and its `dwCRC` must match the block's data.
 
 #### What a damaged part loses
 
@@ -170,7 +170,7 @@ Where a structure is wrong but its block's CRC is right, PstReader reads it as M
 
 - MSPST32 also rejects a branch page entry whose child page has a `cLevel` that isn't below its own. PstReader doesn't, because Aspose.Email writes files like this (`destination.pst` has a level-3 page below a level-2 one) with intact entries.
 - When MSPST32 opens a file that lacks some default folders, such as Inbox or Sent Items, it creates them. PstReader only reads, so it reports such a file as it is.
-- MSPST32 also rejects a page whose trailer has a different BID from the header or parent page entry that points to it. PstReader only checks pages' CRCs, because Aspose.Email writes files like this: when it rewrites a page, it leaves the old BID in whatever points to it. The pages are otherwise intact.
+- MSPST32 also rejects a page whose trailer has a different BID from the header or parent page entry that points to it. PstReader only checks pages' CRCs and signatures, because Aspose.Email writes files like this: when it rewrites a page, it leaves the old BID in whatever points to it. The pages are otherwise intact. `FileCheck` reports them.
 - MSPST32 reads some folders when it logs on, so in some files it rejects a damaged hierarchy table that PstReader only reports in `subfoldersError`.
 - MSPST32 allocates space in some files as it opens them, and then checks the AMap it allocates from, and some of the PMap's bits. A damaged AMap trailer, or an AMap that doesn't mark itself allocated, makes it refuse such a file. Which files it does this for, and which PMap bits it checks, depend on what it writes, so PstReader, which only reads, doesn't check the AMaps when opening a file. `FileCheck` does.
 - MSPST32 opens a file whose `fAMapValid` isn't one MS-PST defines. PstReader doesn't, as MS-PST says it MUST be one; `.recover` opens it, taking the AMaps as invalid.
@@ -379,7 +379,8 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 
 - The node database ([MS-PST] 2.2):
   - every page's and block's CRC, signature and trailer;
-  - BTree pages: keys in order, inside their parent's range and not repeated, each page one level below its parent, and none reached twice;
+  - BTree pages: keys in order, inside their parent's range and not repeated, each page one level below its parent, and none reached twice. Each page's trailer gives the BID that the header or parent page entry pointing to it gives, as MSPST32 requires ([MS-PST] 2.2.2.7.1);
+  - no NBT entry, BBT entry or block trailer has a BID with its reserved bit set ([MS-PST] 2.2.2.2). MSPST32 ignores the bit in an NBT entry, but can't find a block whose BBT entry has it. Outlook sets the bit in some of the BIDs that XBLOCKs, XXBLOCKs and SLBLOCKs hold, and in about half of its page BIDs (it counts page BIDs up one at a time), so those aren't checked;
   - pages and blocks inside the file, not overlapping;
   - every reference to a block finds it, and each block's reference count is one for its BBT entry plus one for each reference, with none left unreferenced;
   - data trees hold the `lcbTotal` they give, an XXBLOCK's entries are XBLOCKs, and no subnode BTree holds itself;
@@ -444,7 +445,7 @@ The one refusal it doesn't report is a change to the stored password, which MSPS
 | Only the Inbox Repair Tool found something | 65 |
 | The Inbox Repair Tool stopped or crashed | 6 |
 
-In 2,072 copies, PstReader's recovery found the same folders and items as the Inbox Repair Tool. What only the check finds are rules the Inbox Repair Tool doesn't enforce, such as a table's deprecated `hidIndex` and the Name-to-ID-Map. The check also enforces the structural rules that only the Inbox Repair Tool found broken: a zero `hidIndex` in an HID that isn't all zero, a page map that isn't just after the allocations, and a table's required columns. The Inbox Repair Tool also checks rules of Outlook's messaging layer that MS-PST doesn't give, and the check doesn't: the receive folder table's message classes, a message's `PidTagDisplayTo`, `PidTagDisplayCc` and `PidTagDisplayBcc` against its recipients (a change it calls "minor"), and its flags against its attachments. Its crashes are in [OutlookBugs.md](OutlookBugs.md).
+In 2,072 copies, PstReader's recovery found the same folders and items as the Inbox Repair Tool. What only the check finds are rules the Inbox Repair Tool doesn't enforce, such as a table's deprecated `hidIndex` and the Name-to-ID-Map. The check also enforces the structural rules that only the Inbox Repair Tool found broken: a zero `hidIndex` in an HID that isn't all zero, a page map that isn't just after the allocations, a table's required columns, a BTree page whose trailer gives a different BID from its parent page's entry, and a block BID with its reserved bit set. The Inbox Repair Tool also checks rules of Outlook's messaging layer that MS-PST doesn't give, and the check doesn't: the receive folder table's message classes, a message's `PidTagDisplayTo`, `PidTagDisplayCc` and `PidTagDisplayBcc` against its recipients (a change it calls "minor"), and its flags against its attachments. Its crashes are in [OutlookBugs.md](OutlookBugs.md).
 
 The check also compares a row's subject with its message's without the prefix marker ([MS-PST] 2.5.3.1.1.1), since some tables leave the marker out. It leaves out `PidTagLtpRowId` and `PidTagLtpRowVer`, which belong to the row, not the object.
 

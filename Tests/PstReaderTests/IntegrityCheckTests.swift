@@ -62,6 +62,34 @@ final class IntegrityCheckTests: XCTestCase {
         XCTAssertNotNil(try PstFile(data: data, options: .skipIntegrityChecks).rootFolder)
     }
 
+    /// [MS-PST] 2.2.2.7.1, 5.5: a page's wSig is the signature of its offset and BID, and MSPST32 refuses a file
+    /// with a page whose wSig is wrong. The CRC doesn't cover the trailer, so it still matches.
+    func testPageWithTheWrongSignatureIsRejected() throws {
+        // An ANSI PAGETRAILER is ptype (1), ptypeRepeat (1), wSig (2), bid (4), dwCRC (4), at 500.
+        let data = try damaged { $0[26624 + 502] ^= 0x01 }
+        assertThrows(try PstFile(data: data)) {
+            if case let .invalidPage(bid, offset) = $0 { return bid == 121 && offset == 26624 }
+            return false
+        }
+        XCTAssertNotNil(try PstFile(data: data, options: .skipIntegrityChecks).rootFolder)
+    }
+
+    /// [MS-PST] 2.2.2.8.1, 5.5: a block's wSig is the signature of its offset and BID. As with MSPST32, a block
+    /// whose wSig is wrong can't be read.
+    func testBlockWithTheWrongSignatureIsCaught() throws {
+        let ndb = try PstFile(data: try getData(name: "outlook97_attachments")).nodeDatabase
+        let block = try XCTUnwrap(try ndb.block(BID(rawValue: 0x1A8, type: .ansi)))
+        // An ANSI BLOCKTRAILER is cb (2), wSig (2), bid (4), dwCRC (4), at the end of the block's 64-byte units.
+        let trailer = Int(block.offset) + (block.size + 12 + 63) / 64 * 64 - 12
+        let data = try damaged { $0[trailer + 2] ^= 0x01 }
+
+        let inbox = try folder(nid: 0x8082, in: try PstFile(data: data))
+        guard case PstReadError.invalidBlock(bid: 0x1A8, offset: 24704) = try XCTUnwrap(inbox.propertiesError) else {
+            return XCTFail("Unexpected error: \(String(describing: inbox.propertiesError))")
+        }
+        XCTAssertEqual("Inbox", try folder(nid: 0x8082, in: try PstFile(data: data, options: .skipIntegrityChecks)).displayName)
+    }
+
     private func topOfPersonalFolders(_ pst: PstFile) throws -> PstFile.Folder {
         return try XCTUnwrap(try pst.getRootFolder().children.first { $0.displayName == "Top of Personal Folders" })
     }

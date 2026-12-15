@@ -170,6 +170,78 @@ final class FileCheckTests: XCTestCase {
         XCTAssertEqual(problems, [FileCheck.Problem(.notZero(field: "nidParent", value: 0x122), at: .node(NID(rawValue: 0x21)))])
     }
 
+    /// [MS-PST] 2.2.2.7.1: a BTree page's trailer gives the page's BID, the one its parent page's entry gives.
+    /// MSPST32 refuses a file where they differ, from either side. PstReader reads it.
+    func testPageBidDiffersFromItsParentEntry() throws {
+        let original = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let root = ndb.header.root.BREFNBT
+        let rootPage = try ndb.page(offset: root.ib, bid: root.bid, ptype: .nodeBTree)
+        guard case let .intermediate(entries) = rootPage.entries else {
+            return XCTFail("The NBT's root is a leaf")
+        }
+        let child = entries[0].BREF
+        let expected = [FileCheck.Problem(.pageBidDiffers(inTrailer: child.bid.rawValue, inReference: 0x7F), at: .page(offset: child.ib.rawValue))]
+
+        // An ANSI BTENTRY is btkey (4), then a BREF: bid (4), ib (4).
+        var parentChanged = original
+        try patchPage(&parentChanged, pageOffset: Int(root.ib.rawValue), at: 4, [0x7F, 0, 0, 0])
+        XCTAssertEqual(try FileCheck(data: Data(parentChanged)).problems, expected)
+        XCTAssertNoThrow(try PstFile(data: Data(parentChanged)).getRootFolder())
+
+        // An ANSI PAGETRAILER is ptype (1), ptypeRepeat (1), wSig (2), bid (4), dwCRC (4), at 500. wSig is the
+        // signature of the page's offset and BID, and the CRC doesn't cover the trailer.
+        var trailerChanged = original
+        let wSig = ndb.signature(ib: child.ib.rawValue, bid: 0x7F)
+        trailerChanged.replaceSubrange(Int(child.ib.rawValue) + 502 ..< Int(child.ib.rawValue) + 508, with: [UInt8(wSig & 0xFF), UInt8(wSig >> 8), 0x7F, 0, 0, 0])
+        XCTAssertEqual(try FileCheck(data: Data(trailerChanged)).problems, [FileCheck.Problem(.pageBidDiffers(inTrailer: 0x7F, inReference: child.bid.rawValue), at: .page(offset: child.ib.rawValue))])
+    }
+
+    /// [MS-PST] 2.2.2.2: writers set a BID's reserved bit to zero. MSPST32 ignores the bit in an NBT entry, and so
+    /// does PstReader.
+    func testReservedBitInAnNBTEntry() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let bid = try XCTUnwrap(try ndb.node(NID(rawValue: 0x21))).dataBid
+        let (pageOffset, entry) = try leafEntry(ndb, root: ndb.header.root.BREFNBT, ptype: .nodeBTree, key: 0x21)
+        // An ANSI NBTENTRY is nid, bidData, bidSub and nidParent, 4 bytes each.
+        try patchPage(&bytes, pageOffset: pageOffset, at: entry + 4, withUnsafeBytes(of: UInt32(bid.rawValue | 1).littleEndian, Array.init))
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems, [FileCheck.Problem(.reservedBitSet(field: "NBTENTRY.bidData", bid: bid.rawValue | 1), at: .node(NID(rawValue: 0x21)))])
+    }
+
+    /// [MS-PST] 2.2.2.2: a block whose BBT entry has the reserved bit set can't be found, by MSPST32 or by
+    /// PstReader.
+    func testReservedBitInABBTEntry() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let bid = try XCTUnwrap(try ndb.node(NID(rawValue: 0x21))).dataBid
+        let (pageOffset, entry) = try leafEntry(ndb, root: ndb.header.root.BREFBBT, ptype: .blockBTree, key: bid.rawValue)
+        // An ANSI BBTENTRY is BREF (8), cb (2), cRef (2), and a BREF is bid (4), ib (4).
+        try patchPage(&bytes, pageOffset: pageOffset, at: entry, withUnsafeBytes(of: UInt32(bid.rawValue | 1).littleEndian, Array.init))
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.reservedBitSet(field: "BBTENTRY.bid", bid: bid.rawValue | 1), at: .block(BID(rawValue: bid.rawValue | 1, type: .ansi)))), "\(problems)")
+    }
+
+    /// [MS-PST] 2.2.2.2: a block's trailer gives its BID with the reserved bit clear.
+    func testReservedBitInABlockTrailer() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let bid = try XCTUnwrap(try ndb.node(NID(rawValue: 0x21))).dataBid
+        let block = try XCTUnwrap(try ndb.block(bid))
+        // An ANSI BLOCKTRAILER is cb (2), wSig (2), bid (4), dwCRC (4), at the end of the block's 64-byte units.
+        // wSig is the signature of the block's offset and BID.
+        let trailer = Int(block.offset) + (block.size + 12 + 63) / 64 * 64 - 12
+        let wSig = ndb.signature(ib: block.offset, bid: bid.rawValue | 1)
+        bytes.replaceSubrange(trailer + 2 ..< trailer + 4, with: withUnsafeBytes(of: wSig.littleEndian, Array.init))
+        bytes.replaceSubrange(trailer + 4 ..< trailer + 8, with: withUnsafeBytes(of: UInt32(bid.rawValue | 1).littleEndian, Array.init))
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems, [FileCheck.Problem(.reservedBitSet(field: "BLOCKTRAILER.bid", bid: bid.rawValue | 1), at: .block(bid))])
+    }
+
     // MARK: - Values and property types
 
     /// The message store's property context, and where its BTH records are.

@@ -85,6 +85,16 @@ public struct FileCheck: Sendable {
         case reachedTwice
         /// A BTree page's `cLevel` isn't one less than its parent's ([MS-PST] 2.2.2.7.7.1).
         case wrongLevel(level: UInt8, parentLevel: UInt8)
+        /// A BTree page's trailer gives a different BID from the header or parent page entry that points to it
+        /// ([MS-PST] 2.2.2.7.1). MSPST32 refuses the file. Aspose.Email writes files like this, and PstReader
+        /// reads them.
+        case pageBidDiffers(inTrailer: UInt64, inReference: UInt64)
+        /// A block's BID has its reserved bit (bit 0) set where it's stored in `field`: an NBT entry, or the block's
+        /// BBT entry or trailer. Writers must set the bit to zero ([MS-PST] 2.2.2.2). MSPST32 ignores it in an NBT
+        /// entry, but can't find a block whose BBT key has it, and nor can PstReader. Outlook sets the bit in some
+        /// of the BIDs that XBLOCKs, XXBLOCKs and SLBLOCKs hold, and in about half of its page BIDs (it counts page
+        /// BIDs up one at a time), so those aren't checked.
+        case reservedBitSet(field: String, bid: UInt64)
         /// A page or block ends after the end of the file the header gives, `ibFileEof` ([MS-PST] 2.2.2.5).
         case afterEndOfFile(end: UInt64)
         /// A page or block overlaps the page or block at `offset`.
@@ -252,6 +262,10 @@ public struct FileCheck: Sendable {
                 return "2.3.2"
             case .wrongLevel:
                 return "2.2.2.7.7.1"
+            case .pageBidDiffers:
+                return "2.2.2.7.1"
+            case .reservedBitSet:
+                return "2.2.2.2"
             case .reachedTwice:
                 return "2.2.2.7.7.2"
             case .afterEndOfFile:
@@ -528,6 +542,9 @@ private final class Checker {
         if let parentLevel = parentLevel, Int(page.page.cLevel) + 1 != Int(parentLevel) {
             add(.wrongLevel(level: page.page.cLevel, parentLevel: parentLevel), at: location)
         }
+        if page.page.pageTrailer.bid.rawValue != ref.bid.rawValue {
+            add(.pageBidDiffers(inTrailer: page.page.pageTrailer.bid.rawValue, inReference: ref.bid.rawValue), at: location)
+        }
 
         let keys: [UInt64]
         switch page.entries {
@@ -561,10 +578,17 @@ private final class Checker {
         case let .nodes(entries):
             for entry in entries {
                 nodes[entry.nid.rawValue] = NodeEntry(Node(entry: entry))
+                for (field, bid) in [("NBTENTRY.bidData", entry.bidData), ("NBTENTRY.bidSub", entry.bidSub)] where bid.rawValue & 1 != 0 {
+                    add(.reservedBitSet(field: field, bid: bid.rawValue), at: .node(entry.nid))
+                }
             }
         case let .blocks(entries):
             for entry in entries {
-                blocks[entry.BREF.bid.rawValue & ~1] = BlockEntry(Block(entry: entry))
+                let block = BlockEntry(Block(entry: entry))
+                blocks[entry.BREF.bid.rawValue & ~1] = block
+                if entry.BREF.bid.rawValue & 1 != 0 {
+                    add(.reservedBitSet(field: "BBTENTRY.bid", bid: entry.BREF.bid.rawValue), at: .block(block.bid))
+                }
             }
         }
     }
@@ -589,6 +613,9 @@ private final class Checker {
                 continue
             }
             reading(location) { try ndb.checkTrailer(of: block) }
+            if let trailer = try? ndb.trailer(of: block), trailer.bid.rawValue & 1 != 0 {
+                add(.reservedBitSet(field: "BLOCKTRAILER.bid", bid: trailer.bid.rawValue), at: location)
+            }
             guard block.isInternal else {
                 continue
             }
