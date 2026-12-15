@@ -2,18 +2,19 @@
 
 These are bugs in Outlook's own PST code, found by comparing PstReader with it. PstReader doesn't copy them: each section says what PstReader does instead, and which test checks it.
 
-They were found by running the Personal Folders provider and Inbox Repair Tool from the Outlook 97 and Outlook 98 CDs, with the scripts in [`Tools/Outlook`](Tools/Outlook/README.md). Both versions have every one of them, in the same code at different offsets:
+They were found by running the Personal Folders provider and Inbox Repair Tool from the Outlook 97, 98 and 2000 CDs, with the scripts in [`Tools/Outlook`](Tools/Outlook/README.md). Every version has every one of them, in the same code at different offsets:
 
-| Bug | Outlook 97 | Outlook 98 |
-|---|---|---|
-| [A table whose row size is 0](#a-table-whose-row-size-is-0-crashes-mspst32) | `MSPST32.DLL` 5.0.1457.3 `0x40980` | `MSPST32.DLL` 5.5.2175.1 `0x3FB1F` |
-| [A root folder whose properties can't be read](#a-root-folder-whose-properties-cant-be-read-crashes-mapi32) | `MAPI32.DLL` 5.0.1457.3 `0x3A095` | `MAPI32.DLL` 5.5.2174.0 `0x38AF4` |
-| [A string column with a large cbData](#a-string-column-with-a-large-cbdata-overflows-mspst32s-stack) | `MSPST32.DLL` `0x19824` | `MSPST32.DLL` `0x19961` |
-| [A GUID value of the wrong size](#a-guid-value-of-the-wrong-size-gives-a-pointer-made-of-its-bytes) | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` |
-| [A data tree with a large lcbTotal](#a-data-tree-with-a-large-lcbtotal-returns-memory-it-never-filled) | `MSPST32.DLL` | `MSPST32.DLL` |
-| [A subnode block with too many entries](#the-inbox-repair-tool-a-subnode-block-with-too-many-entries-crashes-it) | `SCANPST.EXE` 5.0.1457.3 `0x13CFC` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` |
+| Bug | Outlook 97 | Outlook 98 | Outlook 2000 |
+|---|---|---|---|
+| [A table whose row size is 0](#a-table-whose-row-size-is-0-crashes-mspst32) | `MSPST32.DLL` 5.0.1457.3 `0x40980` | `MSPST32.DLL` 5.5.2175.1 `0x3FB1F` | `MSPST32.DLL` 5.5.2817.0 `0x1FBCF` |
+| [A root folder whose properties can't be read](#a-root-folder-whose-properties-cant-be-read-crashes-mapi32) | `MAPI32.DLL` 5.0.1457.3 `0x3A095` | `MAPI32.DLL` 5.5.2174.0 `0x38AF4` | `MSMAPI32.DLL` 5.5.2814.0 `0x49D4F` |
+| [A string column with a large cbData](#a-string-column-with-a-large-cbdata-overflows-mspst32s-stack) | `MSPST32.DLL` `0x19824` | `MSPST32.DLL` `0x19961` | `MSPST32.DLL` `0xE321` |
+| [A GUID value of the wrong size](#a-guid-value-of-the-wrong-size-gives-a-pointer-made-of-its-bytes) | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` |
+| [A data tree with a large lcbTotal](#a-data-tree-with-a-large-lcbtotal-returns-memory-it-never-filled) | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` |
+| [A property of an undefined type](#a-property-of-an-undefined-type-is-looked-up-past-the-end-of-mspst32s-type-table) | `MSPST32.DLL` `0x3EA17` | `MSPST32.DLL` `0x3DD64` | `MSPST32.DLL` `0x1F245` |
+| [A subnode block with too many entries](#the-inbox-repair-tool-a-subnode-block-with-too-many-entries-crashes-it) | `SCANPST.EXE` 5.0.1457.3 `0x13CFC` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` |
 
-The offsets are in each file's image, where the crash happens. The sections below give Outlook 97's code and offsets.
+The offsets are in each file's image, where the crash happens. The sections below give Outlook 97's code and offsets, except where they say otherwise. In Outlook 2000, MAPI itself is in `MSMAPI32.DLL`, which `MAPI32.DLL` loads.
 
 ## A table whose row size is 0 crashes MSPST32
 
@@ -35,7 +36,7 @@ The store opens normally. Listing the subfolders of a folder that uses the damag
 
 PstReader throws `PstReadError.invalidRgib` for that table, which a folder reports in `subfoldersError`, and reads the rest of the file normally.
 
-The sample `Tests/PstReaderTests/Resources/outlook97/outlook97_zero_row_size.pst` is `outlook97_attachments.pst` with one byte changed, at offset 22,556, and `outlook98_zero_row_size.pst` is Outlook 98's `attachments` sample changed the same way. That byte is the row size of the hierarchy table that every folder without subfolders shares, so the first of them, Deleted Items, crashes MSPST32. The block's CRC is recomputed, so the file passes PstReader's integrity checks too. `Tools/Outlook/generate.py zero_row_size` makes it. `StructureDamageTests.testZeroRowSizeDoesNotCrash` opens it with the default options and reads and describes every folder, message and attachment, and the tests that read every sample file read it too.
+The sample `Tests/PstReaderTests/Resources/outlook97/outlook97_zero_row_size.pst` is `outlook97_attachments.pst` with one byte changed, at offset 22,556, and `outlook98_zero_row_size.pst` and `outlook2000_zero_row_size.pst` are Outlook 98's and 2000's `attachments` samples changed the same way. That byte is the row size of the hierarchy table that every folder without subfolders shares, so the first of them, Deleted Items, crashes MSPST32. The block's CRC is recomputed, so the file passes PstReader's integrity checks too. `Tools/Outlook/generate.py zero_row_size` makes it. `StructureDamageTests.testZeroRowSizeDoesNotCrash` opens it with the default options and reads and describes every folder, message and attachment, and the tests that read every sample file read it too.
 
 ## A root folder whose properties can't be read crashes MAPI32
 
@@ -73,6 +74,26 @@ A property record whose type is changed to `PT_CLSID` (`0x0048`), while its valu
 
 In PstReader, a GUID value that isn't 16 bytes is an error (`invalidPropertySize`), and the object's other values still read. `StructureDamageTests.testClsidOfTheWrongSizeIsAnError` checks this.
 
+## A property of an undefined type is looked up past the end of MSPST32's type table
+
+The bug is in `MSPST32.DLL`, where it reads a property record ([MS-PST] 2.3.3.3). To find how the record's value is stored, MSPST32 clears the type's `MV_FLAG` and `MV_INSTANCE` bits (`0x3000`) and uses the result as an index into a table of one byte for each type from 0 to `0x107`. The byte is MSPST32's own code for the type, and a second table gives each code's storage: in the record's 4 bytes, a fixed size in the heap, a variable size, an object, or no value. MSPST32 doesn't check the type against the size of the first table. This is Outlook 2000's code:
+
+```nasm
+mov   eax, ecx                         ; the type
+and   ah, 0xCF                         ; without MV_FLAG and MV_INSTANCE
+test  ch, 0x10                         ; MV_FLAG
+mov   dl, byte ptr [eax + 0x62A24080]  ; the table, with no check of the index
+```
+
+A property record whose type isn't one [MS-OXCDATA] 2.11.1 defines sets it off, with the block's CRC recomputed. MSPST32 reads the byte at that distance past the start of the table. What happens depends on where the table is in each version's image:
+
+- In Outlook 97 and 98, every type reads a byte inside the image. `GetProps` returns the property, with its undefined type and an 8-byte value that depends on the byte it read. For a named property in the `named_properties` sample, types `0x0103` and `0xCF7F` gave `00 01 00 00 00 00 00 00`, and `0x8000`, `0xCF80`, `0xDF80` and `0xFFFF` gave zeros.
+- In Outlook 2000, the table is `0x60` bytes further into an image the same size as Outlook 98's. A type of `0xCF80` or more, once `0x3000` is cleared, reads past the end of the image: `0xCF80` to `0xCFFF`, `0xDF80` to `0xDFFF`, `0xEF80` to `0xEFFF`, and `0xFF80` to `0xFFFF`. That raises an access violation (`0xC0000005`) with no handler active, so the program that called MAPI crashes. A type of `0xCF7F` doesn't.
+
+The differential fuzzer found 4 such crashes in Outlook 2000, on 4,000 copies, each with a property's type changed to `0xFFFF`: a folder's comment, a message's conversation topic and delivery time, and a named property. Outlook 97 and 98 read the same copies. A message's subject doesn't set it off, because MSPST32 makes the subject from other properties.
+
+PstReader leaves the property out, keeps the object's other values, and `FileCheck` reports the type (`invalidPropertyType`). `StructureDamageTests.testUndefinedPropertyTypeIsLeftOut` checks this.
+
 ## A data tree with a large lcbTotal returns memory it never filled
 
 The bug is in `MSPST32.DLL` 5.0.1457.3, where it reads a value stored in a data tree (an XBLOCK and its data blocks). MSPST32 allocates `lcbTotal` bytes for the value and copies each data block's contents in. When `lcbTotal` is more than the blocks hold, it copies past the end of the last block's data, returning that block's padding and trailer, and then leaves the rest of the buffer as it was allocated.
@@ -98,6 +119,6 @@ cmp   dword ptr [eax], ecx        ; each entry's nid, past the end of the block,
 
 An SLBLOCK whose `cEnt` is far more than its entries sets it off, with the block's CRC recomputed. An ANSI SLBLOCK of 16 bytes holds one entry; a `cEnt` of `0x3D01` claims 15,617.
 
-The tool reads past the end of its image, at `0x455000`, and crashes with an access violation before writing anything. Each version's tool was run on damaged copies of its own sample files (`Tools/Outlook/scanpst.py compare`): Outlook 97's on 2,400 and Outlook 98's on 2,250. Each crashed on 3, every one an SLBLOCK with its `cEnt` changed. Without crashing, Outlook 97's gave up with "An error has occurred which caused the scan to be stopped" on 3 more, all with damaged internal blocks, and Outlook 98's on 5, four with damaged internal blocks and one with a damaged NBT page.
+The tool reads past the end of its image, at `0x455000`, and crashes with an access violation before writing anything. Each version's tool was run on damaged copies of its own sample files (`Tools/Outlook/scanpst.py compare`): Outlook 97's on 2,400, and Outlook 98's and 2000's on 2,250 each. Outlook 97's and 98's crashed on 3 and Outlook 2000's on 6, every one an SLBLOCK with its `cEnt` changed. Without crashing, they gave up with "An error has occurred which caused the scan to be stopped" on more: Outlook 97's on 3, all with damaged internal blocks; Outlook 98's on 5, four with damaged internal blocks and one with a damaged NBT page; and Outlook 2000's on 2, both with damaged internal blocks.
 
 PstReader opens the file and lists every message. The message reads its own values, and its `propertiesError`, `recipientsError` and `attachmentsError` say why its subnodes can't be read. `FileCheck` reports the block. `StructureDamageTests.testSubnodeBlockWithTooManyEntries` checks this.

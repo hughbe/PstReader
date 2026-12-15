@@ -1,6 +1,6 @@
 """An Outlook version's own Personal Folders provider, MSPST32.DLL from its CD, run headless under WindowsHarness, so
-PSTs can be made by the program that defined the format. VERSION picks the version: "97" (MSPST32.DLL 5.0.1457.3) or
-"98" (5.5.2175.1), as WindowsHarness's messaging module lists them.
+PSTs can be made by the program that defined the format. VERSION picks the version: "97" (MSPST32.DLL 5.0.1457.3),
+"98" (5.5.2175.1) or "2000" (5.5.2817.0), as WindowsHarness's messaging module lists them.
 
 WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
 which has it installed. It needs the version's CD image, which it finds as WindowsHarness's messaging module says.

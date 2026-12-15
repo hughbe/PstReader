@@ -1,6 +1,6 @@
 # Where Outlook differs from MS-PST
 
-[MS-PST] describes the file format, and Outlook's Personal Folders provider, `MSPST32.DLL`, writes and reads the files. This page lists where the two disagree, and where Outlook stores data MS-PST doesn't describe. The findings come from the sample files in `Tests/PstReaderTests/Resources`, and from running Outlook 97's and Outlook 98's MSPST32 with [`Tools/Outlook`](Tools/Outlook/README.md). Section and note numbers are those of [MS-PST] revision 11.2 (18 February 2025). [OutlookBugs.md](OutlookBugs.md) lists the damage that crashes MSPST32.
+[MS-PST] describes the file format, and Outlook's Personal Folders provider, `MSPST32.DLL`, writes and reads the files. This page lists where the two disagree, and where Outlook stores data MS-PST doesn't describe. The findings come from the sample files in `Tests/PstReaderTests/Resources`, and from running Outlook 97's, 98's and 2000's MSPST32 with [`Tools/Outlook`](Tools/Outlook/README.md). Section and note numbers are those of [MS-PST] revision 11.2 (18 February 2025). [OutlookBugs.md](OutlookBugs.md) lists the damage that crashes MSPST32.
 
 ## The header
 
@@ -8,9 +8,9 @@
 
 MS-PST 2.2.2.6 says implementations SHOULD NOT modify `dwReserved1` and `dwReserved2`. Its notes 9 and 10 say Outlook 2003 to 2013 use them "for implementation-specific data".
 
-Outlook uses them as a mark that the file is open, and has since Outlook 97. MSPST32 writes two nonzero values there when it opens a file, and zeros when it closes it. A file that still has them set was copied while Outlook had it open, or Outlook stopped without closing it. 23 of the 88 sample PSTs and OSTs are marked, from Outlook 97 files to Outlook 2013 OSTs. So is the example header in MS-PST section 3.1, with `0x0000075C` and `0x0B997BD0`.
+Outlook uses them as a mark that the file is open, and has since Outlook 97. MSPST32 writes two nonzero values there when it opens a file, and zeros when it closes it. A file that still has them set was copied while Outlook had it open, or Outlook stopped without closing it. 23 of the 103 sample PSTs and OSTs are marked, from Outlook 97 files to Outlook 2013 OSTs. So is the example header in MS-PST section 3.1, with `0x0000075C` and `0x0B997BD0`.
 
-Notes 9 and 10 warn that changing the values can stop Outlook reading the file. A stale mark doesn't stop Outlook 97 or 98: they open the file as any other, write their own values, and clear them on closing. In files they write, `dwReserved1` is `0x58` and `dwReserved2` changes with each open.
+Notes 9 and 10 warn that changing the values can stop Outlook reading the file. A stale mark doesn't stop Outlook 97, 98 or 2000: they open the file as any other, write their own values, and clear them on closing. In files they write, `dwReserved1` is `0x58` and `dwReserved2` changes with each open.
 
 PstReader ignores the mark when it reads a file. `FileCheck` reports it as `markedOpen`.
 
@@ -39,7 +39,7 @@ An ANSI file has them at offset `0x200`, just after its 512-byte header. A Unico
 
 ### A BID's reserved bit
 
-MS-PST 2.2.2.2 says writers MUST set a BID's reserved bit to zero, and its note 4 says Outlook 2003 to 2013 use the bit "for implementation-specific data". Outlook 97 and 98 set it in some of the BIDs that XBLOCKs, XXBLOCKs and SLBLOCKs hold, and in page BIDs, which they count up one at a time. They never set it in an NBT entry, a BBT entry or a block trailer. MSPST32 ignores the bit in an NBT entry's `bidData`, but can't find a block whose BBT key has it set, and neither can PstReader. `FileCheck` checks only the three places Outlook never sets it.
+MS-PST 2.2.2.2 says writers MUST set a BID's reserved bit to zero, and its note 4 says Outlook 2003 to 2013 use the bit "for implementation-specific data". Outlook 97, 98 and 2000 set it in some of the BIDs that XBLOCKs, XXBLOCKs and SLBLOCKs hold, and in page BIDs, which they count up one at a time. They never set it in an NBT entry, a BBT entry or a block trailer. MSPST32 ignores the bit in an NBT entry's `bidData`, but can't find a block whose BBT key has it set, and neither can PstReader. `FileCheck` checks only the three places Outlook never sets it.
 
 ### A page trailer's BID
 
