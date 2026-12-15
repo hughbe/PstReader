@@ -35,6 +35,14 @@ public struct HID: Hashable, Sendable {
     }
     
     /// The HID of a heap's allocation `hidIndex` (counted from 1) in its block `hidBlockIndex` (counted from 0).
+    /// Whether this is the empty HID, all 32 bits zero, which an HNID, a BTH's hidRoot or a TC's hidRowIndex holds
+    /// in place of an allocation ([MS-PST] 2.3.2.1, 2.3.3.2). Only that HID is empty: hidIndex MUST NOT otherwise be
+    /// zero ([MS-PST] 2.3.1.1), and MSPST32 and the Inbox Repair Tool both reject a zero hidIndex whose
+    /// hidBlockIndex isn't zero, MSPST32 with MAPI_E_CORRUPT_DATA. The heap throws `invalidHid` for one.
+    public var isEmpty: Bool {
+        wValue1 == 0 && wValue2 == 0
+    }
+
     public init(hidBlockIndex: UInt16, hidIndex: UInt16, type: PstFileType) {
         self.hidType = .hid
         self.hidIndex = hidIndex

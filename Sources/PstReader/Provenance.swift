@@ -160,7 +160,7 @@ extension Heap {
         }
         if hnid.hidType == .hid {
             let hid = try hnid.hid
-            if hid.hidIndex == 0 {
+            if hid.isEmpty {
                 return ValueLocation(storage: .empty, holder: holder, spans: [])
             }
             let span = try span(of: hid)

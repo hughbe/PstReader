@@ -69,7 +69,7 @@ final class DescriptionTests: XCTestCase {
     }
 
     /// [MS-PST] 2.3.4.1: rgib holds the ending offsets of the row's data groups, in order, and
-    /// TCI_bm is the row size. A zero row size used to divide by zero.
+    /// TCI_bm is the row size. A row size of 0 is refused, so nothing divides by it.
     func testTCINFORgibMustBeOrdered() throws {
         func tcInfo(_ rgib: [UInt16]) throws -> TCINFO {
             var bytes: [UInt8] = [0x7C, 0x00]

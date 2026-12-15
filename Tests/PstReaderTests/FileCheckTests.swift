@@ -72,6 +72,38 @@ final class FileCheckTests: XCTestCase {
         return (ndb, table, block)
     }
 
+    /// [MS-PST] 2.4.4.4.1, 2.4.5.3.1: a table has the columns its kind of table requires. Outlook 97's Inbox
+    /// Repair Tool reports a missing one too. Here a column is renamed, keeping the columns in order: the root
+    /// hierarchy table's PidTagContentCount (0x3602) and a message's own recipient table's PidTagResponsibility
+    /// (0x0E0F), which is in a subnode.
+    func testMissingColumn() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let column = try XCTUnwrap(table.columns.firstIndex { $0.tag.id == 0x3602 })
+        XCTAssertEqual(0x3603, table.columns[column + 1].tag.id)
+        let tcInfo = try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes
+        // TCINFO's columns start at 22; each starts with its tag, type then ID.
+        try patchBlock(&bytes, ndb, block.bid, at: tcInfo.lowerBound + 22 + column * 8 + 2, [0x01, 0x36])
+
+        XCTAssertEqual(try FileCheck(data: Data(bytes)).problems.filter { $0.kind == .missingColumn },
+                       [FileCheck.Problem(.missingColumn, at: .node(NID(rawValue: 0x12D)), property: 0x3602)])
+
+        var recipients = [UInt8](try getData(name: "outlook97_recipients"))
+        let recipientsNdb = try PstFile(data: Data(recipients)).nodeDatabase
+        let message = try XCTUnwrap(try recipientsNdb.node(NID(rawValue: 0x200024)))
+        let subnodes = try XCTUnwrap(try recipientsNdb.subnodes(of: message))
+        let recipientTable = try TableContext(recipientsNdb, nid: NID(rawValue: 0x692), in: subnodes)
+        let recipientColumn = try XCTUnwrap(recipientTable.columns.firstIndex { $0.tag.id == 0x0E0F })
+        XCTAssertLessThan(recipientTable.columns[recipientColumn - 1].tag.id, 0x0E0E)
+        let recipientInfo = try recipientTable.heap.range(of: try XCTUnwrap(recipientTable.heap.userRoot)).bytes
+        try patchBlock(&recipients, recipientsNdb, BID(rawValue: 0xA0, type: .ansi), at: recipientInfo.lowerBound + 22 + recipientColumn * 8 + 2, [0x0E, 0x0E])
+
+        let problems = try FileCheck(data: Data(recipients)).problems.filter { $0.kind == .missingColumn }
+        XCTAssertEqual(problems.map(\.property), [0x0E0F], "\(problems)")
+        XCTAssertEqual("node 0x12D, property 0x3602: missingColumn ([MS-PST] 2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.5.3.1, 2.4.6.1.1)",
+                       FileCheck.Problem(.missingColumn, at: .node(NID(rawValue: 0x12D)), property: 0x3602).description)
+    }
+
     /// [MS-PST] 2.3.4.2: a column's cbData is its type's size, or 4 for a value stored by HNID.
     func testColumnOfTheWrongSize() throws {
         var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
@@ -181,6 +213,73 @@ final class FileCheckTests: XCTestCase {
         XCTAssertNil(try recoveredStore.properties.getProperty(id: 0x0FF9))
         XCTAssertEqual(try recoveredStore.properties.getProperty(id: 0x3001) as? String, "Personal Folders")
         XCTAssertEqual(recoveringDatabase.problems, [ReadProblem(error: .noSuchNode(nid: 0x141), recovery: .leftOut)])
+    }
+
+    /// [MS-PST] 2.3.1.1: hidIndex MUST NOT be zero. Only the HID that is all zero is empty: a zero hidIndex with
+    /// another hidBlockIndex is corrupt. Outlook 97's MSPST32 gives MAPI_E_CORRUPT_DATA for the value and reads the
+    /// object's other values; its Inbox Repair Tool logs an invalid HNID.
+    func testZeroHidIndexInAnotherBlock() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let searchRoot = NID(rawValue: 0x8062)
+        let (ndb, context, block, records) = try pcRecords(bytes, of: searchRoot)
+        let comment = try record(0x3004, in: context, at: records)
+        XCTAssertEqual(0, context.records.first { $0.wPropId == 0x3004 }?.dwValueHnid.rawValue)
+        XCTAssertEqual("", try context.properties.getProperty(id: 0x3004) as? String)
+        // The HNID's last byte is hidBlockIndex's high byte: 0xD7000000.
+        try patchBlock(&bytes, ndb, block.bid, at: comment + 7, [0xD7])
+
+        let error = PstReadError.invalidHid(hidBlockIndex: 0xD700, hidIndex: 0)
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(error), at: .node(searchRoot), property: 0x3004)), "\(problems)")
+
+        // As with any value that can't be read, in recovery too.
+        for recovers in [false, true] {
+            var dataStream = DataStream(Data(bytes))
+            let damaged = try PropertyContext.read(try NodeDatabase(dataStream: &dataStream, recovers: recovers), nid: searchRoot)
+            XCTAssertThrowsError(try damaged.properties.getProperty(id: 0x3004)) { XCTAssertEqual($0 as? PstReadError, error) }
+            XCTAssertEqual("Search Root", try damaged.properties.getProperty(id: 0x3001) as? String)
+        }
+    }
+
+    /// [MS-PST] 2.6.2.1.3: a heap's allocations are tightly packed, with the page map after them at an even offset.
+    /// Outlook 97's Inbox Repair Tool reports a page map anywhere else. MSPST32 reads a last allocation that ends
+    /// short of the page map, and gives MAPI_E_CORRUPT_STORE for one that runs into it. PstReader
+    /// throws invalidHid for that one.
+    func testMisplacedPageMap() throws {
+        let original = [UInt8](try getData(name: "outlook97_folders"))
+        let folder = NID(rawValue: 0x8542)
+        let (ndb, context, block, _) = try pcRecords(original, of: folder)
+        let heapBlock = try XCTUnwrap(context.heap.blocks.first)
+        XCTAssertEqual(76, heapBlock.ibHnpm)
+        XCTAssertEqual([12, 20, 60, 68, 76], heapBlock.pageMap.rgibAlloc)
+        // The last allocation is the container class.
+        XCTAssertEqual(0x80, context.records.first { $0.wPropId == 0x3613 }?.dwValueHnid.rawValue)
+        XCTAssertEqual("IPF.Note", try context.properties.getProperty(id: 0x3613) as? String)
+        XCTAssertEqual([], try FileCheck(data: Data(original)).problems.filter { problem in
+            if case .misplacedPageMap = problem.kind { return true } else { return false }
+        })
+        // The page map: cAlloc, cFree, then rgibAlloc.
+        let end = Int(heapBlock.ibHnpm) + 4 + 2 * (heapBlock.pageMap.rgibAlloc.count - 1)
+
+        for (allocationsEnd, value) in [(UInt16(74), "IPF.No"), (77, nil), (78, nil)] {
+            var bytes = original
+            try patchBlock(&bytes, ndb, block.bid, at: end, [UInt8(allocationsEnd), 0])
+
+            let problems = try FileCheck(data: Data(bytes)).problems
+            XCTAssertTrue(problems.contains(FileCheck.Problem(.misplacedPageMap(ibHnpm: 76, allocationsEnd: allocationsEnd), at: .node(folder))), "\(problems)")
+
+            let damaged = try PropertyContext.read(try PstFile(data: Data(bytes)).nodeDatabase, nid: folder)
+            XCTAssertEqual("Child 26", try damaged.properties.getProperty(id: 0x3001) as? String)
+            if let value {
+                XCTAssertEqual(value, try damaged.properties.getProperty(id: 0x3613) as? String)
+            } else {
+                XCTAssertThrowsError(try damaged.properties.getProperty(id: 0x3613)) {
+                    XCTAssertEqual($0 as? PstReadError, .invalidHid(hidBlockIndex: 0, hidIndex: 4))
+                }
+            }
+        }
+        XCTAssertEqual("node 0x8542: misplacedPageMap(ibHnpm: 76, allocationsEnd: 77) ([MS-PST] 2.3.1.5, 2.6.2.1.3)",
+                       FileCheck.Problem(.misplacedPageMap(ibHnpm: 76, allocationsEnd: 77), at: .node(folder)).description)
     }
 
     /// [MS-PST] 2.3.3.3: a record's wPropType is a type [MS-OXCDATA] 2.11.1 defines; 0x0009 isn't one.
@@ -329,7 +428,9 @@ final class FileCheckTests: XCTestCase {
         if leafSize % 8 != 0 {
             XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.invalidBthAllocation(size: leafSize, recordSize: 8)), at: .node(NID(rawValue: 0x12D)))), "\(problems)")
         } else {
-            XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.emptyIndexRecord), at: .node(NID(rawValue: 0x12D)))), "\(problems)")
+            // Each record's hidNextLevel is a row's dwRowID read as an HID: the Search Root's, 0x8062, is
+            // hidBlockIndex 0x8062 with hidIndex 0, which isn't the empty HID, so it's invalid.
+            XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.invalidHid(hidBlockIndex: 0x8062, hidIndex: 0)), at: .node(NID(rawValue: 0x12D)))), "\(problems)")
         }
 
         var recovering = DataStream(Data(bytes))

@@ -110,6 +110,12 @@ public struct FileCheck: Sendable {
         case missingSubnode(NID)
         /// A property MS-PST requires isn't stored ([MS-PST] 2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1).
         case missingProperty
+        /// A table lacks a column MS-PST requires for its kind of table: a hierarchy, contents, FAI contents,
+        /// recipient or attachment table ([MS-PST] 2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.5.3.1, 2.4.6.1.1). Those
+        /// sections also list columns that Outlook 2000 and 2003 added, which files from earlier versions don't
+        /// have, so the check requires only the columns every version writes. They're the columns Outlook 97's
+        /// Inbox Repair Tool requires, plus the recipient and attachment ones. The problem's `property` is the column.
+        case missingColumn
         /// A named property ID (0x8000 or more) that the named property map has no entry for ([MS-PST] 2.4.2.2,
         /// 2.4.7), in a property context or a table's columns. MsgReader's check reports the same in a .msg file.
         case unmappedNamedProperty
@@ -137,6 +143,11 @@ public struct FileCheck: Sendable {
         /// A heap page map's allocation `index` starts after the next one, so it has a negative size, or ends after
         /// the heap block ([MS-PST] 2.3.1.5).
         case invalidAllocation(index: Int)
+        /// A heap block's page map doesn't start where its allocations end, rounded up to an even offset: `ibHnpm`
+        /// isn't `rgibAlloc[cAlloc]` rounded up to a multiple of 2 ([MS-PST] 2.3.1.5, 2.6.2.1.3). Every writer
+        /// puts it there, and Outlook 97's Inbox Repair Tool reports one that isn't. MSPST32 refuses only an
+        /// allocation that runs into the page map, which PstReader doesn't read either.
+        case misplacedPageMap(ibHnpm: UInt16, allocationsEnd: UInt16)
         /// A field that MUST be an HID isn't one: its `hidType` isn't 0 ([MS-PST] 2.3.1.1).
         case notAnHid(field: String, hidType: UInt16)
         /// A PC record's `wPropType` isn't a type [MS-OXCDATA] 2.11.1 defines ([MS-PST] 2.3.3.3). Outlook 97's
@@ -263,6 +274,8 @@ public struct FileCheck: Sendable {
                 return "2.4.2.2, 2.4.7"
             case .missingProperty:
                 return "2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1"
+            case .missingColumn:
+                return "2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.5.3.1, 2.4.6.1.1"
             case .unresolvedEntryId:
                 return "2.4.3.2"
             case .wrongPropertyType:
@@ -284,6 +297,8 @@ public struct FileCheck: Sendable {
                 return "2.3.3.3"
             case .tooManyFreed, .invalidAllocation:
                 return "2.3.1.5"
+            case .misplacedPageMap:
+                return "2.3.1.5, 2.6.2.1.3"
             case .notAnHid:
                 return "2.3.1.1"
             case .wrongValueSize:
@@ -883,6 +898,7 @@ private final class Checker {
             }
             checkHeap(table.heap, at: location)
             checkColumns(table.tcInfo, at: location)
+            checkRequiredColumns(table.columns.map(\.tag.id), of: nid, at: location)
             checkBTH(header: table.tcInfo.hidRowIndex, keys: table.rowIndex.map(\.dwRowID.rawValue), in: table.heap, at: location)
             guard let rows = reading(location, { try table.rows() }) else {
                 return
@@ -914,6 +930,37 @@ private final class Checker {
         }
     }
 
+    /// The columns a table must have, by the NID type of its node: those its section of [MS-PST] lists that every
+    /// version of Outlook writes. Hierarchy tables from Outlook 97 to 2002 lack PidTagContainerClass (0x3613),
+    /// PidTagPstHiddenCount and PidTagPstHiddenUnread (0x6635, 0x6636) and the replication columns (0x0E30, 0x0E33,
+    /// 0x0E34, 0x0E38); their contents tables lack 0x0039, 0x0070, 0x0071, 0x1097, 0x3008, 0x65C6 and the
+    /// replication columns 0x0E30, 0x0E33, 0x0E34, 0x0E38, 0x0E3C and 0x0E3D.
+    static let requiredColumns: [NIDType: [UInt16]] = [
+        // [MS-PST] 2.4.4.4.1
+        .hierarchyTable: [0x3001, 0x3602, 0x3603, 0x360A, 0x67F2, 0x67F3],
+        // [MS-PST] 2.4.4.5.1
+        .contentsTable: [0x0017, 0x001A, 0x0036, 0x0037, 0x0042, 0x0057, 0x0058, 0x0E03, 0x0E04, 0x0E06, 0x0E07, 0x0E08,
+                         0x0E17, 0x67F2, 0x67F3],
+        // [MS-PST] 2.4.4.6.1
+        .assocContentsTable: [0x001A, 0x0E07, 0x0E17, 0x3001, 0x67F2, 0x67F3, 0x6800, 0x6803, 0x6805, 0x7003, 0x7004,
+                              0x7005, 0x7006, 0x7007],
+        // [MS-PST] 2.4.5.3.1
+        .recipientTable: [0x0E0F, 0x0FF9, 0x0FFE, 0x0FFF, 0x3001, 0x3002, 0x3003, 0x300B, 0x3900, 0x39FF, 0x3A40, 0x67F2,
+                          0x67F3],
+        // [MS-PST] 2.4.6.1.1
+        .attachmentTable: [0x0E20, 0x3704, 0x3705, 0x370B, 0x67F2, 0x67F3],
+    ]
+
+    func checkRequiredColumns(_ columns: [UInt16], of nid: NID, at location: FileCheck.Location) {
+        guard let required = Checker.requiredColumns[nid.type] else {
+            return
+        }
+        let present = Set(columns)
+        for id in required where !present.contains(id) {
+            add(.missingColumn, at: location, property: id)
+        }
+    }
+
     /// [MS-PST] 2.4.2.2, 2.4.7: a property ID of 0x8000 or more is a named property's, which the named property map
     /// names by the entry at its index from 0x8000. MsgReader checks the same in a .msg file's named property mapping.
     func checkNamedPropertyIds(_ ids: [UInt16], at location: FileCheck.Location) {
@@ -938,6 +985,10 @@ private final class Checker {
                     add(.invalidAllocation(index: index + 1), at: location)
                     break
                 }
+            }
+            // [MS-PST] 2.6.2.1.3: the allocations are tightly packed, with the page map after them at an even offset.
+            if let end = pageMap.rgibAlloc.last, (UInt32(end) + 1) & ~1 != block.ibHnpm {
+                add(.misplacedPageMap(ibHnpm: block.ibHnpm, allocationsEnd: end), at: location)
             }
         }
         if let userRoot = heap.userRoot {

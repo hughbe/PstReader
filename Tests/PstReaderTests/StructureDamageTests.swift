@@ -340,6 +340,21 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertEqual("Deleted Items", deletedItems.displayName)
     }
 
+    /// With the cEnt of message 0x200024's SLBLOCK (block 0xA6, at 24,832) set to 0x3D01, the block claims 15,617
+    /// entries in its 16 bytes. Outlook 97's Inbox Repair Tool reads that many and crashes (OutlookBugs.md).
+    /// PstReader lists every message, reads the message's own values, and says why its subnodes can't be read.
+    func testSubnodeBlockWithTooManyEntries() throws {
+        let pst = try damaged("outlook97_deleted") { $0[24832 + 3] = 0x3D }
+        let messages = try folder(nid: 0x8082, in: pst).getMessages()
+        XCTAssertEqual([0x200024, 0x200064, 0x2000A4, 0x2000E4, 0x200124, 0x200144], messages.map(\.nid.rawValue))
+        let message = try XCTUnwrap(messages.first).getMessageDetails()
+        XCTAssertEqual("Kept or deleted 0", message.subject)
+        for error in [message.propertiesError, message.recipientsError, message.attachmentsError] {
+            XCTAssertNotNil(error)
+        }
+        XCTAssertNil(try messages[1].getMessageDetails().propertiesError)
+    }
+
     func testBinarySearchReachable() {
         XCTAssertEqual([], binarySearchReachable([UInt16]()))
         XCTAssertEqual([true, true, true, true], binarySearchReachable([1, 2, 3, 4]))
