@@ -101,10 +101,10 @@ public enum PstReadError: Error, Hashable, Sendable {
     case invalidHeaderCRC(expected: UInt32, actual: UInt32)
     /// [MS-PST] 2.2.2.6: the file is shorter than the size its header gives.
     case fileTruncated(expectedSize: UInt64, actualSize: UInt64)
-    /// [MS-PST] 2.2.2.7.1: a page's CRC doesn't match the page.
+    /// [MS-PST] 2.2.2.7.1: a page's CRC doesn't match the page, or its signature doesn't match its offset and BID.
     case invalidPage(bid: UInt64, offset: UInt64)
-    /// [MS-PST] 2.2.2.8.1: a block's trailer doesn't belong to the block that was looked for, or its CRC
-    /// doesn't match the block.
+    /// [MS-PST] 2.2.2.8.1: a block's trailer doesn't belong to the block that was looked for, its CRC doesn't
+    /// match the block, or its signature doesn't match its offset and BID.
     case invalidBlock(bid: UInt64, offset: UInt64)
     case passwordRequired
     /// [MS-PST] 2.4.3.3: the given password isn't the file's password.

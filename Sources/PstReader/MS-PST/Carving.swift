@@ -302,7 +302,7 @@ private extension PropertyType {
 
 public extension NodeDatabase {
     /// Finds every block in the file that the BBT doesn't reference: every place a block trailer could end whose
-    /// size, and CRC over the data before it, match. Blocks are found wherever they are, including in space the
+    /// size, signature, and CRC over the data before it, match. Blocks are found wherever they are, including in space the
     /// file has freed.
     func unreferencedBlocks() throws -> [CarvedBlock] {
         let alignment = type.blockAlignment
@@ -344,10 +344,15 @@ public extension NodeDatabase {
         }
 
         let maps = try? allocationMaps()
-        return try candidates.map { start, end in
+        return try candidates.compactMap { start, end in
             var stream = dataStream
             try stream.seek(to: end - trailerSize)
             let trailer = try BLOCKTRAILER(dataStream: &stream, type: type)
+            // Zeroed space looks like a block whose data and CRC are 0. Its wSig is 0 too, not the signature of its
+            // offset and BID ([MS-PST] 5.5).
+            guard trailer.wSig == signature(ib: UInt64(start), bid: trailer.bid.rawValue) else {
+                return nil
+            }
             // In the 4 KiB layout the trailer gives the inflated size, as the BBT does. A few unreferenced blocks give 0:
             // their data isn't compressed.
             let inflatedSize = type == .unicode4K && trailer.cbInflated ?? 0 != 0 ? Int(trailer.cbInflated!) : Int(trailer.bb)

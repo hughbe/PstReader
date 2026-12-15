@@ -200,15 +200,19 @@ public final class NodeDatabase: @unchecked Sendable {
         try seek(dataStream: &dataStream, offset: offset, count: Int(type.pageSize))
 
         // [MS-PST] 2.2.2.7.1: dwCRC covers the page up to its trailer. The trailer's bid isn't compared with the
-        // BREF that points to the page, although Outlook's MSPST32 does: when Aspose.Email rewrites a page, it
-        // leaves the old BID in the header or parent page that points to it, and the page is otherwise intact.
+        // BREF that points to the page, although Outlook's MSPST32 does and FileCheck reports it: when Aspose.Email
+        // rewrites a page, it leaves the old BID in the header or parent page that points to it, and the page is
+        // otherwise intact.
         let pageCRC = try dataStream.peekUnsafeBytes(count: Int(type.pageSize - type.pageTrailerSize)) { CRC32.compute($0) }
         let page = try BTPAGE(dataStream: &dataStream, type: type)
         guard page.pageTrailer.ptype == ptype else {
             throw PstReadError.invalidPageEntryType(pageEntryType: page.pageTrailer.ptype.rawValue)
         }
         let crcMatches = page.pageTrailer.dwCRC == pageCRC
-        if checksIntegrity && !crcMatches {
+        // [MS-PST] 2.2.2.7.1: wSig is the signature of the page's offset and BID. MSPST32 refuses a file with a page
+        // whose wSig is wrong.
+        let signatureMatches = page.pageTrailer.wSig == signature(ib: offset.rawValue, bid: page.pageTrailer.bid.rawValue)
+        if checksIntegrity && !(crcMatches && signatureMatches) {
             try recover(.invalidPage(bid: bid.rawValue, offset: offset.rawValue), by: .readAnyway)
         }
 
@@ -399,8 +403,8 @@ public final class NodeDatabase: @unchecked Sendable {
     }
 
     /// [MS-PST] 2.2.2.8.1: a block's trailer ends its allocation, which is its data and trailer rounded up
-    /// to a multiple of 64 bytes (512 in the 4 KiB layout). The trailer's cb and bid are the block's, and
-    /// dwCRC covers the cb bytes of stored data.
+    /// to a multiple of 64 bytes (512 in the 4 KiB layout). The trailer's cb and bid are the block's, its wSig
+    /// is the signature of the block's offset and BID, and dwCRC covers the cb bytes of stored data.
     /// Where a block's trailer is: at the end of its allocation.
     func trailerOffset(of block: Block) throws -> Int {
         let alignment = type.blockAlignment
@@ -416,6 +420,12 @@ public final class NodeDatabase: @unchecked Sendable {
         return trailerOffset
     }
 
+    /// [MS-PST] 5.5: a page's or block's signature, from its offset and BID.
+    func signature(ib: UInt64, bid: UInt64) -> UInt16 {
+        let value = ib ^ bid
+        return UInt16(truncatingIfNeeded: value >> 16) ^ UInt16(truncatingIfNeeded: value)
+    }
+
     func checkTrailer(block: Block) throws {
         let trailerOffset = try self.trailerOffset(of: block)
         var stream = dataStream
@@ -423,8 +433,10 @@ public final class NodeDatabase: @unchecked Sendable {
         let trailer = try BLOCKTRAILER(dataStream: &stream, type: type)
         try stream.seek(to: Int(block.offset.rawValue))
         let crc = try stream.peekUnsafeBytes(count: Int(block.length)) { CRC32.compute($0) }
-        // [MS-PST] 2.2.2.2: the r bit (bit 0) is reserved, so it isn't compared.
-        guard trailer.bb == block.length, (trailer.bid.rawValue ^ block.key) & ~1 == 0, trailer.dwCRC == crc else {
+        // [MS-PST] 2.2.2.2: the r bit (bit 0) is reserved, so it isn't compared. MSPST32 can't read a block whose
+        // wSig is wrong.
+        guard trailer.bb == block.length, (trailer.bid.rawValue ^ block.key) & ~1 == 0, trailer.dwCRC == crc,
+              trailer.wSig == signature(ib: block.offset.rawValue, bid: trailer.bid.rawValue) else {
             throw PstReadError.invalidBlock(bid: block.key, offset: block.offset.rawValue)
         }
     }
