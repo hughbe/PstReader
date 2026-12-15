@@ -155,9 +155,10 @@ public struct FileCheck: Sendable {
         /// templates have an empty row index with levels.
         case notZero(field: String, value: UInt32)
         /// A heap page map's `cFree` isn't the number of its allocations that are freed, which are the ones of
-        /// length 0 ([MS-PST] 2.3.1.5, 2.6.2.1.3). Every writer keeps it right. MSPST32 reads such a heap, but
-        /// refuses the message store as corrupt when it next allocates in it, which it does when it logs on to a
-        /// store whose default folders are missing.
+        /// length 0 ([MS-PST] 2.3.1.5, 2.6.2.1.3). Every writer keeps it right, and Outlook's Inbox Repair Tool
+        /// reports one that isn't ("free alloc count doesn't match"). MSPST32 reads such a heap, but refuses the
+        /// message store as corrupt when it next allocates in it, which it does when it logs on to a store whose
+        /// default folders are missing.
         case wrongFreeCount(cFree: UInt16, freed: Int)
         /// A heap page map's allocation `index` starts after the next one, so it has a negative size, or ends after
         /// the heap block ([MS-PST] 2.3.1.5).

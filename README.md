@@ -434,7 +434,7 @@ Outlook 97's and 98's MSPST32 did the same with every copy. The only difference 
 
 The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and so does PstReader; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
 
-MSPST32 reads a heap whose `cFree` is wrong, but refuses the store when it next allocates in that heap. It allocates as it logs on when the store's default folders are missing, as in the Enron sample, so only some files with a wrong `cFree` are refused. The check reports every one. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
+MSPST32 reads a heap whose `cFree` is wrong, but refuses the store when it next allocates in that heap. It allocates as it logs on when the store's default folders are missing, as in the Enron sample, so only some files with a wrong `cFree` are refused. Outlook 97's and 98's Inbox Repair Tool report every one, and so does the check. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
 
 #### Compared with Outlook 97's and 98's Inbox Repair Tool
 
