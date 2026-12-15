@@ -77,7 +77,7 @@ Outlook 97's and 98's providers behave the same way in each of these:
 ../../../WindowsHarness/.venv/bin/python -I fuzz.py /tmp/fuzz98 --report
 ```
 
-A copy takes about a second with 10 processes. `findings/` keeps up to three copies of each kind of difference, with both readings.
+A copy takes about a second with 10 processes. `findings/` keeps up to three copies of each kind of difference, with both readings. After a change to FileCheck, `--recheck` makes each copy again from the log and runs only FileCheck on it, which takes a few minutes.
 
 ## The Inbox Repair Tool
 

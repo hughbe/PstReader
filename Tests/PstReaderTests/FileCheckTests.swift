@@ -372,6 +372,26 @@ final class FileCheckTests: XCTestCase {
                        FileCheck.Problem(.misplacedPageMap(ibHnpm: 76, allocationsEnd: 77), at: .node(folder)).description)
     }
 
+    /// [MS-PST] 2.3.1.5: a heap's cFree is the number of its freed allocations, which have length 0. MSPST32 reads a
+    /// heap whose cFree is wrong, but refuses the store when it allocates in it.
+    func testWrongFreeCount() throws {
+        let original = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, context, block, _) = try storeRecords(original)
+        let heapBlock = try XCTUnwrap(context.heap.blocks.first)
+        XCTAssertEqual(0, heapBlock.pageMap.cFree)
+        XCTAssertFalse(zip(heapBlock.pageMap.rgibAlloc, heapBlock.pageMap.rgibAlloc.dropFirst()).contains { $0 == $1 })
+        XCTAssertEqual([], try FileCheck(data: Data(original)).problems)
+
+        for cFree in [UInt16(1), heapBlock.pageMap.cAlloc + 1] {
+            var bytes = original
+            // The page map: cAlloc, cFree, then rgibAlloc.
+            try patchBlock(&bytes, ndb, block.bid, at: Int(heapBlock.ibHnpm) + 2, [UInt8(cFree & 0xFF), UInt8(cFree >> 8)])
+            XCTAssertEqual([FileCheck.Problem(.wrongFreeCount(cFree: cFree, freed: 0), at: .node(NID.SpecialInternal.messageStore))],
+                           try FileCheck(data: Data(bytes)).problems)
+            XCTAssertNoThrow(try PstFile(data: Data(bytes)).getRootFolder())
+        }
+    }
+
     /// [MS-PST] 2.3.3.3: a record's wPropType is a type [MS-OXCDATA] 2.11.1 defines; 0x0009 isn't one.
     func testUndefinedPropertyType() throws {
         var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))

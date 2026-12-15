@@ -392,7 +392,7 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
   - every PC value and table cell is read, and every value stored in a subnode finds it;
   - every property's type is one [MS-OXCDATA] defines;
   - every named property ID (0x8000 or more) in a PC, or in a table column a row has a value in, has an entry in the Name-to-ID-Map ([MS-PST] 2.4.2.2, 2.4.7), as MsgReader's check requires of a .msg file's named property mapping. Aspose.Email breaks this rule: in its three sample files, 2,415 values on messages and in contents tables have IDs past the end of their maps;
-  - heap page maps: each allocation inside its block, and the page map just after the last one, at an even offset ([MS-PST] 2.6.2.1.3), where every writer puts it;
+  - heap page maps: each allocation inside its block, the page map just after the last one, at an even offset ([MS-PST] 2.6.2.1.3), where every writer puts it, and a `cFree` that counts the freed allocations, those of length 0;
   - values of fixed-size types longer than 4 bytes are in allocations of their size;
   - BTHs: keys in order, allocations holding whole records, no index record pointing nowhere, and no levels in an empty one;
   - table columns: in tag order, the size their type needs, inside their part of the row, not overlapping, each with its own Cell Existence bit, and `PidTagLtpRowId` and `PidTagLtpRowVer` where they must be, as PtypInteger32;
@@ -423,18 +423,18 @@ The check was run on 4,000 copies of 15 PSTs, each with one to three random chan
 
 | What MSPST32 did | Copies | The check found a problem in |
 |---|---|---|
-| Read the file as before | 1,363 | 1,259 |
+| Read the file as before | 1,363 | 1,269 |
 | Read different values | 246 | 199 |
 | Read a different structure | 1,178 | 1,174 |
 | Lost an object | 434 | 434 |
-| Refused the file | 754 | 753 |
+| Refused the file | 754 | 754 |
 | Crashed | 24 | 24 |
 
 Outlook 97's and 98's MSPST32 did the same with every copy. The only difference in what they read: given a property whose stored type is `0xFFFF`, Outlook 97's `GetProps` reports the type as `0xCFFF`, without the multi-value bits, and Outlook 98's as `0xFFFF`. One copy whose values the comparison script couldn't decode is left out.
 
 The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and so does PstReader; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
 
-The one refusal it doesn't report is a message store whose heap's `cFree` was changed from 0 to 1, in a file another program wrote. MSPST32 read every copy of Outlook's own samples with only `cFree` changed. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
+MSPST32 reads a heap whose `cFree` is wrong, but refuses the store when it next allocates in that heap. It allocates as it logs on when the store's default folders are missing, as in the Enron sample, so only some files with a wrong `cFree` are refused. The check reports every one. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
 
 #### Compared with Outlook 97's and 98's Inbox Repair Tool
 

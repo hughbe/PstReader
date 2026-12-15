@@ -3,6 +3,7 @@ each damaged copy.
 
     python3 -I fuzz.py OUT COPIES [--outlook 97|98] [--seed N] [--jobs N] [--batch N] [--only REGION]
     python3 -I fuzz.py --report OUT
+    python3 -I fuzz.py --recheck OUT
 
 Each copy is one of SEEDS with one to three fields of a real structure changed, and its CRCs and signatures made right
 again (pstlayout.py), so the damage gets past the first checks. For each copy:
@@ -17,7 +18,7 @@ again (pstlayout.py), so the damage gets past the first checks. For each copy:
 OUT/log.jsonl has a line for each copy, and OUT/findings up to EXAMPLES copies of each kind of difference, with both
 readings. The same --seed makes the same copies, so a campaign can be run against each version and compared. --report
 prints what MSPST32 did, and in how many of those copies FileCheck found a problem, then the commonest kinds of
-difference.
+difference. --recheck makes each copy again from the log and runs only FileCheck on it, for when FileCheck changes.
 
 Run with WindowsHarness's venv, after building pstbench (`swift build -c release -Xswiftc -enable-testing` in
 Benchmarks).
@@ -344,6 +345,42 @@ def campaign(args):
               flush=True)
 
 
+def recheck(out, timeout):
+    """Makes each copy in OUT's log again from its seed and edits, and records FileCheck's problems with it afresh."""
+    with open(os.path.join(out, "campaign.json")) as f:
+        info = json.load(f)
+    rows = [json.loads(line) for line in open(os.path.join(out, "log.jsonl"))]
+    work = os.path.join(out, "recheck")
+    os.makedirs(work, exist_ok=True)
+    seeds_by_path = {path: Seed(path) for path in info["seeds"]}
+    baselines = {}
+    for path, seed in seeds_by_path.items():
+        base = os.path.join(work, f"base_{seed.name}.pst")
+        shutil.copy(os.path.join(RESOURCES, path), base)
+        baselines[path] = base
+    found = run_check(list(baselines.values()), timeout)
+    for path, seed in seeds_by_path.items():
+        seed.problems = found.get(baselines[path], set())
+    for start in range(0, len(rows), 500):
+        batch = rows[start:start + 500]
+        paths = []
+        for row in batch:
+            pst = seeds_by_path[row["seed"]].pst
+            data = pst.apply([(e["where"], e["offset"], bytes.fromhex(e["new"])) for e in row["edits"]])
+            path = os.path.join(work, row["copy"])
+            with open(path, "wb") as f:
+                f.write(data)
+            paths.append(path)
+        found = run_check(paths, timeout)
+        for row, path in zip(batch, paths):
+            row["problems"] = sorted(found.get(path, set()) - seeds_by_path[row["seed"]].problems)[:5]
+            os.remove(path)
+        print(f"{start + len(batch)} of {len(rows)} copies checked again", flush=True)
+    with open(os.path.join(out, "log.jsonl"), "w") as f:
+        f.writelines(json.dumps(row) + "\n" for row in rows)
+    shutil.rmtree(work)
+
+
 def report(out):
     with open(os.path.join(out, "campaign.json")) as f:
         info = json.load(f)
@@ -383,9 +420,12 @@ def main():
     parser.add_argument("--timeout", type=int, default=60)
     parser.add_argument("--only", help="change only regions whose names start with this")
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--recheck", action="store_true", help="run FileCheck again on the copies in OUT's log")
     args = parser.parse_args()
     if args.report:
         report(args.out)
+    elif args.recheck:
+        recheck(args.out, args.timeout)
     elif args.copies:
         campaign(args)
     else:
