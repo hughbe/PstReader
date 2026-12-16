@@ -63,6 +63,15 @@ MS-PST 2.3.1 doesn't say a heap's blocks but its last must be full. Outlook pads
 
 MS-PST 2.3.2.1 allows a BTH any number of index levels. Outlook 97's MSPST32 reads a BTH whose `bIdxLevels` is 0 or 1, and refuses a table whose row index has a `bIdxLevels` of 2 or more with `MAPI_E_CORRUPT_STORE`. In an ANSI file, Outlook would need over 266,000 rows in a table to write a third level. PstReader reads any number of levels.
 
+### Error values
+
+MS-PST doesn't mention `PtypErrorCode`, which MS-OXCDATA 2.11.1 defines as 4 bytes, so a property context or table can store one as it stores any other 4-byte value. Outlook 97's, 98's and 2000's MSPST32 don't keep the value:
+
+- When a client sets one with `SetProps`, MSPST32 reports no problem, but doesn't write it to the file.
+- When a file another program wrote has one, MSPST32 gives it as 0 (`S_OK`), whatever is stored. Each version gave 0 for nine stored values from `0x00000000` to `0xFFFFFFFF`, on the message store, a folder, a message, a recipient table row and an attachment.
+
+None of the 103 PSTs and OSTs in `Tests/PstReaderTests/Resources` has one in a property context. PstReader gives the stored value.
+
 ## The messaging layer
 
 - MS-PST 2.4.5.1.1 lists `PidTagMessageStatus` as a property every message has, but 2.5.2.3 and 2.5.3.1 say to read it from the folder's contents table, and Outlook stores it only there.
