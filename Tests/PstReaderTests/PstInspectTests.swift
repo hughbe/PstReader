@@ -391,6 +391,35 @@ final class PstInspectTests: XCTestCase {
         XCTAssertNotNil(named)
     }
 
+    /// The whole file: the message store, the folder tree, and each message with its recipients, attachments and
+    /// embedded messages, each with all of its properties.
+    func testDump() throws {
+        let dump = try run("dump", try path("outlook97_attachments"), "--json").json()
+        let store = try XCTUnwrap(dump["store"] as? [[String: Any]])
+        XCTAssertEqual(nil, store.first { $0["id"] as? String == "0xFF9" }?["calculated"] as? Bool)
+        XCTAssertEqual(true, store.first { $0["id"] as? String == "0xFF8" }?["calculated"] as? Bool)
+
+        let root = try XCTUnwrap(dump["root"] as? [String: Any])
+        XCTAssertEqual("0x122", root["nid"] as? String)
+        func subfolder(_ folder: [String: Any], _ nid: String) throws -> [String: Any] {
+            return try XCTUnwrap((folder["subfolders"] as? [[String: Any]])?.first { $0["nid"] as? String == nid })
+        }
+        let inbox = try subfolder(try subfolder(root, "0x8022"), "0x8082")
+        let message = try XCTUnwrap((inbox["messages"] as? [[String: Any]])?.first { $0["nid"] as? String == "0x200024" })
+        let attachments = try XCTUnwrap(message["attachments"] as? [[String: Any]])
+        XCTAssertEqual(["0x8025", "0x8045", "0x8065"], attachments.map { $0["nid"] as? String })
+
+        let embedded = try XCTUnwrap(attachments.last?["embedded"] as? [String: Any])
+        XCTAssertEqual("0x200044", embedded["nid"] as? String)
+        let pst = try PstFile(contentsOf: try getURL(name: "outlook97_attachments"))
+        let top = try XCTUnwrap(try pst.getRootFolder().children.first { $0.nid.rawValue == 0x8022 })
+        let listed = try XCTUnwrap(try top.children.first { $0.nid.rawValue == 0x8082 }?.getMessages().first { $0.nid.rawValue == 0x200024 })
+        let expected = try XCTUnwrap(try listed.getMessageDetails().attachments.last?.getAttachmentDetails().getEmbeddedMessage())
+        let subject = try XCTUnwrap((embedded["properties"] as? [[String: Any]])?.first { $0["id"] as? String == "0x37" })
+        XCTAssertNotNil(subject["value"] as? String)
+        XCTAssertEqual(try expected.properties.getProperty(id: 0x0037) as? String, subject["value"] as? String)
+    }
+
     func testReportOutput() throws {
         let report = Report.object([
             ("string", .string("a \"quoted\"\nline\twith\u{1} controls")),

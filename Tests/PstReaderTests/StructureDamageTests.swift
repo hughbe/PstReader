@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import MAPI
 import XCTest
 @testable import PstReader
 
@@ -104,6 +105,36 @@ final class StructureDamageTests: XCTestCase {
             if case .invalidRowMatrixSize = $0 { return true }
             return false
         }
+    }
+
+    /// [MS-PST] 2.3.4.4: "Each block except the last one MUST have a size of 8192 bytes". The Inbox's first
+    /// row-matrix block, 0x1120 at 92,352, holds 136 rows of 60 bytes (8,160 bytes) padded to 8,180. With its size
+    /// 8,160 in its BBT entry (at 103,556) and its trailer, and the XBLOCK's lcbTotal 20 bytes smaller, the rows
+    /// still fit, but MSPST32 refuses the table (MAPI_E_CORRUPT_STORE). With `.recover`, the rows are read and the
+    /// problem is listed.
+    func testRowMatrixBlockThatIsNotFullIsAnError() throws {
+        let damage: (inout [UInt8]) -> Void = { bytes in
+            for offset in [103556 + 8, 92352 + 8192 - 12] {
+                bytes[offset] = 0xE0
+                bytes[offset + 1] = 0x1F
+            }
+            bytes[31424 + 4] = 0xDC
+        }
+        let inbox = try folder(nid: 0x8082, in: try damaged("outlook97_many_messages", damage))
+        assertError(try inbox.getMessages()) {
+            if case .rowMatrixBlockNotFull(block: 0, size: 8160) = $0 { return true }
+            return false
+        }
+
+        var bytes = [UInt8](try getData(name: "outlook97_many_messages"))
+        damage(&bytes)
+        let pst = try PstFile(data: Data(bytes), options: [.skipIntegrityChecks, .recover])
+        XCTAssertEqual(600, try folder(nid: 0x8082, in: pst).getMessages().count)
+        XCTAssertTrue(pst.problems.contains(ReadProblem(error: .rowMatrixBlockNotFull(block: 0, size: 8160), recovery: .ignored)), "Problems: \(pst.problems)")
+
+        // FileCheck also reports the CRCs the damage leaves wrong.
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.rowMatrixBlockNotFull(block: 0, size: 8160)), at: .node(NID(rawValue: 0x808E)))), "\(problems)")
     }
 
     // MARK: - Data trees

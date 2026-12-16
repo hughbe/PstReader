@@ -540,6 +540,10 @@ public struct TableContext: LTPContext, Sendable {
         guard blocksFit else {
             throw PstReadError.invalidRowMatrixSize(expected: rowCount * rowSize, actual: dataBlocks.reduce(0) { $0 + $1.count })
         }
+        // Each block but the last is a whole block, padded after its last row.
+        for (index, block) in dataBlocks.enumerated().dropLast() where block.count != blockCapacity {
+            try ndb.recover(.rowMatrixBlockNotFull(block: index, size: block.count), by: .ignored)
+        }
 
         // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
         func exists(_ column: TCOLDESC, in buffer: [UInt8], at cebOffset: Int) -> Bool {
