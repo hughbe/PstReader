@@ -188,9 +188,10 @@ public final class PstFile: Sendable {
         return crcs
     }
 
+    // The caches hold nothing that refers to the file, because the file's folders, messages and message store
+    // keep it alive: a folder or message store held here would keep the file from ever being freed.
     private let namedPropertiesCache = Cached<Result<NamedPropertyMap, Error>>()
-    private let rootFolderCache = Cached<Folder?>()
-    private let messageStoreCache = Cached<MessageStore?>()
+    private let messageStorePropertiesCache = Cached<PropertiesReader?>()
     private let storePropertiesCache = Cached<PropertiesReader?>()
     private let calculationStoreCache = Cached<CalculatedProperties.Store>()
 
@@ -205,9 +206,9 @@ public final class PstFile: Sendable {
         return try? namedPropertyMap()
     }
     
-    /// The root folder, or nil if it can't be read. Use `getRootFolder()` to see why.
+    /// Reads the root folder, or returns nil if it can't be read. Use `getRootFolder()` to see why.
     public var rootFolder: Folder? {
-        return rootFolderCache.get { try? getRootFolder() }
+        return try? getRootFolder()
     }
 
     /// Reads the root folder. The folders below it are read when they're first needed.
@@ -218,13 +219,10 @@ public final class PstFile: Sendable {
     /// The message store: the file's own properties, such as its display name and the entry IDs of its special
     /// folders ([MS-PST] 2.4.3). Nil if they can't be read.
     public var messageStore: MessageStore? {
-        return messageStoreCache.get {
-            guard let storeProperties = storeProperties else {
-                return nil
-            }
-
-            return MessageStore(properties: CalculatedProperties.messageStore(storeProperties, store: calculationStore), file: self)
+        let properties = messageStorePropertiesCache.get {
+            storeProperties.map { CalculatedProperties.messageStore($0, store: calculationStore) }
         }
+        return properties.map { MessageStore(properties: $0, file: self) }
     }
 
     /// The message store PC's stored properties.
