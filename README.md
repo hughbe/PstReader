@@ -505,6 +505,7 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 
 - `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged, Outlook 97, 98 and 2000 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
 - [Tools/Outlook](Tools/Outlook/README.md) has each Outlook version's own Personal Folders provider, Outlook 97's, 98's or 2000's, write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `OutlookMapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in those providers, and [SpecDifferences.md](SpecDifferences.md) where they differ from MS-PST.
+- [Fuzz](Fuzz/README.md) fuzzes PstReader with libFuzzer and AddressSanitizer, using a mutator that changes one structure of a PST file at a time and corrects its CRCs. CI fuzzes on Linux for 5 minutes on each push and pull request, and for an hour each night.
 - `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:
 
   ```bash

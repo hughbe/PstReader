@@ -1,0 +1,69 @@
+{
+  "originHash" : "08d0e8937a8363f1447cffb4bc6aba7959797b4cca37eaac8a8a7dd974568a25",
+  "pins" : [
+    {
+      "identity" : "codepages",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/CodePages",
+      "state" : {
+        "revision" : "6bc86994123ad0b91affd327463ab83c9674a9d8",
+        "version" : "1.0.2"
+      }
+    },
+    {
+      "identity" : "compressedrtf",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/CompressedRtf",
+      "state" : {
+        "revision" : "698e4ad1f6c6654a4efdda5e019b9f16126d1c59",
+        "version" : "1.3.4"
+      }
+    },
+    {
+      "identity" : "datastream",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/DataStream",
+      "state" : {
+        "revision" : "315b0670af2dda41d3c4182de1aef78ca924dae4",
+        "version" : "2.1.4"
+      }
+    },
+    {
+      "identity" : "mimereader",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/MimeReader",
+      "state" : {
+        "revision" : "04855d12730ab7800a81bde118e7a76b41704ff8",
+        "version" : "1.2.3"
+      }
+    },
+    {
+      "identity" : "swiftbitfield",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/SwiftBitField",
+      "state" : {
+        "revision" : "720902c12584401b9b66504f03529ea9dcd9d019",
+        "version" : "1.0.2"
+      }
+    },
+    {
+      "identity" : "swiftmapi",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/SwiftMAPI",
+      "state" : {
+        "revision" : "0c8b6672e93c37056780a35d34ce74b61e4d2588",
+        "version" : "2.6.4"
+      }
+    },
+    {
+      "identity" : "windowsdatatypes",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/WindowsDataTypes",
+      "state" : {
+        "revision" : "e43277984350e5c4aae74a9ef705debf90403454",
+        "version" : "1.2.2"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -1,0 +1,40 @@
+name: Fuzz
+
+# libFuzzer needs Swift on Linux. Pushes and pull requests fuzz for 5 minutes, and a nightly run for an hour, each
+# with four fuzzers starting from the sample files. A crash, hang, leak or memory error fails the job, and the input
+# that caused it is uploaded.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to fuzz, in seconds
+        default: "3600"
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    container:
+      image: swift:6.4-noble
+      # LeakSanitizer uses ptrace.
+      options: --cap-add=SYS_PTRACE
+    steps:
+      - name: Install zlib
+        run: apt-get update && apt-get install -y zlib1g-dev
+      - uses: actions/checkout@v4
+      - name: Test the mutator
+        run: swift test --package-path Fuzz
+      - name: Fuzz
+        env:
+          SECONDS_TO_FUZZ: ${{ inputs.seconds || (github.event_name == 'schedule' && '3600') || '300' }}
+        run: Fuzz/fuzz.sh -jobs=4 -workers=4 -max_total_time=$SECONDS_TO_FUZZ
+      - name: Upload what failed
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: Fuzz/artifacts/
