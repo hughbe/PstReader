@@ -1,19 +1,20 @@
 # Outlook samples
 
-`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97` and `outlook98`, one feature each, with each Outlook version's own Personal Folders provider. It runs headless under WindowsHarness, on a machine with only that version's Windows Messaging installed, through its own `MAPI32.DLL`. `OutlookTests.swift` checks that PstReader reads back exactly what each recipe wrote.
+`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97`, `outlook98` and `outlook2000`, one feature each, with each Outlook version's own Personal Folders provider. It runs headless under WindowsHarness, on a machine with only that version's MAPI installed, through its own `MAPI32.DLL`. In Outlook 2000, `MAPI32.DLL` loads MAPI from `MSMAPI32.DLL`, in the folder the registry gives as the mail client's. `OutlookTests.swift` checks that PstReader reads back exactly what each recipe wrote.
 
 | Version | `MSPST32.DLL` | `MAPI32.DLL` and `SCANPST.EXE` | From the CD |
 |---|---|---|---|
 | Outlook 97 | 5.0.1457.3 | 5.0.1457.3 | `Office/WMS/WinNT` |
 | Outlook 98 | 5.5.2175.1 | 5.5.2174.0 | the cabinets in `EN/OL98/MPINT.CAB`, `MPINT_2S.CAB` and `MPINT_3S.CAB` |
+| Outlook 2000 | 5.5.2817.0 | `MSMAPI32.DLL` 5.5.2814.0, `SCANPST.EXE` 5.5.2174.0 | `PFILES/COMMON/SYSTEM/MAPI/1033` and its `NT` folder, of the English CD |
 
-Outlook 98's provider writes the same blocks and nodes as Outlook 97's, and reports the same properties. Some blocks are at other offsets, and the creation and modification times differ.
+Outlook 98's provider writes the same blocks and nodes as Outlook 97's, and reports the same properties. Some blocks are at other offsets, and the creation and modification times differ. Outlook 2000's writes the same bytes as Outlook 98's, except for the creation and modification times and the password sample's token after the header.
 
 ## Running it
 
 It needs:
 - the WindowsHarness repository next to this one, set up as its README says, or `HARNESS` pointing at it;
-- the version's CD image: for Outlook 97, wherever `OUTLOOK97_ISO` points (WindowsHarness's `binary.py` has a default); for Outlook 98, wherever `OUTLOOK98_ISO` points, or `OUTLOOK98.ISO` in WindowsHarness's cache. Outlook 98's files are in cabinets, which need `cabextract`.
+- the version's CD image: for Outlook 97, wherever `OUTLOOK97_ISO` points (WindowsHarness's `binary.py` has a default); for Outlook 98, wherever `OUTLOOK98_ISO` points, or `OUTLOOK98.ISO` in WindowsHarness's cache; for Outlook 2000, wherever `OUTLOOK2000_ISO` points, or `OUTLOOK2000.ISO` in WindowsHarness's cache. Outlook 98's files are in cabinets, which need `cabextract`. Outlook 2000's image can also be a raw one, with 2,448- or 2,352-byte sectors, as an `.mdf` file is.
 
 ```bash
 ../../../WindowsHarness/.venv/bin/python -I generate.py
@@ -58,7 +59,7 @@ The `password` samples have a 16-byte token after the header, and the bytes in i
 
 ## What MSPST32 showed
 
-Outlook 97's and 98's providers behave the same way in each of these:
+Outlook 97's, 98's and 2000's providers behave the same way in each of these:
 
 - Their PSTs are ANSI only: `SetProps` refuses `PT_UNICODE` values with `MAPI_E_BAD_CHARWIDTH`.
 - The password's CRC is of its ANSI bytes, as typed: `café` is stored as the CRC of `63 61 66 E9`, its Windows-1252 bytes, with no change of case.
@@ -81,7 +82,7 @@ A copy takes about a second with 10 processes. `findings/` keeps up to three cop
 
 ## The Inbox Repair Tool
 
-`scanpst.py` runs a version's Inbox Repair Tool, `SCANPST.EXE`, the same way. It has its own PST code, not MSPST32's. The script drives its dialogs as a user would: it enters the file's path, presses Start, reads the report and, if asked, presses Repair. Outlook 97's and 98's have the same dialogs. A scan takes about half a second.
+`scanpst.py` runs a version's Inbox Repair Tool, `SCANPST.EXE`, the same way. It has its own PST code, not MSPST32's. The script drives its dialogs as a user would: it enters the file's path, presses Start, reads the report and, if asked, presses Repair. Each version's tool has the same dialogs. A scan takes about half a second.
 
 ```bash
 ../../../WindowsHarness/.venv/bin/python -I scanpst.py --outlook 98 scan ../../Tests/PstReaderTests/Resources/outlook98/outlook98_zero_row_size.pst
@@ -98,4 +99,4 @@ swift build -c release
 What it showed is in the README's [Checking a file](../../README.md#checking-a-file), and its crash in [OutlookBugs.md](../../OutlookBugs.md). It also showed that:
 
 - Its report has three outcomes: no errors; "only minor inconsistencies", which it logs nothing for and leaves repair optional; and errors. Changing a recipient's name, so that a message's `PR_DISPLAY_TO` no longer matches it, is minor.
-- It writes a log beside the file (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes. Outlook 98's has the same ones.
+- It writes a log beside the file (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes. Outlook 98's and 2000's have the same ones.

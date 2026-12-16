@@ -263,7 +263,7 @@ Every stored value PstReader returns as stored, of every folder, message, conten
 
 ### Calculated properties
 
-Some properties aren't stored, but calculated when they're read ([MS-PST] 2.5), such as an object's entry ID, or a message's subject without its prefix. PstReader gives each object the properties Outlook's own reader, MSPST32, lists for it, with the same values: `OutlookMapiTests.swift` checks every message, recipient, attachment, embedded message, folder and message store in the Outlook 97 and 98 samples against what that version's MSPST32 itself reported. Where MS-PST and MSPST32 disagree, PstReader follows MSPST32, and MAPI's own definitions:
+Some properties aren't stored, but calculated when they're read ([MS-PST] 2.5), such as an object's entry ID, or a message's subject without its prefix. PstReader gives each object the properties Outlook's own reader, MSPST32, lists for it, with the same values: `OutlookMapiTests.swift` checks every message, recipient, attachment, embedded message, folder and message store in the Outlook 97, 98 and 2000 samples against what that version's MSPST32 itself reported. Where MS-PST and MSPST32 disagree, PstReader follows MSPST32, and MAPI's own definitions:
 
 - PidTagStoreRecordKey is the message store's record key, as MAPI defines it. MS-PST gives the store's entry ID.
 - PidTagStoreProvider is the Personal Folders provider's own MAPIUID (`4E495441-F9BF-B801-00AA-0037D96E0000`) for an ANSI file, as MAPI defines it, and only the message store lists it; folders and messages give it to `getProperty`. MS-PST gives the store's record key, and lists it on every object. Outlook 97 can't say what a Unicode file's provider gives, so for one PstReader keeps MS-PST's value.
@@ -412,46 +412,55 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 
 #### Where Outlook departs from MS-PST
 
-The check follows Outlook, so the files Outlook 97's and 98's MSPST32 write check clean. [SpecDifferences.md](SpecDifferences.md) lists every difference found between Outlook and MS-PST. These are the ones that change what the check requires:
+The check follows Outlook, so the files Outlook 97's, 98's and 2000's MSPST32 write check clean. [SpecDifferences.md](SpecDifferences.md) lists every difference found between Outlook and MS-PST. These are the ones that change what the check requires:
 
 - MS-PST 2.4.5.1.1 lists `PidTagMessageStatus` as a property every message has, but 2.5.2.3 and 2.5.3.1 say to read it from the folder's contents table, and Outlook stores it only there.
 - MS-PST 2.4.5.3 says every message has a recipient table, but Outlook writes none for a message without recipients.
 - Outlook leaves a contents table column for a named property ID its Name-to-ID-Map doesn't have, with no value in any row, as in `Outlook98Backup.pst` and the EDRM Enron `sample.pst`. Such a column isn't listed; one that a row has a value in is.
 - MS-PST's lists of a table's columns include ones Outlook 2000 and 2003 added, such as the replication columns (`0x0E30`, `0x0E33`, `0x0E34`, `0x0E38`) and a hierarchy table's `PidTagContainerClass`, which files from Outlook 97 to 2002 don't have. Only the columns every version writes are required: they're the ones Outlook 97's Inbox Repair Tool requires, and every sample file has them.
 
-#### Compared with Outlook 97 and 98
+#### Compared with Outlook 97, 98 and 2000
 
-The check was run on 4,000 copies of 15 PSTs, each with one to three random changes inside real structures and its CRCs recomputed, and so was each version's MSPST32 (`Tools/Outlook/fuzz.py`). The same seed made the same changes in each version's own samples:
+The check was run on 4,000 copies of 15 PSTs, each with one to three random changes inside real structures and its CRCs recomputed, and so was each version's MSPST32 (`Tools/Outlook/fuzz.py`). The same seed made the same changes in each version's own samples. Each cell gives the number of copies, and in brackets how many of them the check found a problem in:
 
-| What MSPST32 did | Copies | The check found a problem in |
+| What MSPST32 did | Outlook 97 and 98 | Outlook 2000 |
 |---|---|---|
-| Read the file as before | 1,363 | 1,269 |
-| Read different values | 246 | 199 |
-| Read a different structure | 1,178 | 1,174 |
-| Lost an object | 434 | 434 |
-| Refused the file | 754 | 754 |
-| Crashed | 24 | 24 |
+| Read the file as before | 1,363 (1,269) | 1,361 (1,267) |
+| Read different values | 246 (199) | 245 (198) |
+| Read a different structure | 1,178 (1,174) | 1,178 (1,174) |
+| Lost an object | 434 (434) | 436 (436) |
+| Refused the file | 754 (754) | 752 (752) |
+| Crashed | 24 (24) | 28 (28) |
 
-Outlook 97's and 98's MSPST32 did the same with every copy. The only difference in what they read: given a property whose stored type is `0xFFFF`, Outlook 97's `GetProps` reports the type as `0xCFFF`, without the multi-value bits, and Outlook 98's as `0xFFFF`. One copy whose values the comparison script couldn't decode is left out.
+Outlook 97's and 98's MSPST32 did the same with every copy. The only difference in what they read: given a property whose stored type is `0xFFFF`, Outlook 97's `GetProps` reports the type as `0xCFFF`, without the multi-value bits, and Outlook 98's as `0xFFFF`. One copy whose values the comparison script couldn't decode with those versions is left out of their column.
+
+Outlook 2000's MSPST32 did the same as Outlook 98's with all but 9 copies:
+
+- It crashed on 4 with a property whose type is `0xFFFF`, which Outlook 97 and 98 read ([OutlookBugs.md](OutlookBugs.md#a-property-of-an-undefined-type-is-looked-up-past-the-end-of-mspst32s-type-table)).
+- It lost the folders or messages listed by 2 tables whose `rgib[TCI_1b]` is past `rgib[TCI_bm]` ([MS-PST] 2.3.4.1). Outlook 97 and 98 read those tables, and PstReader refuses them, as Outlook 2000 does.
+- It opened 2 whose search activity list (NID `0x201`) couldn't be read, which Outlook 97 and 98 refuse. PstReader opens them.
+- In 1 whose search folder contents table can't be read, it kept `STORE_HAS_SEARCHES` in the store's `PidTagStoreState`, as PstReader does, where Outlook 98 cleared it.
 
 The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and so does PstReader; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
 
-MSPST32 reads a heap whose `cFree` is wrong, but refuses the store when it next allocates in that heap. It allocates as it logs on when the store's default folders are missing, as in the Enron sample, so only some files with a wrong `cFree` are refused. Outlook 97's and 98's Inbox Repair Tool report every one, and so does the check. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
+MSPST32 reads a heap whose `cFree` is wrong, but refuses the store when it next allocates in that heap. It allocates as it logs on when the store's default folders are missing, as in the Enron sample, so only some files with a wrong `cFree` are refused. Outlook 97's, 98's and 2000's Inbox Repair Tool report every one, and so does the check. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
 
-#### Compared with Outlook 97's and 98's Inbox Repair Tool
+#### Compared with Outlook 97's, 98's and 2000's Inbox Repair Tool
 
 `SCANPST.EXE` has its own PST code. Each version's was run, with `Tools/Outlook/scanpst.py`, on copies of that version's sample files, 150 of each, each with one byte of a block or B-tree page changed and its CRC recomputed:
 
-| | Outlook 97 | Outlook 98 |
-|---|---|---|
-| Copies | 2,400 | 2,250 |
-| Neither found anything | 640 | 581 |
-| Both found something | 1,629 | 1,522 |
-| Only the check found something | 73 | 83 |
-| Only the Inbox Repair Tool found something | 52 | 56 |
-| The Inbox Repair Tool stopped or crashed | 6 | 8 |
+| | Outlook 97 | Outlook 98 | Outlook 2000 |
+|---|---|---|---|
+| Copies | 2,400 | 2,250 | 2,250 |
+| Neither found anything | 640 | 581 | 585 |
+| Both found something | 1,629 | 1,522 | 1,539 |
+| Only the check found something | 73 | 83 | 71 |
+| Only the Inbox Repair Tool found something | 52 | 56 | 47 |
+| The Inbox Repair Tool stopped or crashed | 6 | 8 | 8 |
 
-In 2,208 of the 2,394 Outlook 97 copies the Inbox Repair Tool reported on, and 2,055 of the 2,242 Outlook 98 ones, PstReader's recovery found the same folders and items as it did. Most of what only the Inbox Repair Tool found are changes it calls minor and doesn't log: 34 of Outlook 97's 52 and 41 of Outlook 98's 56. What only the check finds are rules the Inbox Repair Tool doesn't enforce, such as a table's deprecated `hidIndex` and the Name-to-ID-Map. The check also enforces the structural rules that only the Inbox Repair Tool found broken: a zero `hidIndex` in an HID that isn't all zero, a page map that isn't just after the allocations, a table's required columns, a BTree page whose trailer gives a different BID from its parent page's entry, and a block BID with its reserved bit set. The Inbox Repair Tool also checks rules of Outlook's messaging layer that MS-PST doesn't give, and the check doesn't: the receive folder table's message classes, a message's `PidTagDisplayTo`, `PidTagDisplayCc` and `PidTagDisplayBcc` against its recipients (a change it calls "minor"), and its flags against its attachments. Its crashes are in [OutlookBugs.md](OutlookBugs.md).
+The copies are chosen by each sample's file name, so each version's are different. Outlook 2000's tool was also run on the 2,250 copies Outlook 98's was, and gave the same report, messages, folders, items and repair for every one.
+
+In 2,208 of the 2,394 Outlook 97 copies the Inbox Repair Tool reported on, 2,055 of the 2,242 Outlook 98 ones and 2,057 of the 2,242 Outlook 2000 ones, PstReader's recovery found the same folders and items as it did. Most of what only the Inbox Repair Tool found are changes it calls minor and doesn't log: 34 of Outlook 97's 52, 41 of Outlook 98's 56 and 32 of Outlook 2000's 47. What only the check finds are rules the Inbox Repair Tool doesn't enforce, such as a table's deprecated `hidIndex` and the Name-to-ID-Map. The check also enforces the structural rules that only the Inbox Repair Tool found broken: a zero `hidIndex` in an HID that isn't all zero, a page map that isn't just after the allocations, a table's required columns, a BTree page whose trailer gives a different BID from its parent page's entry, and a block BID with its reserved bit set. The Inbox Repair Tool also checks rules of Outlook's messaging layer that MS-PST doesn't give, and the check doesn't: the receive folder table's message classes, a message's `PidTagDisplayTo`, `PidTagDisplayCc` and `PidTagDisplayBcc` against its recipients (a change it calls "minor"), and its flags against its attachments. Its crashes are in [OutlookBugs.md](OutlookBugs.md).
 
 The check also compares a row's subject with its message's without the prefix marker ([MS-PST] 2.5.3.1.1.1), since some tables leave the marker out. It leaves out `PidTagLtpRowId` and `PidTagLtpRowVer`, which belong to the row, not the object.
 
@@ -497,8 +506,8 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 
 ## Development
 
-- `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged, Outlook 97 and Outlook 98 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
-- [Tools/Outlook](Tools/Outlook/README.md) has each Outlook version's own Personal Folders provider, Outlook 97's or Outlook 98's, write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `OutlookMapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in those providers, and [SpecDifferences.md](SpecDifferences.md) where they differ from MS-PST.
+- `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged, Outlook 97, 98 and 2000 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
+- [Tools/Outlook](Tools/Outlook/README.md) has each Outlook version's own Personal Folders provider, Outlook 97's, 98's or 2000's, write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `OutlookMapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in those providers, and [SpecDifferences.md](SpecDifferences.md) where they differ from MS-PST.
 - [Tools/Generate](Tools/Generate/README.md) writes PSTs from a description, laid out in valid but unusual ways, and checks with Hypothesis that `pstinspect check` finds nothing wrong with each and that PstReader reads back what was written. It can also give the files to Outlook 97's MSPST32.
 - `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:
 
