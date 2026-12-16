@@ -81,6 +81,10 @@ public enum PstReadError: Error, Hashable, Sendable {
     case invalidColumnCount(cCols: Int)
     /// [MS-PST] 2.3.4.4: a table's row matrix isn't the size its rows need.
     case invalidRowMatrixSize(expected: Int, actual: Int)
+    /// [MS-PST] 2.3.4.4: "Each block except the last one MUST have a size of 8192 bytes", so a row matrix's
+    /// blocks but its last are padded after their last row. Block `block` of this one has `size` bytes of data.
+    /// Outlook 97's MSPST32 refuses the table. With `.recover`, its rows are read.
+    case rowMatrixBlockNotFull(block: Int, size: Int)
     /// [MS-PST] 2.3.2.2, 2.3.2.3: a BTH's records are packed with no gaps, so its allocation is a whole number of
     /// records; this one has `size` bytes, which isn't. Outlook 97's MSPST32 refuses a store whose receive folder
     /// table has one. With `.recover`, the whole records are read.
