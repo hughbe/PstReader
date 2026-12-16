@@ -164,3 +164,8 @@ $RECYCLE.BIN/
 **/xcshareddata/WorkspaceSettings.xcsettings
 
 # End of https://www.toptal.com/developers/gitignore/api/swift,xcode,swiftpackagemanager,macos,windows
+
+# The fuzzer
+Fuzz/.build-fuzz/
+Fuzz/artifacts/
+Fuzz/fuzz-*.log
