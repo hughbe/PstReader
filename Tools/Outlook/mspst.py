@@ -384,7 +384,7 @@ class Store:
                 return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             return data.hex()
 
-        def wide(data: bytes):
+        def unicode(data: bytes):
             # The string up to its NUL. The bytes after it are whatever is in memory there.
             end = next((i for i in range(0, len(data) - 1, 2) if data[i:i + 2] == b"\0\0"), len(data))
             return data[:end].decode("utf-16-le", "surrogatepass")
@@ -424,7 +424,7 @@ class Store:
             elif kind == 0x001E:
                 value = text(emu.cstr(lo))
             elif kind == 0x001F:
-                value = emu.wstr(lo) if hasattr(emu, "wstr") else wide(emu.read(lo, 2 * 4096))
+                value = emu.wstr(lo) if hasattr(emu, "wstr") else unicode(emu.read(lo, 2 * 4096))
             elif kind == 0x0048:
                 value = emu.read(lo, 16).hex()
             elif kind == 0x0102:
