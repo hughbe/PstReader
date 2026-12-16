@@ -155,7 +155,7 @@ Where a structure is wrong but its block's CRC is right, PstReader reads it as M
 - A property context's records and a subnode BTree's entries are sorted, and MSPST32 finds them by binary search. One out of order, or repeating an ID, is read only if such a search would find it; the rest are left out.
 - A value in a data tree whose `lcbTotal` is wrong is `lcbTotal` bytes long: cut short, or with zeros after the data, where MSPST32 returns the last block's padding and trailer and then memory it never filled (see [OutlookBugs.md](OutlookBugs.md)). An `lcbTotal` more than the tree's blocks could hold is an error (`invalidLcbTotal`), where MSPST32 still tries to return it. A data tree with no blocks is an error (`invalidCEnt`).
 - A table with no columns, or whose row matrix can't be found, is an error (`invalidColumnCount`, `invalidHid` or `noSuchNode`), even if it has no rows.
-- A row matrix without the blocks its rows need is an error (`invalidRowMatrixSize`). Each block but the last holds a full block of rows.
+- A row matrix without the blocks its rows need is an error (`invalidRowMatrixSize`). Each block but the last holds a full block of rows, and is padded after them to the block's full size ([MS-PST] 2.3.4.4); a block that isn't is an error too (`rowMatrixBlockNotFull`).
 - A heap, property tree or table definition that doesn't hold together loses what it holds, as in the table above.
 - A property context's BTH must have 2-byte keys and 6-byte entries, and a table's row index 4-byte keys and 2-byte entries in ANSI files or 4-byte ones in Unicode files ([MS-PST] 2.3.3, 2.3.4.3); otherwise it's an error (`invalidCbKey` or `invalidCbEnt`), as MSPST32 can't read it either. 0xAC tables have 4-byte row index entries even in ANSI files.
 - BTree pages are binary-searched, as MSPST32 does. The first entry of a branch page covers every key before the second's, so a damaged first key loses nothing.
@@ -169,6 +169,7 @@ Where a structure is wrong but its block's CRC is right, PstReader reads it as M
 #### Where PstReader differs from MSPST32
 
 - MSPST32 also rejects a branch page entry whose child page has a `cLevel` that isn't below its own. PstReader doesn't, because Aspose.Email writes files like this (`destination.pst` has a level-3 page below a level-2 one) with intact entries.
+- MSPST32 misreads a data tree, and refuses a heap, when a block other than the last isn't full, and refuses both when an XBLOCK other than the last in an XXBLOCK isn't full. It also refuses a BTH with more than two levels. MS-PST allows all of these, and PstReader reads them. [SpecDifferences.md](SpecDifferences.md) has the details.
 - When MSPST32 opens a file that lacks some default folders, such as Inbox or Sent Items, it creates them. PstReader only reads, so it reports such a file as it is.
 - MSPST32 also rejects a page whose trailer has a different BID from the header or parent page entry that points to it. PstReader only checks pages' CRCs and signatures, because Aspose.Email writes files like this: when it rewrites a page, it leaves the old BID in whatever points to it. The pages are otherwise intact. `FileCheck` reports them.
 - MSPST32 reads some folders when it logs on, so in some files it rejects a damaged hierarchy table that PstReader only reports in `subfoldersError`.
@@ -194,6 +195,7 @@ The rules above make PstReader strict by default, which suits code that writes P
 - A BTree page or BTH header that gives the wrong entry size is read with the size MS-PST requires.
 - A table row without a `PidTagLtpRowId` cell gives its object by the row index's key.
 - A data tree whose `lcbTotal` is wrong returns all of its blocks' data, neither cut short nor padded, and data blocks an XXBLOCK names are read as they are.
+- A row matrix block that isn't padded to its full size is read.
 - A BTH or row matrix with a partial record or row at its end gives the whole ones, and a BTH index record that points nowhere loses only the records below it.
 - A value in a subnode that isn't there is left out, and the object's other values are still read.
 - A damaged first PMap, or an `fAMapValid` MS-PST doesn't define, is ignored. The AMaps are then taken as invalid.
@@ -396,7 +398,7 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
   - values of fixed-size types longer than 4 bytes are in allocations of their size;
   - BTHs: keys in order, allocations holding whole records, no index record pointing nowhere, and no levels in an empty one;
   - table columns: in tag order, the size their type needs, inside their part of the row, not overlapping, each with its own Cell Existence bit, and `PidTagLtpRowId` and `PidTagLtpRowVer` where they must be, as PtypInteger32;
-  - the Cell Existence Block's size, the row matrix holds whole rows, and the deprecated `hidIndex` is zero;
+  - the Cell Existence Block's size, the row matrix holds whole rows, each of its blocks but the last is full, and the deprecated `hidIndex` is zero;
   - each row index entry gives its own row, and that row has a `PidTagLtpRowId` cell holding the entry's ID;
   - each hierarchy, contents, FAI contents, recipient and attachment table has the columns MS-PST requires of its kind of table ([MS-PST] 2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.5.3.1, 2.4.6.1.1).
 - The messaging layer ([MS-PST] 2.4, 2.7):
@@ -469,6 +471,7 @@ swift run -c release pstinspect folders Archive.pst
 | `message <file> <message>` | A message's properties, [best body](#message-bodies), recipients and attachments |
 | `save-attachment <file> <message> <attachment> --output <path>` | Writes an attachment's data to a file, a piece at a time |
 | `names <file>` | The named-property map: each ID's GUID and name or LID |
+| `dump <file>` | The message store, and every folder, message, recipient, attachment and embedded message, with all of their properties. With `--json`, a whole file can be compared with what was written to it |
 | `check <file>` | Everything [Checking a file](#checking-a-file) finds, with where it is and the MS-PST section it breaks |
 | `carve <file>` | What [Recovering deleted items](#recovering-deleted-items) finds: each item's status, block, offset, and whether its space is free |
 | `nodes <file>`, `blocks <file>`, `pages <file>`, `maps <file>` | The NBT, the BBT, their pages, and the allocation maps |
@@ -496,6 +499,7 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 
 - `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged, Outlook 97 and Outlook 98 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
 - [Tools/Outlook](Tools/Outlook/README.md) has each Outlook version's own Personal Folders provider, Outlook 97's or Outlook 98's, write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `OutlookMapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in those providers, and [SpecDifferences.md](SpecDifferences.md) where they differ from MS-PST.
+- [Tools/Generate](Tools/Generate/README.md) writes PSTs from a description, laid out in valid but unusual ways, and checks with Hypothesis that `pstinspect check` finds nothing wrong with each and that PstReader reads back what was written. It can also give the files to Outlook 97's MSPST32.
 - `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:
 
   ```bash

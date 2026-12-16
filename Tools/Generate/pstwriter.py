@@ -9,7 +9,8 @@ A `Store` says what the file holds and a `Layout` says how it's laid out. The la
 writes. Its other values make shapes Outlook rarely or never writes, all of which MS-PST allows: BTrees with few
 entries to a page, data blocks smaller than they need be, subnode trees with SIBLOCKs, heaps spread over many
 blocks, BTHs with index levels, row matrices in subnodes, blocks in any order with free space between them, and
-blocks shared between nodes.
+blocks shared between nodes. The one exception is `pad_row_blocks`, which can write row matrices MS-PST calls
+corrupt.
 
 `write(store, layout)` returns the file's bytes.
 """
@@ -174,9 +175,13 @@ class Layout:
     # The most records a BTH's leaf allocation holds, and the most an index allocation holds.
     bth_leaf: Optional[int] = None
     bth_index: Optional[int] = None
-    # Whether a table's rows are in a subnode even when they'd fit in its heap, and whether each block of a row
-    # matrix in a subnode is padded to the block's size.
+    # Whether a table's rows are in a subnode even when they'd fit in its heap.
     rows_in_subnode: bool = False
+    # Whether each block of a heap but the last is the size of a whole block, with free space after its page
+    # map, as Outlook writes them.
+    pad_heap_blocks: bool = True
+    # Whether each block of a row matrix in a subnode but the last is padded to the block's size. MS-PST 2.3.4.4
+    # requires it, so a file written without it is corrupt.
     pad_row_blocks: bool = True
     # Whether an empty multi-valued string or binary value is stored as a count of 0, rather than as HNID 0.
     empty_mv_counted: bool = False
@@ -612,6 +617,8 @@ class Heap:
             built.append(body)
         free = [self.ndb.fmt.max_block - len(b) for b in built]
         levels = [_fill_level(f) for f in free]
+        if self.ndb.layout.pad_heap_blocks:
+            built = [b.ljust(self.ndb.fmt.max_block, b"\0") if i < len(built) - 1 else b for i, b in enumerate(built)]
         first = built[0]
         struct.pack_into("<BBI", first, 2, 0xEC, self.client_sig, self.hid(self.root) if self.root is not None else 0)
         first[8:12] = _fill_bytes(levels[0:8], 4)
@@ -975,7 +982,7 @@ def complete(store, unicode):
     store's, each folder's counts, and each message's and attachment's required properties."""
     s = _string_type(unicode)
 
-    def message(m):
+    def message(m, embedded=False):
         props = dict(m.props)
         props.setdefault(0x001A, (s, _text("IPM.Note", unicode)))
         props.setdefault(0x0E07, (PT_LONG, 0))
@@ -986,15 +993,16 @@ def complete(store, unicode):
         attachments = []
         for position, a in enumerate(m.attachments):
             aprops = dict(a.props)
-            embedded = message(a.embedded) if a.embedded else None
-            aprops.setdefault(0x3705, (PT_LONG, 5 if embedded else 1))
+            inner = message(a.embedded, embedded=True) if a.embedded else None
+            aprops.setdefault(0x3705, (PT_LONG, 5 if inner else 1))
             aprops.setdefault(0x0E20, (PT_LONG, 0))
             aprops.setdefault(0x370B, (PT_LONG, -1))
-            if embedded:
+            if inner:
                 aprops[0x3701] = (PT_OBJECT, None)
-            attachments.append(Attachment(aprops, embedded))
+            attachments.append(Attachment(aprops, inner))
         recipients = [Recipient(dict(r.props)) for r in m.recipients]
-        return Message(props, recipients, attachments, m.status)
+        # An embedded message has no contents table row to keep PidTagMessageStatus in.
+        return Message(props, recipients, attachments, None if embedded else m.status)
 
     def folder(f):
         messages = [message(m) for m in f.messages]

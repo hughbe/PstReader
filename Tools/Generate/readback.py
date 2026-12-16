@@ -131,8 +131,9 @@ def compare_message(where, expected, actual, differences):
     for recipient in actual["recipients"]:
         row = {int(p["id"], 16): p.get("value") for p in recipient["properties"]}.get(0x3000)
         recipients[row] = recipient
-    if len(recipients) != len(actual["recipients"]) or sorted(recipients, key=str) != list(range(len(expected.recipients))):
-        differences.append(f"{where}: {len(actual['recipients'])} recipients with row IDs {sorted(recipients, key=str)}, not {len(expected.recipients)}")
+    if len(recipients) != len(actual["recipients"]) or set(recipients) != set(range(len(expected.recipients))):
+        rows = sorted(recipients, key=lambda row: (not isinstance(row, int), row if isinstance(row, int) else 0))
+        differences.append(f"{where}: {len(actual['recipients'])} recipients with row IDs {rows}, not {len(expected.recipients)}")
     for index, recipient in enumerate(expected.recipients):
         if index in recipients:
             compare_properties(f"{where}, recipient {index}", recipient.props, recipients[index]["properties"], differences)

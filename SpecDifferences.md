@@ -1,6 +1,6 @@
 # Where Outlook differs from MS-PST
 
-[MS-PST] describes the file format, and Outlook's Personal Folders provider, `MSPST32.DLL`, writes and reads the files. This page lists where the two disagree, and where Outlook stores data MS-PST doesn't describe. The findings come from the sample files in `Tests/PstReaderTests/Resources`, and from running Outlook 97's and Outlook 98's MSPST32 with [`Tools/Outlook`](Tools/Outlook/README.md). Section and note numbers are those of [MS-PST] revision 11.2 (18 February 2025). [OutlookBugs.md](OutlookBugs.md) lists the damage that crashes MSPST32.
+[MS-PST] describes the file format, and Outlook's Personal Folders provider, `MSPST32.DLL`, writes and reads the files. This page lists where the two disagree, and where Outlook stores data MS-PST doesn't describe. The findings come from the sample files in `Tests/PstReaderTests/Resources`, from running Outlook 97's and Outlook 98's MSPST32 with [`Tools/Outlook`](Tools/Outlook/README.md), and from giving MSPST32 files written by [`Tools/Generate`](Tools/Generate/README.md). Section and note numbers are those of [MS-PST] revision 11.2 (18 February 2025). [OutlookBugs.md](OutlookBugs.md) lists the damage that crashes MSPST32.
 
 ## The header
 
@@ -44,6 +44,24 @@ MS-PST 2.2.2.2 says writers MUST set a BID's reserved bit to zero, and its note 
 ### A page trailer's BID
 
 MS-PST 2.2.2.7.1 gives a page trailer's `bid` as the BID of the page, but doesn't say it must be the BID in the header's or parent page's BREF that points to the page. MSPST32 refuses a file where they differ, with `MAPI_E_CORRUPT_STORE` (`0x80040600`). Aspose.Email writes files like this. PstReader reads them, and `FileCheck` reports them as `pageBidDiffers`.
+
+### How deep a BTree can be
+
+MS-PST 2.2.2.7.7 says the NBT and BBT use "a general BTree implementation that supports up to 8 intermediate levels", which would allow a root page with a `cLevel` of 8. MSPST32 reads a BTree whose root page has a `cLevel` of 7, eight levels of pages in all, and refuses one whose root has a `cLevel` of 8 with `MAPI_E_CORRUPT_STORE`. PstReader reads the same BTrees as MSPST32, and refuses a deeper one as `bTreeTooDeep`.
+
+### Data trees whose blocks aren't full
+
+MS-PST 2.2.2.8.3.2 doesn't say how much data each block of a data tree holds. Outlook fills every block but the last, and MSPST32 reads a data tree as if each block but the last were full. Given one whose blocks hold less, it returns the wrong bytes for the value: a 3,581-byte binary value in blocks of 100 bytes came back as 120 zeros. It also needs each XBLOCK an XXBLOCK names, but the last, to be full. It can't open a value whose XXBLOCK names XBLOCKs that aren't, and refuses to open a file whose heap is in one, with `MAPI_E_CORRUPT_STORE`. Outlook fills each XBLOCK with 2,043 BIDs in an ANSI file, so it writes an XXBLOCK only for a value over 16 MB. MS-PST 2.3.1.6.2 allows a heap in an XXBLOCK. PstReader reads each block's own data, and any XBLOCKs an XXBLOCK names.
+
+## Lists, tables and properties
+
+### Heaps whose blocks aren't full
+
+MS-PST 2.3.1 doesn't say a heap's blocks but its last must be full. Outlook pads each of them to the full block size, and MSPST32 needs it. It refuses to open a file whose heaps have blocks that aren't padded, with `MAPI_E_EXTENDED_ERROR` (`0x80040119`), and refuses a table whose heap has one with `MAPI_E_CORRUPT_STORE`. PstReader reads these heaps.
+
+### BTHs with more than one index level
+
+MS-PST 2.3.2.1 allows a BTH any number of index levels. MSPST32 reads a BTH whose `bIdxLevels` is 0 or 1, and refuses a table whose row index has a `bIdxLevels` of 2 or more with `MAPI_E_CORRUPT_STORE`. In an ANSI file, Outlook would need over 266,000 rows in a table to write a third level. PstReader reads any number of levels.
 
 ## The messaging layer
 
