@@ -127,6 +127,33 @@ final class OutlookMapiTests: XCTestCase {
         XCTAssert(failures.isEmpty, "\(failures.count) differences from MSPST32:\n" + failures.prefix(40).joined(separator: "\n"))
     }
 
+    /// Outlook 97's, 98's and 2000's MSPST32 report the same properties, with the same values, for each object of
+    /// their samples, apart from the times (PT_SYSTIME) at which the samples were made (OutlookVersions.md).
+    func testEveryVersionsMspst32ReadsItsSamplesAlike() throws {
+        func withoutTimes(_ value: Any) -> Any {
+            if let object = value as? [String: Any] {
+                return object.filter { !$0.key.hasSuffix("0040") }.mapValues(withoutTimes)
+            }
+            if let array = value as? [Any] {
+                return array.map(withoutTimes)
+            }
+            return value
+        }
+        func normalized(_ name: String) throws -> Data {
+            return try JSONSerialization.data(withJSONObject: withoutTimes(try json(name)), options: .sortedKeys)
+        }
+
+        let names = try views().filter { $0.key.hasPrefix("outlook97_") }.values.joined().sorted()
+        XCTAssertEqual(41, names.count)
+        for name in names {
+            let recipe = name.dropFirst("outlook97".count)
+            let expected = try normalized(name)
+            for version in ["98", "2000"] {
+                XCTAssertEqual(expected, try normalized("outlook\(version)\(recipe)"), "outlook\(version)\(recipe)")
+            }
+        }
+    }
+
     private func compareMessage(_ where: String, _ view: [String: Any], _ message: PstFile.Message) throws {
         compare(`where`, .message, try XCTUnwrap(view["properties"] as? [String: Any]), message.properties)
         let recipients = try XCTUnwrap(view["recipients"] as? [[String: Any]])
