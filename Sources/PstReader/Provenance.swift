@@ -84,20 +84,22 @@ public struct ValueLocation: Hashable, CustomStringConvertible, Sendable {
     /// Where the value's bytes are, in order. For a value in a record or cell, the bytes of it that hold the
     /// value. Empty for an empty value.
     public let spans: [ByteSpan]
-    /// How many zero bytes end the value that aren't in the file: a damaged data tree's `lcbTotal` gave more than
-    /// its blocks hold ([MS-PST] 2.2.2.8.3.1).
-    public let unfilled: Int
+    /// Where the value has zero bytes that aren't in the file, as ranges of the value's bytes. The spans' bytes
+    /// fill the rest, in order. A damaged data tree adds them: after its data, where its `lcbTotal` gives more than
+    /// its blocks hold ([MS-PST] 2.2.2.8.3.1), and after a data block before the last that holds less than a whole
+    /// block.
+    public let zeros: [Range<Int>]
 
-    init(storage: Storage, holder: ByteSpan?, spans: [ByteSpan], unfilled: Int = 0) {
+    init(storage: Storage, holder: ByteSpan?, spans: [ByteSpan], zeros: [Range<Int>] = []) {
         self.storage = storage
         self.holder = holder
         self.spans = spans
-        self.unfilled = unfilled
+        self.zeros = zeros
     }
 
     /// How many bytes the value has.
     public var count: Int {
-        return spans.reduce(0) { $0 + $1.range.count } + unfilled
+        return spans.reduce(0) { $0 + $1.range.count } + zeros.reduce(0) { $0 + $1.count }
     }
 
     public var description: String {
@@ -108,29 +110,31 @@ public struct ValueLocation: Hashable, CustomStringConvertible, Sendable {
         for span in spans {
             s += ", \(span)"
         }
-        if unfilled > 0 {
-            s += ", then \(unfilled) zero bytes not in the file"
+        for range in zeros {
+            s += ", zeros not in the file at \(range.lowerBound)..<\(range.upperBound)"
         }
         return s
     }
 }
 
 extension NodeDatabase {
-    /// Where a data tree's data is: each data block's bytes, in order, and how many zero bytes follow that aren't in
+    /// Where a data tree's data is: each data block's bytes, in order, and where the value has zeros that aren't in
     /// the file.
-    func dataSpans(dataBid: BID) throws -> (spans: [ByteSpan], unfilled: Int) {
+    func dataSpans(dataBid: BID) throws -> (spans: [ByteSpan], zeros: [Range<Int>]) {
         var spans: [ByteSpan] = []
-        var unfilled = 0
-        for segment in try dataSegments(dataBid: dataBid) {
+        var zeros: [Range<Int>] = []
+        var offset = 0
+        for segment in try dataSegments(dataBid: dataBid) where segment.count > 0 {
             if let block = segment.block {
-                if segment.count > 0 {
-                    spans.append(ByteSpan(block: block, range: 0 ..< segment.count))
-                }
+                spans.append(ByteSpan(block: block, range: 0 ..< segment.count))
+            } else if let last = zeros.last, last.upperBound == offset {
+                zeros[zeros.count - 1] = last.lowerBound ..< offset + segment.count
             } else {
-                unfilled += segment.count
+                zeros.append(offset ..< offset + segment.count)
             }
+            offset += segment.count
         }
-        return (spans, unfilled)
+        return (spans, zeros)
     }
 
     /// Where a subnode's data is.
@@ -138,8 +142,8 @@ extension NodeDatabase {
         guard let node = subnodes?.lookup(key: UInt64(nid.rawValue)) else {
             throw PstReadError.noSuchNode(nid: nid.rawValue)
         }
-        let (spans, unfilled) = try dataSpans(dataBid: node.dataBid)
-        return ValueLocation(storage: .inSubnode(nid), holder: holder, spans: spans, unfilled: unfilled)
+        let (spans, zeros) = try dataSpans(dataBid: node.dataBid)
+        return ValueLocation(storage: .inSubnode(nid), holder: holder, spans: spans, zeros: zeros)
     }
 }
 

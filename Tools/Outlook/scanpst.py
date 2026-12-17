@@ -1,15 +1,15 @@
 """An Outlook version's Inbox Repair Tool, SCANPST.EXE from its CD, run headless under WindowsHarness, and a comparison
 of what it finds in damaged files with what PstReader finds. --outlook picks the version: 97 (5.0.1457.3, the default),
-98 or 2000 (both 5.5.2174.0).
+98, 2000 or 2002 (all three 5.5.2174.0, the same program).
 
 SCANPST.EXE has its own PST code: it doesn't use MSPST32. It is driven as a user would: the file's path is entered,
 Start is pressed, the report is read, and Repair is pressed if asked for. It writes a log (TEST.LOG) beside the file.
 
-    scanpst.py [--outlook 97|98|2000] scan <file.pst> [--repair <out.pst>]
+    scanpst.py [--outlook 97|98|2000|2002] scan <file.pst> [--repair <out.pst>]
         Scans one file and prints the report and log. With --repair, repairs it too, without a backup, and saves the
         result.
 
-    scanpst.py [--outlook 97|98|2000] compare <pstinspect> <seeds> <records> [--per-seed N]
+    scanpst.py [--outlook 97|98|2000|2002] compare <pstinspect> <seeds> <records> [--per-seed N]
         Makes N damaged copies of each .pst in <seeds>, each with one byte of a block or B-tree page changed and its
         CRC recomputed, so that only the structure's own rules can find the change. Runs SCANPST.EXE and pstinspect
         (check, folders, folders --recover) on each, and writes what each found to <records>/<name>.json. The copies

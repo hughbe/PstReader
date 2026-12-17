@@ -1,20 +1,21 @@
 # Outlook samples
 
-`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97`, `outlook98` and `outlook2000`, one feature each, with each Outlook version's own Personal Folders provider. It runs headless under WindowsHarness, on a machine with only that version's MAPI installed, through its own `MAPI32.DLL`. In Outlook 2000, `MAPI32.DLL` loads MAPI from `MSMAPI32.DLL`, in the folder the registry gives as the mail client's. `OutlookTests.swift` checks that PstReader reads back exactly what each recipe wrote.
+`generate.py` makes the PSTs in `Tests/PstReaderTests/Resources/outlook97`, `outlook98`, `outlook2000` and `outlook2002`, one feature each, with each Outlook version's own Personal Folders provider. It runs headless under WindowsHarness, on a machine with only that version's MAPI installed, through its own `MAPI32.DLL`. In Outlook 2000 and 2002, `MAPI32.DLL` loads MAPI from `MSMAPI32.DLL`, in the folder the registry gives as the mail client's. `OutlookTests.swift` checks that PstReader reads back exactly what each recipe wrote.
 
 | Version | `MSPST32.DLL` | `MAPI32.DLL` and `SCANPST.EXE` | From the CD |
 |---|---|---|---|
 | Outlook 97 | 5.0.1457.3 | 5.0.1457.3 | `Office/WMS/WinNT` |
 | Outlook 98 | 5.5.2175.1 | 5.5.2174.0 | the cabinets in `EN/OL98/MPINT.CAB`, `MPINT_2S.CAB` and `MPINT_3S.CAB` |
 | Outlook 2000 | 5.5.2817.0 | `MSMAPI32.DLL` 5.5.2814.0, `SCANPST.EXE` 5.5.2174.0 | `PFILES/COMMON/SYSTEM/MAPI/1033` and its `NT` folder, of the English CD |
+| Outlook 2002 | 10.0.2623 | `MSMAPI32.DLL` 10.0.2625, `SCANPST.EXE` 5.5.2174.0 | `OFFICE1.CAB` of the Office XP CD, and `FILES/OSP/1033/OSP1.CAB` for the C run-time |
 
-Outlook 98's provider writes the same blocks and nodes as Outlook 97's, and reports the same properties. Some blocks are at other offsets, and the creation and modification times differ. Outlook 2000's writes the same bytes as Outlook 98's, except for the creation and modification times and the password sample's token after the header.
+Outlook 98's provider writes the same blocks and nodes as Outlook 97's, and reports the same properties. Some blocks are at other offsets, and the creation and modification times differ. Outlook 2000's writes the same bytes as Outlook 98's, except for the creation and modification times and the password sample's token after the header. Outlook 2002's writes the same nodes as Outlook 2000's, some of their blocks at other offsets, and differs from it in the times and in two table rows' row versions ([OutlookVersions.md](../../OutlookVersions.md#valid-files)). Its `MSPST32.DLL` needs Office's `MSO.DLL` 10.0, from `OFFICE1.CAB`, which is installed with it.
 
 ## Running it
 
 It needs:
 - the WindowsHarness repository next to this one, set up as its README says, or `HARNESS` pointing at it;
-- the version's CD image: for Outlook 97, wherever `OUTLOOK97_ISO` points (WindowsHarness's `binary.py` has a default); for Outlook 98, wherever `OUTLOOK98_ISO` points, or `OUTLOOK98.ISO` in WindowsHarness's cache; for Outlook 2000, wherever `OUTLOOK2000_ISO` points, or `OUTLOOK2000.ISO` in WindowsHarness's cache. Outlook 98's files are in cabinets, which need `cabextract`. Outlook 2000's image can also be a raw one, with 2,448- or 2,352-byte sectors, as an `.mdf` file is.
+- the version's CD image: for Outlook 97, wherever `OUTLOOK97_ISO` points (WindowsHarness's `binary.py` has a default); for Outlook 98, wherever `OUTLOOK98_ISO` points, or `OUTLOOK98.ISO` in WindowsHarness's cache; for Outlook 2000, wherever `OUTLOOK2000_ISO` points, or `OUTLOOK2000.ISO` in WindowsHarness's cache; for Outlook 2002, the Office XP CD, wherever `OUTLOOK2002_ISO` points, or `OUTLOOK2002.ISO` in WindowsHarness's cache. Outlook 98's and 2002's files are in cabinets, which need `cabextract`. Outlook 2000's and 2002's images can also be raw ones, with 2,448- or 2,352-byte sectors, as an `.mdf` file is.
 
 ```bash
 ../../../WindowsHarness/.venv/bin/python -I generate.py
@@ -45,6 +46,7 @@ Saving a message changes the PST MSPST32 writes, so each recipe is run again to 
 | `folders` | Six levels of folders, a folder with 40 subfolders, and calendar, contact and task folders |
 | `property_types` | Every property type an ANSI PST holds, multi-valued ones included |
 | `value_sizes` | Values either side of the heap's 3,580-byte limit, and bodies big enough for a data tree |
+| `unicode_values` | A subject and body set as `PT_UNICODE`, which Outlook 2002's MSPST32 stores as `PT_STRING8`. Outlook 2002's only: the others refuse them |
 | `huge_attachment` | A 17,000,000-byte attachment, whose data tree has an XXBLOCK. Outlook 97's only: Outlook 98's has the same blocks and nodes |
 | `many_messages` | 600 messages in one folder |
 | `recipients` | To, Cc and Bcc recipients |
@@ -59,9 +61,9 @@ The `password` samples have a 16-byte token after the header, and the bytes in i
 
 ## What MSPST32 showed
 
-Outlook 97's, 98's and 2000's providers behave the same way in each of these:
+Outlook 97's, 98's, 2000's and 2002's providers behave the same way in each of these, except the first:
 
-- Their PSTs are ANSI only: `SetProps` refuses `PT_UNICODE` values with `MAPI_E_BAD_CHARWIDTH`.
+- Their PSTs are ANSI only. Outlook 97's, 98's and 2000's `SetProps` refuses `PT_UNICODE` values with `MAPI_E_BAD_CHARWIDTH`. Outlook 2002's accepts them, and stores them as `PT_STRING8` in the system's code page, with a question mark for each character the code page doesn't have (the `unicode_values` sample).
 - The password's CRC is of its ANSI bytes, as typed: `café` is stored as the CRC of `63 61 66 E9`, its Windows-1252 bytes, with no change of case.
 - Properties `0x6600`–`0x67FF` are the provider's own: `SetProps` refuses them with `E_ACCESSDENIED`.
 - `DeleteFolder` refuses `DEL_MESSAGES` as an unknown flag (`MAPI_E_UNKNOWN_FLAGS`), so a folder is emptied before it's deleted.
@@ -99,19 +101,19 @@ swift build -c release
 What it showed is in the README's [Checking a file](../../README.md#checking-a-file), and its crash in [OutlookBugs.md](../../OutlookBugs.md). It also showed that:
 
 - Its report has three outcomes: no errors; "only minor inconsistencies", which it logs nothing for and leaves repair optional; and errors. Changing a recipient's name, so that a message's `PR_DISPLAY_TO` no longer matches it, is minor.
-- It writes a log beside the file (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes. Outlook 98's and 2000's have the same ones.
+- It writes a log beside the file (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes. Outlook 98's, 2000's and 2002's CDs have the same program, 5.5.2174.0.
 
 ## Comparing the versions
 
-[OutlookVersions.md](../../OutlookVersions.md) describes how Outlook 97's, 98's and 2000's `MSPST32.DLL` differ, and two scripts check what it says. They need WindowsHarness and all three CD images, as `generate.py` does.
+[OutlookVersions.md](../../OutlookVersions.md) describes how Outlook 97's, 98's, 2000's and 2002's `MSPST32.DLL` differ, and two scripts check what it says. They need WindowsHarness and all four CD images, as `generate.py` does.
 
-`dlls.py` compares the three files: each one's build, the functions it exports and imports, and the strings and property tags it has. It exits with 1 if any of these differs from what the document says.
+`dlls.py` compares the four files: each one's build, the functions it exports and imports, and the strings and property tags it has. It exits with 1 if any of these differs from what the document says.
 
 ```bash
 ../../../WindowsHarness/.venv/bin/python -I dlls.py
 ```
 
-`versions.py` makes each damaged file the document describes, with one change to a sample and its CRCs recomputed, and runs each version's MSPST32 on it, as `fuzz.py` does. It prints what each version did, as the call that refused the file, the place a crash happened, or how many folders it read, and exits with 1 if any differs from what the document says. `--outlook` picks the versions, and `--keep DIR` keeps the files and MSPST32's readings.
+`versions.py` makes each damaged file the document describes, and those [OutlookBugs.md](../../OutlookBugs.md) and [SpecDifferences.md](../../SpecDifferences.md) describe for each version, with one change to a sample and its CRCs recomputed, and runs each version's MSPST32 on it, as `fuzz.py` does. It prints what each version did, as the call that refused the file, the place a crash happened, or how many folders it read, and exits with 1 if any differs from what the document says. `--outlook` picks the versions, and `--keep DIR` keeps the files and MSPST32's readings.
 
 ```bash
 ../../../WindowsHarness/.venv/bin/python -I versions.py

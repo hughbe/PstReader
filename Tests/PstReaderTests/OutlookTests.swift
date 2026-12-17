@@ -16,7 +16,7 @@ import XCTest
 /// PstReader reads back exactly what it wrote.
 final class OutlookTests: XCTestCase {
     /// The versions whose samples are in Resources/outlook<version>.
-    static let versions = ["97", "98", "2000"]
+    static let versions = ["97", "98", "2000", "2002"]
 
     /// 1 January 1997, 12:00 UTC.
     private static let noon1997 = Date(timeIntervalSince1970: 852_120_000)
@@ -53,6 +53,18 @@ final class OutlookTests: XCTestCase {
                 XCTAssertEqual("Personal Folders", pst.messageStore?.displayName, "Outlook \(version) \(recipe)")
             }
         }
+    }
+
+    /// Outlook 2002's MSPST32 accepts PT_UNICODE values in an ANSI file, which earlier versions refuse, and stores them
+    /// as PT_STRING8 in the system's code page, Windows-1252 here, with "?" for each character it can't represent.
+    func testOutlook2002StoresUnicodeValuesAsAnsi() throws {
+        let pst = try open("unicode_values", "2002")
+        XCTAssertEqual(.ansi, pst.nodeDatabase.type)
+        let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
+        XCTAssertEqual("Grüße ?? ?", message.subject)
+        XCTAssertEqual("Body ?", message.body)
+        let records = try PropertyContext.read(pst.nodeDatabase, nid: message.nid).records
+        XCTAssertEqual([.string8, .string8], records.filter { [0x0037, 0x1000].contains($0.wPropId) }.map(\.wPropType))
     }
 
     func testEmptyStore() throws {

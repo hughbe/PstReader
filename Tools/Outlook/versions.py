@@ -1,6 +1,6 @@
 """Checks what OutlookVersions.md says each Outlook version's MSPST32 does with a damaged file.
 
-    ../../../WindowsHarness/.venv/bin/python -I versions.py [--outlook 97|98|2000 ...] [--keep DIR]
+    ../../../WindowsHarness/.venv/bin/python -I versions.py [--outlook 97|98|2000|2002 ...] [--keep DIR]
 
 Each case is a sample file with one structure changed, and its CRCs recomputed (pstlayout.py), so that the change gets
 past the first checks. Each version's MSPST32 opens it and reads everything (mspst.Store.dump_all), in a copy of one
@@ -24,7 +24,7 @@ sys.path.insert(0, HERE)
 import pstlayout  # noqa: E402
 
 RESOURCES = os.path.join(HERE, "..", "..", "Tests", "PstReaderTests", "Resources")
-VERSIONS = ("97", "98", "2000")
+VERSIONS = ("97", "98", "2000", "2002")
 
 
 def load(path):
@@ -120,6 +120,68 @@ def undefined_type():
     return pst.apply([(where, offset + 2, u16(0xFFFF))])
 
 
+def unicode_in_ansi():
+    """Deleted Items' (NID 0x8042) comment, PidTagComment, has the type PT_UNICODE (0x001F), in an ANSI file."""
+    pst = load("outlook97/outlook97_attachments.pst")
+    where, offset = property_record(pst, 0x8042, 0x3004)
+    return pst.apply([(where, offset + 2, u16(0x001F))])
+
+
+def html_unreadable():
+    """The value_sizes sample's first message (NID 0x200024) has its 3,500-byte body stored as PidTagHtml (0x1013)
+    instead, in a subnode whose data block isn't in the file."""
+    pst = load("outlook97/outlook97_value_sizes.pst")
+    where, offset = property_record(pst, 0x200024, 0x1000)
+    subnode = struct.unpack_from("<I", pst.block(int(where[5:], 16)), offset + 4)[0]
+    sl = pst.nodes[0x200024][1]
+    data = pst.block(sl)
+    # An ANSI SLBLOCK: btype, cLevel, cEnt, then 12-byte SLENTRYs of nid, bidData and bidSub ([MS-PST] 2.2.2.8.3.3.1).
+    entry = next(4 + 12 * i for i in range(struct.unpack_from("<H", data, 2)[0])
+                 if struct.unpack_from("<I", data, 4 + 12 * i)[0] == subnode)
+    return pst.apply([(where, offset, u16(0x1013)), (f"block{sl:X}", entry + 4, u32(max(pst.blocks) + 0x100))])
+
+
+def property_id_zero():
+    """Deleted Items' (NID 0x8042) PidTagSubfolders, 0x360A000B, has the property ID 0x0000."""
+    pst = load("outlook97/outlook97_attachments.pst")
+    where, offset = property_record(pst, 0x8042, 0x360A)
+    return pst.apply([(where, offset, u16(0x0000))])
+
+
+def guid_wrong_size():
+    """Deleted Items' (NID 0x8042) comment, a 20-character string, has the type PT_CLSID (0x0048), whose values are 16
+    bytes."""
+    pst = load("outlook97/outlook97_attachments.pst")
+    where, offset = property_record(pst, 0x8042, 0x3004)
+    return pst.apply([(where, offset + 2, u16(0x0048))])
+
+
+def lcb_total():
+    """The value_sizes sample's 100,000-byte body, in a data tree, has an XBLOCK whose lcbTotal is 100 bytes more."""
+    pst = load("outlook97/outlook97_value_sizes.pst")
+    bid = next(bid for bid in pst.blocks if (pst.block(bid) or b"")[:2] == b"\x01\x01"
+               and struct.unpack_from("<I", pst.block(bid), 4)[0] == 100_000)
+    return pst.apply([(f"block{bid:X}", 4, u32(100_100))])
+
+
+def error_code():
+    """The property_types sample's message has its PT_LONG, 0x7C010003, stored as a PtypErrorCode (0x000A), with
+    the value 0x80040108."""
+    pst = load("outlook97/outlook97_property_types.pst")
+    where, offset = property_record(pst, 0x200024, 0x7C01)
+    return pst.apply([(where, offset + 2, u16(0x000A)), (where, offset + 4, u32(0x80040108))])
+
+
+def folder_properties_unreadable():
+    """Deleted Items' (NID 0x8042) property context has a BTH header whose bType is 0xB6 instead of 0xB5, so its
+    properties can't be read."""
+    pst = load("outlook97/outlook97_attachments.pst")
+    bid = pst.nodes[0x8042][0]
+    bth = heap_item(pst, bid, struct.unpack_from("<I", pst.block(bid), 4)[0])[0]
+    assert pst.block(bid)[bth] == 0xB5
+    return pst.apply([(f"block{bid:X}", bth, bytes([0xB6]))])
+
+
 def zero_row_size():
     """The committed sample whose shared hierarchy table has a row size of 0 (OutlookBugs.md)."""
     with open(os.path.join(RESOURCES, "outlook97", "outlook97_zero_row_size.pst"), "rb") as f:
@@ -146,38 +208,97 @@ def store_state(reading):
     return f"store state {reading['store'].get('340E0003', 0):#x}"
 
 
+def data_tree_body(reading):
+    body = next(o["props"]["1000001E"] for o in reading["objects"].values()
+                if len(o.get("props", {}).get("1000001E", "")) > 50_000)
+    line = "The quick brown fox jumps over the lazy dog. 0123456789\r\n"
+    stored = (line * (100_000 // len(line) + 1))[:100_000]
+    return f"a body of {len(body):,} characters" + (", the file's first" if body.startswith(stored) else "")
+
+
+def error_code_value(reading):
+    props = reading["objects"]["200024"]["props"]
+    if "hresult" in props:
+        return f"the message's GetProps failed: {props['hresult']}"
+    found = [f"{tag} with {value['error']}" for tag, value in sorted(props.items()) if tag.startswith("7C01")]
+    return f"the message's 0x7C01 as {', '.join(found) or 'nothing'}"
+
+
+def deleted_items_properties(reading):
+    props = reading["objects"]["8042"]["props"]
+    return f"Deleted Items' GetProps failed: {props['hresult']}" if "hresult" in props else "Deleted Items read"
+
+
 def deleted_items_comment(reading):
-    tags = sorted(tag for tag in reading["objects"]["8042"]["props"] if tag.startswith("3004"))
-    return f"Deleted Items' comment as {', '.join(tags) or 'nothing'}"
+    props = reading["objects"]["8042"]["props"]
+    if "hresult" in props:
+        return f"Deleted Items' GetProps failed: {props['hresult']}"
+    return f"Deleted Items' comment as {', '.join(sorted(tag for tag in props if tag.startswith('3004'))) or 'nothing'}"
+
+
+def first_message_html(reading):
+    props = reading["objects"]["200024"]["props"]
+    if "hresult" in props:
+        return f"the message's GetProps failed: {props['hresult']}"
+    return f"the message's PidTagHtml as {', '.join(f'{t} with {v}' for t, v in props.items() if t.startswith('1013'))}"
+
+
+def deleted_items_id_zero(reading):
+    props = reading["objects"]["8042"]["props"]
+    if "hresult" in props:
+        return f"Deleted Items' GetProps failed: {props['hresult']}"
+    return f"Deleted Items' property 0 as {', '.join(f'{t} with {v}' for t, v in props.items() if t.startswith('0000'))}"
 
 
 REFUSED_EXTENDED = "refused by ConfigureMsgService: 80040119"
 REFUSED_CORRUPT = "refused by ConfigureMsgService: 80040600"
+RETURNED_UNREADABLE = "MSPST32 returned a pointer that can't be read"
 
-# (name, how the file is made, what else an opened file's outcome says, the outcome in 97, 98 and 2000).
+# (name, how the file is made, what else an opened file's outcome says, the outcome in 97, 98, 2000 and 2002).
 CASES = [
     ("search_activity_list_missing", search_activity_list_missing, None,
-     (REFUSED_EXTENDED, REFUSED_EXTENDED, "opens, 9 folders")),
+     (REFUSED_EXTENDED, REFUSED_EXTENDED, "opens, 9 folders", "opens, 9 folders")),
     ("search_activity_list_unreadable", search_activity_list_unreadable, None,
-     (REFUSED_CORRUPT, REFUSED_CORRUPT, "opens, 12 folders")),
+     (REFUSED_CORRUPT, REFUSED_CORRUPT, "opens, 12 folders", "opens, 12 folders")),
     ("search_folder_tables", search_folder_tables, store_state,
      ("opens, 12 folders, store state 0x0", "opens, 12 folders, store state 0x0",
-      "opens, 12 folders, store state 0x1000000")),
+      "opens, 12 folders, store state 0x1000000", "opens, 12 folders, store state 0x1000000")),
     ("cell_existence_block_42", cell_existence_block(42), None,
-     ("opens, 9 folders", "opens, 9 folders", "opens, 5 folders")),
+     ("opens, 9 folders", "opens, 9 folders", "opens, 5 folders", "opens, 5 folders")),
     ("cell_existence_block_52", cell_existence_block(52), None,
-     ("opens, 5 folders", "opens, 5 folders", "opens, 9 folders")),
+     ("opens, 5 folders", "opens, 5 folders", "opens, 9 folders", "opens, 5 folders")),
     ("cell_existence_block_256", cell_existence_block(256), None,
-     ("opens, 9 folders", "opens, 5 folders", "opens, 5 folders")),
+     ("opens, 9 folders", "opens, 5 folders", "opens, 5 folders", "opens, 5 folders")),
     ("undefined_type", undefined_type, deleted_items_comment,
      ("opens, 9 folders, Deleted Items' comment as 3004CFFF", "opens, 9 folders, Deleted Items' comment as 3004FFFF",
-      "crashed at MSPST32.DLL+0x1F245")),
+      "crashed at MSPST32.DLL+0x1F245", "opens, 9 folders, Deleted Items' GetProps failed: 80070057")),
+    ("unicode_in_ansi", unicode_in_ansi, deleted_items_comment,
+     ("opens, 9 folders, Deleted Items' comment as 3004001F",) * 3
+     + ("opens, 9 folders, Deleted Items' comment as 3004000A",)),
+    ("html_unreadable", html_unreadable, first_message_html,
+     ("opens, 9 folders, the message's GetProps failed: 80040119",) * 3
+     + ("opens, 9 folders, the message's PidTagHtml as 1013000A with {'error': '80040119'}",)),
+    ("property_id_zero", property_id_zero, deleted_items_id_zero,
+     ("opens, 9 folders, Deleted Items' property 0 as 0000000A with {'error': '8004010F'}",) * 3
+     + ("opens, 9 folders, Deleted Items' GetProps failed: 80070057",)),
+    ("guid_wrong_size", guid_wrong_size, None,
+     (RETURNED_UNREADABLE, RETURNED_UNREADABLE, RETURNED_UNREADABLE, "crashed at MSVCRT.DLL+0x16AB")),
+    ("lcb_total", lcb_total, data_tree_body,
+     ("opens, 9 folders, a body of 100,100 characters, the file's first",) * 4),
+    ("error_code", error_code, error_code_value,
+     ("opens, 9 folders, the message's 0x7C01 as 7C01000A with 00000000",) * 3
+     + ("opens, 9 folders, the message's GetProps failed: 80070057",)),
+    ("folder_properties_unreadable", folder_properties_unreadable, deleted_items_properties,
+     ("opens, 9 folders, Deleted Items' GetProps failed: 80040600",) * 3 + ("crashed at MSMAPI32.DLL+0x11FE2",)),
     ("zero_row_size", zero_row_size, None,
-     ("crashed at MSPST32.DLL+0x40980", "crashed at MSPST32.DLL+0x3FB1F", "crashed at MSPST32.DLL+0x1FBCF")),
+     ("crashed at MSPST32.DLL+0x40980", "crashed at MSPST32.DLL+0x3FB1F", "crashed at MSPST32.DLL+0x1FBCF",
+      "crashed at MSPST32.DLL+0x1D9F8")),
     ("string_column_cb_data", string_column_cb_data, None,
-     ("crashed at MSPST32.DLL+0x19824", "crashed at MSPST32.DLL+0x19961", "crashed at MSPST32.DLL+0xE321")),
+     ("crashed at MSPST32.DLL+0x19824", "crashed at MSPST32.DLL+0x19961", "crashed at MSPST32.DLL+0xE321",
+      "crashed at MSPST32.DLL+0x9536")),
     ("root_folder_properties", root_folder_properties, None,
-     ("crashed at MAPI32.DLL+0x3A095", "crashed at MAPI32.DLL+0x38AF4", "crashed at MSMAPI32.DLL+0x49D4F")),
+     ("crashed at MAPI32.DLL+0x3A095", "crashed at MAPI32.DLL+0x38AF4", "crashed at MSMAPI32.DLL+0x49D4F",
+      "crashed at MSMAPI32.DLL+0x4C276")),
 ]
 
 
@@ -186,6 +307,8 @@ def outcome(reading, detail):
     if reading["outcome"] == "rejected":
         match = re.match(r"(\w+) failed: 0x([0-9A-F]{8})", reading["detail"])
         return f"refused by {match.group(1)}: {match.group(2)}" if match else f"refused: {reading['detail']}"
+    if reading["outcome"] == "crashed" and " in read_values" in reading.get("where", ""):
+        return RETURNED_UNREADABLE  # MSPST32 returned, and the script crashed reading what it returned
     if reading["outcome"] != "ok":
         return f"{reading['outcome']} at {reading.get('at') or reading.get('detail')}"
     folders = sum(1 for o in reading["objects"].values() if o.get("kind") == "folder")

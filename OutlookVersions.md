@@ -1,20 +1,26 @@
-# How Outlook 97's, 98's and 2000's MSPST32 differ
+# How Outlook 97's, 98's, 2000's and 2002's MSPST32 differ
 
-This compares the Personal Folders provider, `MSPST32.DLL`, from the Outlook 97, 98 and 2000 CDs, in three ways: as files, by what each reads from the samples it wrote, and by what each does with the same damaged files. Two scripts in [`Tools/Outlook`](Tools/Outlook/README.md#comparing-the-versions) check what this document says: `dlls.py` checks the differences between the files, and `versions.py` checks what each version does with each damaged file below.
+This compares the Personal Folders provider, `MSPST32.DLL`, from the Outlook 97, 98 and 2000 CDs and the Office XP CD, which has Outlook 2002, in three ways: as files, by what each reads from the samples it wrote, and by what each does with the same damaged files. Two scripts in [`Tools/Outlook`](Tools/Outlook/README.md#comparing-the-versions) check what this document says: `dlls.py` checks the differences between the files, and `versions.py` checks what each version does with each damaged file below.
 
 | Version | `MSPST32.DLL` | Linked | Linker | Size of code |
 |---|---|---|---|---|
 | Outlook 97 | 5.0.1457.3 | 20 February 1997 | 4.20 | 522,240 bytes |
 | Outlook 98 | 5.5.2175.1 | 8 March 1998 | 5.0 | 518,144 bytes |
 | Outlook 2000 | 5.5.2817.0 | 13 March 1999 | 5.0 | 522,752 bytes |
+| Outlook 2002 | 10.0.2623 | 24 February 2001 | 6.20 | 458,752 bytes |
 
-The three export the same eight functions. Outlook 97's was linked with version 4.20 of Microsoft's linker, and 98's and 2000's with version 5.0. Their code was compared function by function in Ghidra's disassembly, matching functions by their instructions, strings, constants and calls. Of Outlook 97's 1,785 functions, 60 have the same instructions in Outlook 98, and of Outlook 98's 1,724, 659 have the same instructions in Outlook 2000. Code built with another version of the compiler or linker has other instructions even when it does the same thing, so this document lists what each version does differently, and the differences in what each imports and contains.
+The four export the same eight functions, and Outlook 2002's also exports `DLLEntryPoint`. Outlook 97's was linked with version 4.20 of Microsoft's linker, 98's and 2000's with version 5.0, and 2002's with version 6.20. Outlook 97's, 98's and 2000's code was compared function by function in Ghidra's disassembly, matching functions by their instructions, strings, constants and calls. Of Outlook 97's 1,785 functions, 60 have the same instructions in Outlook 98, and of Outlook 98's 1,724, 659 have the same instructions in Outlook 2000. Code built with another version of the compiler or linker has other instructions even when it does the same thing, so this document lists what each version does differently, and the differences in what each imports and contains. Outlook 2002's was compared only in those two ways.
 
 ## Valid files
 
-The three write the same format. Outlook 98's provider writes the same blocks and nodes as Outlook 97's, some at other offsets, and Outlook 2000's writes the same bytes as Outlook 98's, apart from times and the password sample's token after the header ([Tools/Outlook/README.md](Tools/Outlook/README.md)).
+The four write the same format. Outlook 98's provider writes the same blocks and nodes as Outlook 97's, some at other offsets, and Outlook 2000's writes the same bytes as Outlook 98's, apart from times and the password sample's token after the header ([Tools/Outlook/README.md](Tools/Outlook/README.md)). Outlook 2002's writes the same nodes as Outlook 2000's, with blocks of the same sizes, some at other offsets. Their bytes differ only in times, and in the row version (`dwRowVer`, [MS-PST] 2.3.4.4.1) of two rows of a contents table in `many_messages`, which is one more in Outlook 2002's.
 
-They also read valid files the same way. For every object in the 14 samples each version wrote, the three report the same properties with the same values, apart from the times at which the samples were made. `OutlookMapiTests.testEveryVersionsMspst32ReadsItsSamplesAlike` checks this. The behaviour listed in [What MSPST32 showed](Tools/Outlook/README.md#what-mspst32-showed), such as refusing `PT_UNICODE` values, is the same in all three.
+Outlook 97, 98 and 2000 also read valid files the same way. For every object in the 14 samples each version wrote, the three report the same properties with the same values, apart from the times at which the samples were made. Outlook 2002 reports the same, with two differences:
+
+- Its `PidTagStoreSupportMask` has `STORE_ANSI_OK` (`0x00020000`) as well, on every object that has it: `0x237FD` instead of `0x37FD`. PstReader doesn't give this property, as it describes the session rather than the file.
+- It lists `PidTagStoreProvider` on folders and on messages that aren't embedded, as well as on the message store, with the same value. PstReader lists it on the same objects.
+
+`OutlookMapiTests.testEveryVersionsMspst32ReadsItsSamplesAlike` checks this. The behaviour listed in [What MSPST32 showed](Tools/Outlook/README.md#what-mspst32-showed) is the same in all four, except that Outlook 2002's accepts `PT_UNICODE` values, which the others refuse. It stores them as `PT_STRING8`, in the system's code page, with a question mark for each character the code page doesn't have. Its `unicode_values` sample has a subject and a body written this way, and `OutlookTests.testOutlook2002StoresUnicodeValuesAsAnsi` checks that PstReader reads them as Outlook 2002 stored them.
 
 ## Damaged files
 
@@ -26,19 +32,30 @@ The differential fuzzer (`Tools/Outlook/fuzz.py`) was run with each version on 4
 - In 2, Outlook 2000 lost folders that Outlook 98 read, from a table whose rows' cell existence block is past the end of the row. This isn't a change in the code: each version reads bits from outside the row there.
 - In 1, the script that records MSPST32's reading failed with Outlook 98. Run again, the three versions read that copy the same way.
 
+Outlook 2000's and 2002's MSPST32 were compared by running both on the same 4,000 damaged copies of Outlook 2002's samples and the four other files, with the same seed. They read 3,512 of them the same way, refused them in the same way or crashed in the same code. Of the other 488:
+
+- In 449, Outlook 2002 crashed in `MSMAPI32.DLL` on a folder whose properties MSPST32 couldn't read ([OutlookBugs.md](OutlookBugs.md#asking-outlook-2002s-mapi-for-every-property-of-an-object-whose-properties-cant-be-read-crashes-it)). Outlook 2000 read 403 of them, with that folder's `GetProps` failing, refused 45, and crashed on 1 in its own `MSMAPI32.DLL`.
+- In 27, Outlook 2002 gave none of an object's properties, because one of them had an undefined type, `PT_NULL` or `PT_ERROR`, or the property ID 0 or `0xFFFF` ([Asking for every property](#asking-for-every-property)).
+- In 4, Outlook 2000 crashed on a property of an undefined type, which Outlook 2002 read.
+- In 3, a property was retyped `PT_UNICODE` or `PT_MV_UNICODE` ([A Unicode string in an ANSI file](#a-unicode-string-in-an-ansi-file)).
+- In 1, a message's `PidTagHtml` couldn't be read ([A PidTagHtml value that can't be read](#a-pidtaghtml-value-that-cant-be-read)).
+- In 2, an XBLOCK named a smaller block in place of one of its data blocks, and the two versions returned different memory in that block's place ([OutlookBugs.md](OutlookBugs.md#a-data-tree-with-a-large-lcbtotal-returns-memory-it-never-filled)).
+- In 1, a contents table's column had an `ibData` past the end of the row, so each version read a different entry ID from memory outside the row, and couldn't open it.
+- In 1, a string column's large `cbData` overflowed MSPST32's stack ([OutlookBugs.md](OutlookBugs.md#a-string-column-with-a-large-cbdata-overflows-mspst32s-stack)), and each version crashed at a different address.
+
 Comparing what each version read from the same copy found one more difference, in the store's `PidTagStoreState`. Each difference is described below. Making each one again on its own, with one change to a sample, found the same outcomes, and showed that Outlook 97 does the same as Outlook 98 in each except the undefined type and the cell existence block.
 
 ### The search activity list
 
-The search activity list (NID `0x201`, [MS-PST] 2.4.1) lists a file's search folders. In the files Outlook 97, 98 and 2000 write, it has no data block. Outlook 97 and 98 read it when they log on, and refuse the file if they can't: `ConfigureMsgService` fails with `MAPI_E_EXTENDED_ERROR` (`0x80040119`) when its data block isn't in the BBT, and with `MAPI_E_CORRUPT_STORE` (`0x80040600`) when the BBT gives an offset that doesn't hold the block. Outlook 2000 opens such a file and reads the rest of it. With a data block that holds a property context, Outlook 97 and 98 refuse the file too; with one that holds a hierarchy table, all three open it.
+The search activity list (NID `0x201`, [MS-PST] 2.4.1) lists a file's search folders. In the files Outlook 97, 98 and 2000 write, it has no data block. Outlook 97 and 98 read it when they log on, and refuse the file if they can't: `ConfigureMsgService` fails with `MAPI_E_EXTENDED_ERROR` (`0x80040119`) when its data block isn't in the BBT, and with `MAPI_E_CORRUPT_STORE` (`0x80040600`) when the BBT gives an offset that doesn't hold the block. Outlook 2000 and 2002 open such a file and read the rest of it. With a data block that holds a property context, Outlook 97 and 98 refuse the file too; with one that holds a hierarchy table, all four open it.
 
-PstReader doesn't read the search activity list to open a file, so it opens these files, as Outlook 2000 does. `FileCheck` reports a missing block. `StructureDamageTests.testSearchActivityListWithoutItsBlockOpens` checks this, and `versions.py`'s `search_activity_list_missing` and `search_activity_list_unreadable` check each version.
+PstReader doesn't read the search activity list to open a file, so it opens these files, as Outlook 2000 and 2002 do. `FileCheck` reports a missing block. `StructureDamageTests.testSearchActivityListWithoutItsBlockOpens` checks this, and `versions.py`'s `search_activity_list_missing` and `search_activity_list_unreadable` check each version.
 
 ### PidTagStoreState when the search folders can't be read
 
-MSPST32 gives the store's `PidTagStoreState` as 0 for the samples Outlook writes, whose search activity list is empty, and as `STORE_HAS_SEARCHES` (`0x01000000`, [MS-OXCSTOR] 2.2.1.5.2) for `hughbe/Personal Folders.pst`, whose list names two search folders. Those folders' contents tables share one table context (NIDs `0x2230` and `0x80030`). With that table's `hnidRows` naming a subnode it doesn't have, neither folder's contents can be read. Outlook 97 and 98 then give `PidTagStoreState` as 0, and Outlook 2000 gives `STORE_HAS_SEARCHES`, as for the undamaged file.
+MSPST32 gives the store's `PidTagStoreState` as 0 for the samples Outlook writes, whose search activity list is empty, and as `STORE_HAS_SEARCHES` (`0x01000000`, [MS-OXCSTOR] 2.2.1.5.2) for `hughbe/Personal Folders.pst`, whose list names two search folders. Those folders' contents tables share one table context (NIDs `0x2230` and `0x80030`). With that table's `hnidRows` naming a subnode it doesn't have, neither folder's contents can be read. Outlook 97 and 98 then give `PidTagStoreState` as 0, and Outlook 2000 and 2002 give `STORE_HAS_SEARCHES`, as for the undamaged file.
 
-PstReader gives `STORE_HAS_SEARCHES` whenever the file has a search activity list ([MS-PST] 2.5.2.1), so it gives it for this file, as Outlook 2000 does. For the samples Outlook writes, it differs from all three versions (`OutlookMapiTests.differsOnPurpose`). `StructureDamageTests.testStoreHasSearchesWhenItsSearchFoldersCannotBeRead` checks this, and `versions.py`'s `search_folder_tables` checks each version.
+PstReader gives `STORE_HAS_SEARCHES` whenever the file has a search activity list ([MS-PST] 2.5.2.1), so it gives it for this file, as Outlook 2000 and 2002 do. For the samples Outlook writes, it differs from all four versions (`OutlookMapiTests.differsOnPurpose`). `StructureDamageTests.testStoreHasSearchesWhenItsSearchFoldersCannotBeRead` checks this, and `versions.py`'s `search_folder_tables` checks each version.
 
 ### A property of an undefined type
 
@@ -47,12 +64,41 @@ MSPST32 looks up a property's type in a table without checking that the type is 
 - Outlook 97's `GetProps` returns the property as `0x3004CFFF`, its type without `MV_FLAG` and `MV_INSTANCE`, with the value `44 65 00 00 00 00 00 00`.
 - Outlook 98's returns it as `0x3004FFFF`, with the value `00 00 00 00 00 00 00 00`.
 - Outlook 2000's table is at a different place in its image, so a type of `0xCF80` or more, without those bits, is looked up past the end of the image, and MSPST32 crashes.
+- Outlook 2002's opens the file, and `GetProps` on Deleted Items fails with `MAPI_E_INVALID_PARAMETER` ([Asking for every property](#asking-for-every-property)).
 
-PstReader leaves the property out and `FileCheck` reports its type. `StructureDamageTests.testUndefinedPropertyTypeIsLeftOut` checks this, and `versions.py`'s `undefined_type` checks each version.
+PstReader leaves the property out, reads Deleted Items' other values, and `FileCheck` reports the type. `StructureDamageTests.testUndefinedPropertyTypeIsLeftOut` checks this, and `versions.py`'s `undefined_type` checks each version.
 
 ### A row's cell existence block past the end of the row
 
-No version checks that a table's `rgib[TCI_1b]`, where each row's cell existence block starts, is inside the row, so each reads the bits from whatever is past it ([OutlookBugs.md](OutlookBugs.md#a-rows-cell-existence-block-past-the-end-of-the-row-is-read-from-outside-the-row)). What they find there differs between versions: with Top of Personal Folders' hierarchy table changed this way, Outlook 97 and 98 list its folders for some values and Outlook 2000 for others. PstReader reports the table as damaged. `StructureDamageTests.testCellExistenceBlockPastTheRowIsAnError` checks this, and `versions.py`'s `cell_existence_block_42`, `_52` and `_256` check each version.
+No version checks that a table's `rgib[TCI_1b]`, where each row's cell existence block starts, is inside the row, so each reads the bits from whatever is past it ([OutlookBugs.md](OutlookBugs.md#a-rows-cell-existence-block-past-the-end-of-the-row-is-read-from-outside-the-row)). What they find there differs between versions: with Top of Personal Folders' hierarchy table changed this way, Outlook 97 and 98 list its folders for some values, and Outlook 2000 and 2002 each for others. PstReader reports the table as damaged. `StructureDamageTests.testCellExistenceBlockPastTheRowIsAnError` checks this, and `versions.py`'s `cell_existence_block_42`, `_52` and `_256` check each version.
+
+### A GUID value of the wrong size
+
+Given a `PT_CLSID` property whose value isn't 16 bytes, Outlook 97's, 98's and 2000's `GetProps` return a pointer made of the value's first bytes, which crashes the program that reads it. Outlook 2002's `GetProps` crashes itself, in the C run-time's `memcpy`, before it returns ([OutlookBugs.md](OutlookBugs.md#a-guid-value-of-the-wrong-size-gives-a-pointer-made-of-its-bytes)). PstReader reports the value as an error (`invalidPropertySize`) and reads the object's other values. `versions.py`'s `guid_wrong_size` checks each version.
+
+### A stored error value
+
+Given a property stored with the type `PtypErrorCode` (`0x000A`), Outlook 97, 98 and 2000 give its value as 0 ([SpecDifferences.md](SpecDifferences.md#error-values)). In Outlook 2002, `GetProps` on the object fails with `MAPI_E_INVALID_PARAMETER` ([Asking for every property](#asking-for-every-property)). PstReader gives the stored value, and `FileCheck` reports the property (`unstoredPropertyType`). `versions.py`'s `error_code` checks each version.
+
+### A PidTagHtml value that can't be read
+
+When MSPST32 can't read a message's `PidTagBody` stored in a subnode, because the subnode's data block isn't in the file, `GetProps` on the message fails with `MAPI_E_EXTENDED_ERROR` (`0x80040119`) in every version. Outlook 97, 98 and 2000 do the same for `PidTagHtml` (`0x1013`). Outlook 2002's gives `PidTagHtml` as `PT_ERROR` with `MAPI_E_EXTENDED_ERROR`, and returns the message's other properties with `MAPI_W_ERRORS_RETURNED`. The differential fuzzer found this in a copy of `farnulfo/pst-exp/sample2.pst` whose BBT had lost the block holding a message's HTML.
+
+PstReader reports any value it can't read as an error for that property alone and reads the message's other properties, as Outlook 2002 does for `PidTagHtml`. `StructureDamageTests.testHtmlWhoseBlockIsMissingIsAnErrorForThatPropertyAlone` checks this, and `versions.py`'s `html_unreadable` checks each version.
+
+### A Unicode string in an ANSI file
+
+No version writes a `PT_UNICODE` (`0x001F`) property to an ANSI file. Outlook 97, 98 and 2000 refuse one, and Outlook 2002 stores it as `PT_STRING8`. Given Deleted Items' comment stored with the type `PT_UNICODE`, Outlook 97's, 98's and 2000's `GetProps` read its 20 bytes as 10 UTF-16 characters. Outlook 2002's gives it as `PT_ERROR` with `MAPI_E_NOT_FOUND`, and gives the folder's other properties. It does the same with `PT_MV_UNICODE` (`0x101F`), where the other versions give `MAPI_E_NOT_ENOUGH_MEMORY` for the comment, whose bytes don't make a multi-valued property. PstReader reads a `PT_UNICODE` value as Outlook 97 to 2000 do, and reports the `PT_MV_UNICODE` one as an error (`invalidMultiValuedProperty`). `StructureDamageTests.testUnicodeStringInAnAnsiFileIsReadAsUtf16` checks this, and `versions.py`'s `unicode_in_ansi` checks each version.
+
+### Asking for every property
+
+A client asks `IMAPIProp::GetProps` for every property of an object by giving no tag array. In Outlook 97, 98 and 2000, MSPST32 answers that call itself. In Outlook 2002, `MSMAPI32.DLL` answers it for a folder or message from a PST: it gets the object's list of properties with `GetPropList`, and asks `GetProps` for the properties in that list.
+
+In every version, `GetPropList` lists each property as it is stored, and `GetProps` refuses a tag array with `MAPI_E_INVALID_PARAMETER` (`0x80070057`) when one of its tags has an undefined type, `PT_NULL` (`0x0001`) or `PT_ERROR` (`0x000A`), or the property ID `0x0000` or `0xFFFF`. So when an object has a stored property like that, Outlook 2002 can't give any of its properties, where Outlook 97, 98 and 2000 give them all, including the damaged one. A client can still ask Outlook 2002 for the object's other properties by naming them. The differential fuzzer's copies, run with both versions, had 25 objects that Outlook 2000 read and Outlook 2002 couldn't, for this reason.
+
+The same code in `MSMAPI32.DLL` doesn't check whether `GetPropList` succeeded. For a folder whose property context MSPST32 can't read, that crashes Outlook 2002 ([OutlookBugs.md](OutlookBugs.md#asking-outlook-2002s-mapi-for-every-property-of-an-object-whose-properties-cant-be-read-crashes-it)). For a message, `GetProps` fails with `MAPI_E_CORRUPT_STORE`, as in the other versions.
+
+PstReader reads every property it can, and reports the others, as Outlook 97, 98 and 2000 do. `versions.py`'s `undefined_type`, `property_id_zero`, `error_code` and `folder_properties_unreadable` check each version.
 
 ### Crashes at different addresses
 
@@ -79,4 +125,14 @@ Outlook 2000, compared with Outlook 98:
 - It imports `GetSystemDefaultLCID` and `GetSystemDefaultLangID`, and no longer imports `GetVersionExA` or `GetCurrentThreadId`.
 - Its code has the property tags `0x66260102` and `0x7C070102`, which Outlook 98's doesn't.
 
-The Inbox Repair Tool doesn't use MSPST32. Outlook 2000's CD has the same `SCANPST.EXE`, 5.5.2174.0, as Outlook 98's ([OutlookBugs.md](OutlookBugs.md#the-inbox-repair-tool-a-subnode-block-with-too-many-entries-crashes-it)).
+Outlook 2002, compared with Outlook 2000:
+
+- It imports GAPI32's string and IME functions (`CbGSzLen`, `SzGNext`, `FInitIME` and others) from `MSMAPI32.DLL` instead of `GAPI32.DLL`. It also imports MAPI functions Outlook 2000's doesn't: `HrRTFFromTextStream`, `HrTextFromCompressedRTFStreamEx`, `ScUpdateRTFAux`, `ScGetAttachTable`, `ScUpdateAttachTable`, `HrCreateNewWrappedObject`, `HrCreateNewWrappedObjectEx`, `DDLUnwrapObject`, the three `OlkURE_` text functions, and ordinals 62, 183 and 185.
+- It delay-loads `MSO.DLL`, Office's shared library, and calls two of its functions by ordinal to compare strings. Ordinal 298 passes its arguments to Windows' `CompareStringA`, and ordinal 299 is Office's version of `CompareStringW`. Outlook 2002's `MSMAPI32.DLL` and `CONTAB32.DLL` delay-load it too.
+- It imports the C run-time's `memcpy`, `memset`, `strlen` and other string functions from `MSVCRT.DLL`, and `GetVersionExA`, `GetFileInformationByHandle`, `ExpandEnvironmentStringsA`, `LoadLibraryW`, `RegOpenKeyExW` and `RegQueryValueExW`. It no longer imports `RegCreateKeyExA`, `IsDBCSLeadByteEx`, `IsValidCodePage`, `IsBadCodePtr` or `lstrlenW`.
+- It still looks its heap functions up by name, but only in `KERNEL32.DLL`: it doesn't have `EXCHMEM.DLL`, `USEMHEAPMGR`, `MHEAPDLLNAME32` or `NumberOfHeaps`.
+- It doesn't have the RTF font table entries for Arial and Cordia New, the registry key `Software\Microsoft\Windows Messaging Subsystem\Applications`, the property tag `0x661E000B`, or the option "&Allow upgrade to large tables.", which Outlook 98's and 2000's have.
+- It has the registry keys `Software\Microsoft\Office\10.0\Outlook\PST` and `Software\Policies\Microsoft\Office\10.0\Outlook`, and the values `ForcePSTPath`, `WarnFileSize` and `PSTNullFreeOnClose`.
+- It has the strings `EnableUnicode`, "&Unicode" and "Your Outlook Personal Folder File will be converted to a new format the next time you start Outlook.", but it refuses a Unicode PST, as Outlook 2000's does: `ConfigureMsgService` fails with `MAPI_E_EXTENDED_ERROR`. It reads neither of those registry keys as it opens the file, and setting `EnableUnicode` to 1 under them doesn't change this.
+
+The Inbox Repair Tool doesn't use MSPST32. Outlook 2000's and 2002's CDs have the same `SCANPST.EXE`, 5.5.2174.0, as Outlook 98's ([OutlookBugs.md](OutlookBugs.md#the-inbox-repair-tool-a-subnode-block-with-too-many-entries-crashes-it)).

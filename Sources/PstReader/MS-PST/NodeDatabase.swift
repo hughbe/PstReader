@@ -557,10 +557,11 @@ public final class NodeDatabase: @unchecked Sendable {
         }
     }
 
-    /// The data blocks a data tree refers to, and how many bytes of each it uses, without reading them.
+    /// The pieces of a data tree's data, read as one value, without reading them: each data block and how many
+    /// bytes of it the value uses, or with no block, a number of zeros.
     func dataSegments(dataBid: BID) throws -> [(block: Block?, count: Int)] {
         var segments: [Segment] = []
-        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2)
+        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2, asValue: true)
         return segments.map { ($0.block, $0.count) }
     }
 
@@ -568,7 +569,7 @@ public final class NodeDatabase: @unchecked Sendable {
     /// file into it, so a value as large as an attachment is copied once.
     func readData(dataBid: BID) throws -> Data {
         var segments: [Segment] = []
-        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2)
+        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2, asValue: true)
         let count = segments.reduce(0) { $0 + $1.count }
         guard count > 0 else {
             return Data()
@@ -585,7 +586,8 @@ public final class NodeDatabase: @unchecked Sendable {
                 if let block = segment.block {
                     try readLeaf(block, count: segment.count, into: destination + offset)
                 } else {
-                    // Where lcbTotal says there's more data than the blocks hold, the rest is zeros.
+                    // Where lcbTotal says there's more data than the blocks hold, or a block before the last holds
+                    // less than a whole block, the rest is zeros.
                     memset(destination + offset, 0, segment.count)
                 }
                 offset += segment.count
@@ -602,7 +604,7 @@ public final class NodeDatabase: @unchecked Sendable {
     /// memory at once. Each piece is at most one block's data, and is valid only during the call.
     func readData(dataBid: BID, _ body: (UnsafeRawBufferPointer) throws -> Void) throws {
         var segments: [Segment] = []
-        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2)
+        try collectSegments(dataBid: dataBid, segments: &segments, maxLevel: 2, asValue: true)
         guard let largest = segments.map(\.count).max(), largest > 0 else {
             return
         }
@@ -613,7 +615,8 @@ public final class NodeDatabase: @unchecked Sendable {
             if let block = segment.block {
                 try readLeaf(block, count: segment.count, into: buffer.baseAddress!)
             } else {
-                // Where lcbTotal says there's more data than the blocks hold, the rest is zeros.
+                // Where lcbTotal says there's more data than the blocks hold, or a block before the last holds less
+                // than a whole block, the rest is zeros.
                 memset(buffer.baseAddress!, 0, segment.count)
             }
             try body(UnsafeRawBufferPointer(start: buffer.baseAddress!, count: segment.count))
@@ -627,8 +630,9 @@ public final class NodeDatabase: @unchecked Sendable {
     }
 
     /// [MS-PST] 2.2.2.8.3: an XXBLOCK (cLevel 2) points to XBLOCKs, and an XBLOCK (cLevel 1) points
-    /// to data blocks. `maxLevel` is the highest level allowed at this point in the tree.
-    private func collectSegments(dataBid: BID, segments: inout [Segment], maxLevel: UInt8) throws {
+    /// to data blocks. `maxLevel` is the highest level allowed at this point in the tree. With `asValue`, each of an
+    /// XBLOCK's data blocks is placed where MSPST32 places it when it reads the tree as one value.
+    private func collectSegments(dataBid: BID, segments: inout [Segment], maxLevel: UInt8, asValue: Bool = false) throws {
         guard let block = try lookupBlock(bid: dataBid) else {
             throw PstReadError.noSuchBlock(bid: dataBid.rawValue)
         }
@@ -673,7 +677,7 @@ public final class NodeDatabase: @unchecked Sendable {
             }
             lcbTotal = xxBlock.lcbTotal
             for bid in xxBlock.rgbid {
-                try collectSegments(dataBid: bid, segments: &segments, maxLevel: 1)
+                try collectSegments(dataBid: bid, segments: &segments, maxLevel: 1, asValue: asValue)
             }
         }
 
@@ -696,6 +700,17 @@ public final class NodeDatabase: @unchecked Sendable {
         }
         guard Int(lcbTotal) <= capacity else {
             throw PstReadError.invalidLcbTotal(lcbTotal: lcbTotal, capacity: capacity)
+        }
+
+        // MSPST32 copies each of an XBLOCK's data blocks to where it would start if every block before it were
+        // full, so a block before the last that holds less leaves a gap, which it doesn't fill. Here the gap is
+        // zeros, as at the end.
+        if asValue && cLevel == 0x01 {
+            for index in stride(from: segments.count - 2, through: start, by: -1) where segments[index].count < blockCapacity {
+                let gap = blockCapacity - segments[index].count
+                segments.insert(Segment(block: nil, count: gap), at: index + 1)
+                readCount += gap
+            }
         }
 
         while readCount > Int(lcbTotal) {

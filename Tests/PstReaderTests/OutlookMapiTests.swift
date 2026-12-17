@@ -49,6 +49,13 @@ final class OutlookMapiTests: XCTestCase {
         return range.contains(id) && !properties.isCalculated(id: id) && properties.propertyIds.contains(id)
     }
 
+    /// A property PstReader lists that an earlier version's MSPST32 doesn't: Outlook 97's to 2000's list
+    /// PidTagStoreProvider only on the message store, and Outlook 2002's on folders and messages too, as PstReader
+    /// does (OutlookVersions.md).
+    static func isListedOnlySince2002(_ version: String, _ kind: Kind, _ id: UInt16) -> Bool {
+        return ["97", "98", "2000"].contains(version) && (kind == .folder || kind == .message) && id == 0x3414
+    }
+
     /// A property whose value PstReader deliberately calculates differently from MSPST32.
     static func differsOnPurpose(_ kind: Kind, _ id: UInt16) -> Bool {
         // PidTagStoreState: MS-PST gives STORE_HAS_SEARCHES when the file has a search activity list, which every
@@ -57,6 +64,8 @@ final class OutlookMapiTests: XCTestCase {
     }
 
     private var failures: [String] = []
+    /// The version whose sample is being compared.
+    private var version = ""
 
     private func json(_ name: String) throws -> [String: Any] {
         let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json"), name)
@@ -83,10 +92,11 @@ final class OutlookMapiTests: XCTestCase {
 
     func testEveryObjectHasMspst32sProperties() throws {
         let views = try views()
-        // Fourteen recipes for each version.
-        XCTAssertEqual(14 * OutlookTests.versions.count, views.count, "a recipe's views are missing")
+        // Fourteen recipes for each version, and Outlook 2002's unicode_values.
+        XCTAssertEqual(14 * OutlookTests.versions.count + 1, views.count, "a recipe's views are missing")
         var messageCount = 0
         for (recipe, names) in views.sorted(by: { $0.key < $1.key }) {
+            version = String(recipe.dropFirst("outlook".count).prefix(while: { $0 != "_" }))
             let pst = try open(recipe)
             var messages: [UInt32: PstFile.Message] = [:]
             var folders: [UInt32: PstFile.Folder] = [:]
@@ -123,13 +133,41 @@ final class OutlookMapiTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(27 * OutlookTests.versions.count, messageCount)
+        XCTAssertEqual(27 * OutlookTests.versions.count + 1, messageCount)
         XCTAssert(failures.isEmpty, "\(failures.count) differences from MSPST32:\n" + failures.prefix(40).joined(separator: "\n"))
     }
 
     /// Outlook 97's, 98's and 2000's MSPST32 report the same properties, with the same values, for each object of
-    /// their samples, apart from the times (PT_SYSTIME) at which the samples were made (OutlookVersions.md).
+    /// their samples, apart from the times (PT_SYSTIME) at which the samples were made. Outlook 2002's adds
+    /// STORE_ANSI_OK to every object's PidTagStoreSupportMask, and lists PidTagStoreProvider on folders and messages
+    /// that aren't embedded (OutlookVersions.md).
     func testEveryVersionsMspst32ReadsItsSamplesAlike() throws {
+        let storeAnsiOk = 0x0002_0000
+        let provider = CalculatedProperties.ansiPstProviderUid.map { String(format: "%02x", $0) }.joined()
+        func asOutlook2002(_ value: Any, listsProvider: Bool) -> Any {
+            if var object = value as? [String: Any] {
+                for (key, child) in object {
+                    if key == "340D0003", let mask = child as? Int {
+                        object[key] = mask | storeAnsiOk
+                    } else if key == "properties" {
+                        object[key] = asOutlook2002(child, listsProvider: listsProvider)
+                    } else if key == "folders", let folders = child as? [String: Any] {
+                        object[key] = folders.mapValues { asOutlook2002($0, listsProvider: true) }
+                    } else {
+                        object[key] = asOutlook2002(child, listsProvider: false)
+                    }
+                }
+                if listsProvider && object["340D0003"] != nil {
+                    object["34140102"] = provider
+                }
+                return object
+            }
+            if let array = value as? [Any] {
+                return array.map { asOutlook2002($0, listsProvider: false) }
+            }
+            return value
+        }
+
         func withoutTimes(_ value: Any) -> Any {
             if let object = value as? [String: Any] {
                 return object.filter { !$0.key.hasSuffix("0040") }.mapValues(withoutTimes)
@@ -139,18 +177,22 @@ final class OutlookMapiTests: XCTestCase {
             }
             return value
         }
-        func normalized(_ name: String) throws -> Data {
-            return try JSONSerialization.data(withJSONObject: withoutTimes(try json(name)), options: .sortedKeys)
+        func normalized(_ value: Any) throws -> Data {
+            return try JSONSerialization.data(withJSONObject: withoutTimes(value), options: .sortedKeys)
         }
 
         let names = try views().filter { $0.key.hasPrefix("outlook97_") }.values.joined().sorted()
         XCTAssertEqual(41, names.count)
         for name in names {
             let recipe = name.dropFirst("outlook97".count)
-            let expected = try normalized(name)
+            let record = try json(name)
+            let expected = try normalized(record)
             for version in ["98", "2000"] {
-                XCTAssertEqual(expected, try normalized("outlook\(version)\(recipe)"), "outlook\(version)\(recipe)")
+                XCTAssertEqual(expected, try normalized(try json("outlook\(version)\(recipe)")), "outlook\(version)\(recipe)")
             }
+            let topLevelMessage = !name.hasSuffix(".folders.mspst32")
+            XCTAssertEqual(try normalized(asOutlook2002(record, listsProvider: topLevelMessage)),
+                           try normalized(try json("outlook2002\(recipe)")), "outlook2002\(recipe)")
         }
     }
 
@@ -216,7 +258,7 @@ final class OutlookMapiTests: XCTestCase {
         }
 
         for (id, value) in actual where !seen.contains(id) {
-            if !Self.isStoredOnlyInPstReader(kind, id, properties) {
+            if !Self.isStoredOnlyInPstReader(kind, id, properties) && !Self.isListedOnlySince2002(version, kind, id) {
                 failures.append("\(`where`) 0x\(String(format: "%04X", id)): only PstReader lists it, \(String(describing: value ?? nil))")
             }
         }

@@ -1,7 +1,7 @@
 """Make PstReader's Outlook samples: one PST per feature, each written by an Outlook version's MSPST32.DLL itself
 (mspst.py).
 
-    python3 -I generate.py [--outlook 97|98|2000] [recipe ...]
+    python3 -I generate.py [--outlook 97|98|2000|2002] [recipe ...]
 
 Writes Tests/PstReaderTests/Resources/outlook<version>/outlook<version>_<recipe>.pst and outlook<version>_manifest.json, which records
 how each was made. Outlook 97 is the default. The same recipe always makes the same bytes. The tests (OutlookTests.swift)
@@ -31,7 +31,8 @@ OUT = os.path.join(RESOURCES, PREFIX)
 # What wrote each version's files.
 WRITERS = {"97": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in WindowsHarness",
            "98": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness",
-           "2000": "MSPST32.DLL 5.5.2817.0 (Outlook 2000), in WindowsHarness"}
+           "2000": "MSPST32.DLL 5.5.2817.0 (Outlook 2000), in WindowsHarness",
+           "2002": "MSPST32.DLL 10.0.2623 (Outlook 2002), in WindowsHarness"}
 
 # Property tags.
 MESSAGE_CLASS, SUBJECT, BODY, IMPORTANCE = 0x001A001E, 0x0037001E, 0x1000001E, 0x00170003
@@ -41,6 +42,7 @@ DISPLAY_NAME, ADDRTYPE, EMAIL_ADDRESS, RECIPIENT_TYPE = 0x3001001E, 0x3002001E, 
 ATTACH_METHOD, ATTACH_FILENAME, ATTACH_LONG_FILENAME, ATTACH_DATA = 0x37050003, 0x3704001E, 0x3707001E, 0x37010102
 ATTACH_EXTENSION, ATTACH_MIME_TAG, RENDERING_POSITION = 0x3703001E, 0x370E001E, 0x370B0003
 COMMENT = 0x3004001E
+SUBJECT_W, BODY_W = 0x0037001F, 0x1000001F
 
 # 1 January 1997 12:00 UTC as a FILETIME, and a day.
 NOON_1997 = 0x01BBF7DB_504DE000
@@ -134,6 +136,15 @@ TYPED_VALUES = {
 def property_types() -> bytes:
     store = Store(encryption=mspst.NO_ENCRYPTION)
     store.create_message(store.folder("Inbox"), note("Every property type", None, TYPED_VALUES))
+    return store.close()
+
+
+def unicode_values() -> bytes:
+    """PT_UNICODE values, which Outlook 2002's MSPST32 accepts in an ANSI file and stores as PT_STRING8, in the
+    system's code page, with "?" for each character it can't represent. Earlier versions refuse them."""
+    store = Store(encryption=mspst.NO_ENCRYPTION)
+    store.create_message(store.folder("Inbox"), {MESSAGE_CLASS: "IPM.Note", SUBJECT_W: "Grüße 日本 ✓",
+                                                 BODY_W: "Body Ω"})
     return store.close()
 
 
@@ -320,6 +331,7 @@ RECIPES = {
     "encryption_high": encryption_high,
     "folders": folders,
     "property_types": property_types,
+    "unicode_values": unicode_values,
     "value_sizes": value_sizes,
     "huge_attachment": huge_attachment,
     "many_messages": many_messages,
@@ -335,8 +347,8 @@ RECIPES = {
 
 
 # Recipes made only for some versions. huge_attachment's 17 MB file has the same blocks and nodes under Outlook 97 and
-# 98, so only Outlook 97's is kept.
-ONLY_FOR = {"huge_attachment": ("97",)}
+# 98, so only Outlook 97's is kept. Only Outlook 2002's MSPST32 accepts unicode_values's values.
+ONLY_FOR = {"huge_attachment": ("97",), "unicode_values": ("2002",)}
 
 
 # The most messages a recipe saves as .msg files: many_messages's are alike, and huge_attachment's is 17 MB.

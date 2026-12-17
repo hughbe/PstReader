@@ -403,14 +403,18 @@ final class FileCheckTests: XCTestCase {
     }
 
     /// [MS-OXPROPS]: the store's folder entry IDs are PtypBinary. MSPST32 refuses a store whose
-    /// PidTagViewsEntryId is stored as PtypNull, though reading it gives nothing wrong.
+    /// PidTagViewsEntryId is stored as PtypNull, though reading it gives nothing wrong. PtypNull is also a type Outlook
+    /// doesn't store.
     func testStoreEntryIdOfTheWrongType() throws {
         var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
         let (ndb, context, block, records) = try storeRecords(bytes)
         try patchBlock(&bytes, ndb, block.bid, at: try record(0x35E5, in: context, at: records) + 2, [0x01, 0])
 
         let problems = try FileCheck(data: Data(bytes)).problems
-        XCTAssertEqual(problems, [FileCheck.Problem(.wrongPropertyType(expected: 0x0102, actual: 0x0001), at: .node(NID.SpecialInternal.messageStore), property: 0x35E5)])
+        XCTAssertEqual(problems, [
+            FileCheck.Problem(.unstoredPropertyType(0x0001), at: .node(NID.SpecialInternal.messageStore), property: 0x35E5),
+            FileCheck.Problem(.wrongPropertyType(expected: 0x0102, actual: 0x0001), at: .node(NID.SpecialInternal.messageStore), property: 0x35E5),
+        ])
     }
 
     // MARK: - Named property IDs
