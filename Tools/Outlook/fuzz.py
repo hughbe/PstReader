@@ -1,7 +1,7 @@
 """Damages PSTs inside their structures and compares how an Outlook version's MSPST32, PstReader and FileCheck take
 each damaged copy.
 
-    python3 -I fuzz.py OUT COPIES [--outlook 97|98|2000] [--seed N] [--jobs N] [--batch N] [--only REGION]
+    python3 -I fuzz.py OUT COPIES [--outlook 97|98|2000|2002] [--seed N] [--jobs N] [--batch N] [--only REGION]
     python3 -I fuzz.py --report OUT
     python3 -I fuzz.py --recheck OUT
 
@@ -413,7 +413,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out")
     parser.add_argument("copies", type=int, nargs="?")
-    parser.add_argument("--outlook", default="97", choices=("97", "98", "2000"))
+    parser.add_argument("--outlook", default="97", choices=("97", "98", "2000", "2002"))
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--batch", type=int, default=200)

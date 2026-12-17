@@ -72,7 +72,7 @@ final class BestBodyTests: XCTestCase {
 
         // 1,722 HTML includes the 1,334 messages with plain text and HTML but no RTF, and the 377 whose HTML is only in their
         // RTF. 485 are RTF written as RTF: plain text and RTF, with PidTagRtfInSync TRUE (MS-OXBBODY row 8), or RTF alone.
-        XCTAssertEqual(["html": 1722, "text": 3534, "rtf": 485, "none": 433], formats)
+        XCTAssertEqual(["html": 1722, "text": 4155, "rtf": 485, "none": 438], formats)
     }
 
     /// An HTML message Outlook stored only as RTF, with plain text: PidTagHtml is missing, and the HTML is in the RTF.

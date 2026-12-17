@@ -154,7 +154,12 @@ private struct Verifier {
                 continue
             }
             var bytes = Data()
+            var zeros = location.zeros[...]
             for span in location.spans {
+                while let range = zeros.first, range.lowerBound == bytes.count {
+                    bytes += Data(count: range.count)
+                    zeros = zeros.dropFirst()
+                }
                 bytes += try self.bytes(of: span)
                 if span.isCompressed {
                     compressedSpans += 1
@@ -163,7 +168,9 @@ private struct Verifier {
                     uncompressedSpans += 1
                 }
             }
-            bytes += Data(count: location.unfilled)
+            for range in zeros {
+                bytes += Data(count: range.count)
+            }
             if let holder = location.holder {
                 let record = try self.bytes(of: holder)
                 if isRow {

@@ -998,8 +998,8 @@ struct Inspector {
             fields.append(("holder", .string(holder.description)))
         }
         fields.append(("bytes", .array(location.spans.map { .string($0.description) })))
-        if location.unfilled > 0 {
-            fields.append(("unfilled", .int(Int64(location.unfilled))))
+        if !location.zeros.isEmpty {
+            fields.append(("zeros", .array(location.zeros.map { .string("\($0.lowerBound)..<\($0.upperBound)") })))
         }
         return .object(fields)
     }

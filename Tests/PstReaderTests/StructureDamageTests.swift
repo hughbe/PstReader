@@ -167,6 +167,29 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertEqual(Data(count: 1000), data.suffix(1000))
     }
 
+    /// The attachment's XBLOCK, at 25,344, lists 7 data blocks; its sixth entry, 28 bytes in, is 0xF4. With it
+    /// naming block 0x3C, the root folder's 62-byte property context at 24,256, MSPST32 still copies the seventh
+    /// block to where it would start if the others were full, at 6 × 8,180 bytes, and leaves the rest of the sixth
+    /// block's place unfilled (OutlookBugs.md). PstReader reads the blocks into the same places, with zeros in the gap.
+    func testDataBlockShorterThanTheOthersLeavesAGap() throws {
+        let original = [UInt8](try getData(name: "outlook97_attachments"))
+        let intact = try XCTUnwrap(try bigAttachment(try PstFile(data: Data(original))).attachDataBinary)
+
+        let attachment = try bigAttachment(try damaged { $0[25344 + 28] = 0x3C })
+        let data = try XCTUnwrap(attachment.attachDataBinary)
+        XCTAssertEqual(50000, data.count)
+        XCTAssertEqual(intact.prefix(40900), data.prefix(40900))
+        XCTAssertEqual(Data(original[24256..<24318]), data[40900..<40962])
+        XCTAssertEqual(Data(count: 8180 - 62), data[40962..<49080])
+        XCTAssertEqual(intact.suffix(920), data.suffix(920))
+
+        // The value's location says where the zeros are.
+        let location = try XCTUnwrap(try attachment.properties.location(id: 0x3701))
+        XCTAssertEqual([40962..<49080], location.zeros)
+        XCTAssertEqual([8180, 8180, 8180, 8180, 8180, 62, 920], location.spans.map(\.range.count))
+        XCTAssertEqual(24256, location.spans[5].fileRange?.lowerBound)
+    }
+
     /// An lcbTotal more than the tree's 7 blocks could hold (7 × 8,180 = 57,260 bytes) is an error, not
     /// gigabytes of zeros. MSPST32 still tries to return it. The differential fuzzer found that 0xFFFFFFFE here
     /// made PstReader run for minutes.
@@ -354,6 +377,20 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertEqual("Inbox", try folder(nid: 0x8082, in: pst).displayName)
     }
 
+    /// Deleted Items' (NID 0x8042) property context is the block at 25408, holding 108 bytes; its BTH header is 12
+    /// bytes in. With the BTH's bType 0xB6 instead of 0xB5, MSPST32 can't read Deleted Items' properties. Outlook 97's
+    /// to 2000's GetProps then fails (MAPI_E_CORRUPT_STORE). Asked for every property, Outlook 2002's MAPI crashes on
+    /// a NULL pointer (OutlookBugs.md). PstReader lists the folder, reports its properties in `propertiesError`, and
+    /// reads the other folders.
+    func testFolderWhosePropertiesCannotBeReadIsListed() throws {
+        let pst = try PstFile(data: try rewritten(blocks: [(25408, 108)]) { $0[25408 + 12] = 0xB6 })
+        let deletedItems = try folder(nid: 0x8042, in: pst)
+        guard case .invalidBtype(btype: 0xB6)? = deletedItems.propertiesError as? PstReadError else {
+            return XCTFail("\(String(describing: deletedItems.propertiesError))")
+        }
+        XCTAssertEqual("Inbox", try folder(nid: 0x8082, in: pst).displayName)
+    }
+
     /// The receive folder table's first column, 0x001A001E (PidTagMessageClass), has cbData 4, 48 bytes into
     /// its block at 30208. With cbData 0x84, MSPST32 copies 132 bytes into a 4-byte slot on its stack, overwriting
     /// a pointer it then writes through. A string column's cell is always a 4-byte HNID ([MS-PST] 2.3.4.4), so
@@ -372,10 +409,41 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertEqual("Deleted Items", deletedItems.displayName)
     }
 
+    /// The value_sizes sample's first message stores its 3,500-byte body in subnode 0x803F; the record is at 31,868,
+    /// and the subnode's bidData, 0xA0, at 24,840. With the record's ID changed to PidTagHtml (0x1013) and bidData
+    /// naming a block that isn't in the file, Outlook 97's to 2000's GetProps fails for the whole message, and Outlook
+    /// 2002's gives PidTagHtml as an error and the message's other properties (OutlookVersions.md). PstReader reads
+    /// as Outlook 2002 does.
+    func testHtmlWhoseBlockIsMissingIsAnErrorForThatPropertyAlone() throws {
+        let message = try inboxMessage(try damaged("outlook97_value_sizes") { bytes in
+            bytes[31868] = 0x13
+            bytes[31868 + 1] = 0x10
+            bytes[24840] = 0x64
+            bytes[24840 + 1] = 0x02
+        })
+        assertError(try message.properties.getProperty(id: 0x1013)) {
+            if case .noSuchBlock(bid: 0x264) = $0 { return true }
+            return false
+        }
+        XCTAssertNil(message.propertiesError)
+        XCTAssertNotNil(message.subjectText)
+    }
+
+    /// With Deleted Items' comment (0x3004), "Deleted Items folder", retyped PT_UNICODE (0x001F) in an ANSI file,
+    /// Outlook 97's to 2000's MSPST32 read its 20 bytes as 10 UTF-16 characters, and Outlook 2002's reports the
+    /// property as not found (OutlookVersions.md). PstReader reads it as Outlook 97 to 2000 do.
+    func testUnicodeStringInAnAnsiFileIsReadAsUtf16() throws {
+        let deletedItems = try folder(nid: 0x8042, in: try damaged { $0[25408 + 30] = 0x1F; $0[25408 + 31] = 0x00 })
+        let stored = Array("Deleted Items folder".utf8)
+        let utf16 = (0..<stored.count / 2).map { UInt16(stored[2 * $0]) | UInt16(stored[2 * $0 + 1]) << 8 }
+        XCTAssertEqual(String(decoding: utf16, as: UTF16.self), try deletedItems.properties.getProperty(id: 0x3004) as? String)
+    }
+
     /// With Deleted Items' comment (0x3004) retyped 0xFFFF, a type [MS-OXCDATA] 2.11.1 doesn't define, Outlook 2000's
     /// MSPST32 reads past the end of its type table and crashes, and Outlook 97's and 98's return bytes from
-    /// elsewhere in their images as the value (OutlookBugs.md). PstReader leaves the value out, keeps the folder's
-    /// other values, and FileCheck reports the type.
+    /// elsewhere in their images as the value (OutlookBugs.md). Asked for every property, Outlook 2002's GetProps
+    /// gives none of the folder's (OutlookVersions.md). PstReader leaves the value out, keeps the folder's other
+    /// values, and FileCheck reports the type.
     func testUndefinedPropertyTypeIsLeftOut() throws {
         var bytes = [UInt8](try getData(name: "outlook97_attachments"))
         bytes[25408 + 30] = 0xFF
@@ -385,6 +453,22 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertEqual("Deleted Items", deletedItems.displayName)
         XCTAssertNil(deletedItems.propertiesError)
         XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains { $0.kind == .invalidPropertyType(0xFFFF) && $0.property == 0x3004 })
+    }
+
+    /// Deleted Items' PidTagSubfolders record is at 25,460. Retyped PtypNull or PtypErrorCode, which Outlook doesn't
+    /// store, the folder is still read, and FileCheck reports the type: asked for every property, Outlook 2002's
+    /// GetProps gives none of the folder's (OutlookVersions.md).
+    func testStoredNullOrErrorTypeIsReported() throws {
+        for type: UInt8 in [0x01, 0x0A] {
+            var bytes = [UInt8](try getData(name: "outlook97_attachments"))
+            bytes[25460 + 2] = type
+            bytes[25460 + 3] = 0x00
+            let deletedItems = try folder(nid: 0x8042, in: try PstFile(data: Data(bytes), options: .skipIntegrityChecks))
+            XCTAssertEqual("Deleted Items", deletedItems.displayName)
+            XCTAssertNil(deletedItems.propertiesError)
+            let problems = try FileCheck(data: Data(bytes)).problems
+            XCTAssertTrue(problems.contains { $0.kind == .unstoredPropertyType(UInt16(type)) && $0.property == 0x360A }, "\(problems)")
+        }
     }
 
     /// With the cEnt of message 0x200024's SLBLOCK (block 0xA6, at 24,832) set to 0x3D01, the block claims 15,617

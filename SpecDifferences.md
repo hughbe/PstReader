@@ -1,6 +1,6 @@
 # Where Outlook differs from MS-PST
 
-[MS-PST] describes the file format, and Outlook's Personal Folders provider, `MSPST32.DLL`, writes and reads the files. This page lists where the two disagree, and where Outlook stores data MS-PST doesn't describe. The findings come from the sample files in `Tests/PstReaderTests/Resources`, from running Outlook 97's, 98's and 2000's MSPST32 with [`Tools/Outlook`](Tools/Outlook/README.md), and from giving Outlook 97's MSPST32 files written by [`Tools/Generate`](Tools/Generate/README.md). Section and note numbers are those of [MS-PST] revision 11.2 (18 February 2025). [OutlookBugs.md](OutlookBugs.md) lists the damage that crashes MSPST32.
+[MS-PST] describes the file format, and Outlook's Personal Folders provider, `MSPST32.DLL`, writes and reads the files. This page lists where the two disagree, and where Outlook stores data MS-PST doesn't describe. The findings come from the sample files in `Tests/PstReaderTests/Resources`, from running Outlook 97's, 98's, 2000's and 2002's MSPST32 with [`Tools/Outlook`](Tools/Outlook/README.md), and from giving Outlook 97's MSPST32 files written by [`Tools/Generate`](Tools/Generate/README.md). Section and note numbers are those of [MS-PST] revision 11.2 (18 February 2025). [OutlookBugs.md](OutlookBugs.md) lists the damage that crashes MSPST32.
 
 ## The header
 
@@ -8,9 +8,9 @@
 
 MS-PST 2.2.2.6 says implementations SHOULD NOT modify `dwReserved1` and `dwReserved2`. Its notes 9 and 10 say Outlook 2003 to 2013 use them "for implementation-specific data".
 
-Outlook uses them as a mark that the file is open, and has since Outlook 97. MSPST32 writes two nonzero values there when it opens a file, and zeros when it closes it. A file that still has them set was copied while Outlook had it open, or Outlook stopped without closing it. 23 of the 103 sample PSTs and OSTs are marked, from Outlook 97 files to Outlook 2013 OSTs. So is the example header in MS-PST section 3.1, with `0x0000075C` and `0x0B997BD0`.
+Outlook uses them as a mark that the file is open, and has since Outlook 97. MSPST32 writes two nonzero values there when it opens a file, and zeros when it closes it. A file that still has them set was copied while Outlook had it open, or Outlook stopped without closing it. 23 of the 120 sample PSTs and OSTs are marked, from Outlook 97 files to Outlook 2013 OSTs. So is the example header in MS-PST section 3.1, with `0x0000075C` and `0x0B997BD0`.
 
-Notes 9 and 10 warn that changing the values can stop Outlook reading the file. A stale mark doesn't stop Outlook 97, 98 or 2000: they open the file as any other, write their own values, and clear them on closing. In files they write, `dwReserved1` is `0x58` and `dwReserved2` changes with each open.
+Notes 9 and 10 warn that changing the values can stop Outlook reading the file. A stale mark doesn't stop Outlook 97, 98, 2000 or 2002: they open the file as any other, write their own values, and clear them on closing. In files they write, `dwReserved1` is `0x58` and `dwReserved2` changes with each open.
 
 PstReader ignores the mark when it reads a file. `FileCheck` reports it as `markedOpen`.
 
@@ -33,13 +33,13 @@ It leaves the 16 bytes in the file:
 
 An ANSI file has them at offset `0x200`, just after its 512-byte header. A Unicode file has them at `0x238`, the first multiple of 8 after its 564-byte header. MS-PST describes nothing between the header and the first AMap, at `0x4400`. In Outlook 97's `MSPST32.DLL` the check is the code around RVA `0x21400`, and the list is added to at RVA `0x21050`.
 
-17 of the sample files have a token, ANSI and Unicode. The `password` samples in `Resources/outlook97` and `Resources/outlook98` have one because setting the password reopens the file while MAPI still has it open, so their tick count, address and handle come from the machine that made them. PstReader doesn't read the token.
+19 of the sample files have a token, ANSI and Unicode. The `password` samples in `Resources/outlook97`, `outlook98`, `outlook2000` and `outlook2002` have one because setting the password reopens the file while MAPI still has it open, so their tick count, address and handle come from the machine that made them. PstReader doesn't read the token.
 
 ## The node database
 
 ### A BID's reserved bit
 
-MS-PST 2.2.2.2 says writers MUST set a BID's reserved bit to zero, and its note 4 says Outlook 2003 to 2013 use the bit "for implementation-specific data". Outlook 97, 98 and 2000 set it in some of the BIDs that XBLOCKs, XXBLOCKs and SLBLOCKs hold, and in page BIDs, which they count up one at a time. They never set it in an NBT entry, a BBT entry or a block trailer. MSPST32 ignores the bit in an NBT entry's `bidData`, but can't find a block whose BBT key has it set, and neither can PstReader. `FileCheck` checks only the three places Outlook never sets it.
+MS-PST 2.2.2.2 says writers MUST set a BID's reserved bit to zero, and its note 4 says Outlook 2003 to 2013 use the bit "for implementation-specific data". Outlook 97, 98, 2000 and 2002 set it in some of the BIDs that XBLOCKs, XXBLOCKs and SLBLOCKs hold, and in page BIDs, which they count up one at a time. They never set it in an NBT entry, a BBT entry or a block trailer. MSPST32 ignores the bit in an NBT entry's `bidData`, but can't find a block whose BBT key has it set, and neither can PstReader. `FileCheck` checks only the three places Outlook never sets it.
 
 ### A page trailer's BID
 
@@ -65,12 +65,12 @@ MS-PST 2.3.2.1 allows a BTH any number of index levels. Outlook 97's MSPST32 rea
 
 ### Error values
 
-MS-PST doesn't mention `PtypErrorCode`, which MS-OXCDATA 2.11.1 defines as 4 bytes, so a property context or table can store one as it stores any other 4-byte value. Outlook 97's, 98's and 2000's MSPST32 don't keep the value:
+MS-PST doesn't mention `PtypErrorCode`, which MS-OXCDATA 2.11.1 defines as 4 bytes, so a property context or table can store one as it stores any other 4-byte value. No version of MSPST32 from Outlook 97 to 2002 keeps the value:
 
 - When a client sets one with `SetProps`, MSPST32 reports no problem, but doesn't write it to the file.
-- When a file another program wrote has one, MSPST32 gives it as 0 (`S_OK`), whatever is stored. Each version gave 0 for nine stored values from `0x00000000` to `0xFFFFFFFF`, on the message store, a folder, a message, a recipient table row and an attachment.
+- When a file another program wrote has one, Outlook 97's, 98's and 2000's MSPST32 give it as 0 (`S_OK`), whatever is stored. Each gave 0 for nine stored values from `0x00000000` to `0xFFFFFFFF`, on the message store, a folder, a message, a recipient table row and an attachment. Asked for every property, Outlook 2002's `GetProps` gives none of a folder's or message's properties when one is stored this way, failing with `MAPI_E_INVALID_PARAMETER` ([OutlookVersions.md](OutlookVersions.md#asking-for-every-property)), and Outlook 2002 refuses a store whose root folder has one. [`Tools/Outlook/versions.py`](Tools/Outlook/versions.py)'s `error_code` checks each version.
 
-None of the 103 PSTs and OSTs in `Tests/PstReaderTests/Resources` has one in a property context. PstReader gives the stored value.
+None of the 120 PSTs and OSTs in `Tests/PstReaderTests/Resources` has one in a property context. PstReader gives the stored value, and `FileCheck` reports the property (`unstoredPropertyType`). `StructureDamageTests.testStoredNullOrErrorTypeIsReported` checks this.
 
 ## The messaging layer
 

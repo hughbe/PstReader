@@ -1,11 +1,11 @@
-"""Checks what OutlookVersions.md says about the differences between Outlook 97's, 98's and 2000's MSPST32.DLL as
+"""Checks what OutlookVersions.md says about the differences between Outlook 97's, 98's, 2000's and 2002's MSPST32.DLL as
 files: how each was built, the functions it exports and imports, and strings and property tags in it.
 
     ../../../WindowsHarness/.venv/bin/python -I dlls.py
 
 It prints each version's build, and for each later version the imports it adds and drops, and the strings and property
 tags it adds and drops, of those listed in STRINGS and TAGS. It exits with 1 if any of these differs from what's below. The DLLs come from each
-version's CD image, as WindowsHarness's messaging module finds and checks them, so it needs all three images.
+version's CD image, as WindowsHarness's messaging module finds and checks them, so it needs all four images.
 """
 import datetime
 import os
@@ -17,20 +17,23 @@ sys.path.insert(0, HARNESS)
 import pefile  # noqa: E402
 from windowsharness import messaging  # noqa: E402
 
-VERSIONS = ("97", "98", "2000")
+VERSIONS = ("97", "98", "2000", "2002")
 
 # Each version's file version, link date (the PE header's TimeDateStamp, UTC), linker version and SizeOfCode.
 BUILDS = {
     "97": ("5.0.1457.3", "1997-02-20", "4.20", 522240),
     "98": ("5.5.2175.1", "1998-03-08", "5.0", 518144),
     "2000": ("5.5.2817.0", "1999-03-13", "5.0", 522752),
+    "2002": ("10.0.2623", "2001-02-24", "6.20", 458752),
 }
 
 EXPORTS = ["ABProviderInit", "HrAddFavs", "MSProviderInit", "NDBGetFileInfo", "OSTServiceEntry", "PABServiceEntry",
            "PSTServiceEntry", "ScGetPABImporter"]
+# What a version exports besides EXPORTS: Outlook 2002's DLL exports its entry point.
+EXPORTS_ADDED = {"2002": ["DLLEntryPoint"]}
 
 # The imports each version adds and drops, compared with the version before. MAPI's functions are imported by ordinal,
-# from MAPI32.DLL until Outlook 2000 and from MSMAPI32.DLL in it; they're compared as if both were MAPI32.DLL.
+# from MAPI32.DLL until Outlook 98 and from MSMAPI32.DLL since; they're compared as if both were MAPI32.DLL.
 IMPORTS = {
     "98": ({"ADVAPI32.DLL!RegCloseKey", "ADVAPI32.DLL!RegCreateKeyExA", "ADVAPI32.DLL!RegOpenKeyExA",
             "ADVAPI32.DLL!RegQueryValueExA", "KERNEL32.DLL!CreateDirectoryA", "KERNEL32.DLL!GetModuleFileNameA",
@@ -47,14 +50,35 @@ IMPORTS = {
               "USER32.DLL!CreateDialogIndirectParamA", "USER32.DLL!DialogBoxIndirectParamA", "USER32.DLL!GetSysColor",
               "USER32.DLL!IsWindow", "USER32.DLL!IsWindowEnabled", "USER32.DLL!SetWindowsHookExA",
               "USER32.DLL!UnhookWindowsHookEx"}),
+    # GAPI32's string functions come from MSMAPI32.DLL, and so do RTF conversion and attachment tables.
+    "2002": ({"ADVAPI32.DLL!RegOpenKeyExW", "ADVAPI32.DLL!RegQueryValueExW", "KERNEL32.DLL!CreateDirectoryA",
+              "KERNEL32.DLL!ExpandEnvironmentStringsA", "KERNEL32.DLL!GetFileInformationByHandle",
+              "KERNEL32.DLL!GetVersionExA", "KERNEL32.DLL!InterlockedExchange", "KERNEL32.DLL!LoadLibraryW",
+              "KERNEL32.DLL!LocalAlloc", "KERNEL32.DLL!RaiseException", "KERNEL32.DLL!lstrcpynA", "MAPI32.DLL!183",
+              "MAPI32.DLL!185", "MAPI32.DLL!62", "MAPI32.DLL!CbGSzLen@4", "MAPI32.DLL!DDLUnwrapObject@8",
+              "MAPI32.DLL!FDeinitIME@4", "MAPI32.DLL!FGAlign@8", "MAPI32.DLL!FGLeadByte@4", "MAPI32.DLL!FIMEMessage@20",
+              "MAPI32.DLL!FInitIME@12", "MAPI32.DLL!FSetActiveIMEStatus@8", "MAPI32.DLL!HrCreateNewWrappedObject@28",
+              "MAPI32.DLL!HrCreateNewWrappedObjectEx@44", "MAPI32.DLL!HrRTFFromTextStream@20",
+              "MAPI32.DLL!HrTextFromCompressedRTFStreamEx@24", "MAPI32.DLL!NCheckIMEMessage@16",
+              "MAPI32.DLL!OlkURE_GetTextW@12", "MAPI32.DLL!OlkURE_SetTextW@8", "MAPI32.DLL!OlkURE_ThunkAndSetTextW@8",
+              "MAPI32.DLL!ScGetAttachTable@16", "MAPI32.DLL!ScUpdateAttachTable@20", "MAPI32.DLL!ScUpdateRTFAux@8",
+              "MAPI32.DLL!SzGFindCh@8", "MAPI32.DLL!SzGNext@4", "MAPI32.DLL!SzGPrev@8", "MAPI32.DLL!UlGCharType@4",
+              "MSVCRT.DLL!memcmp", "MSVCRT.DLL!memcpy", "MSVCRT.DLL!memmove", "MSVCRT.DLL!memset", "MSVCRT.DLL!strcpy",
+              "MSVCRT.DLL!strlen", "MSVCRT.DLL!strncpy", "MSVCRT.DLL!strrchr", "MSVCRT.DLL!wcslen",
+              "USER32.DLL!GetSysColor"},
+             {"ADVAPI32.DLL!RegCreateKeyExA", "GAPI32.DLL!CbGSzLen@4", "GAPI32.DLL!FDeinitIME@4",
+              "GAPI32.DLL!FGAlign@8", "GAPI32.DLL!FGLeadByte@4", "GAPI32.DLL!FIMEMessage@20", "GAPI32.DLL!FInitIME@12",
+              "GAPI32.DLL!FSetActiveIMEStatus@8", "GAPI32.DLL!NCheckIMEMessage@16", "GAPI32.DLL!SzGFindCh@8",
+              "GAPI32.DLL!SzGNext@4", "GAPI32.DLL!SzGPrev@8", "GAPI32.DLL!UlGCharType@4", "KERNEL32.DLL!IsBadCodePtr",
+              "KERNEL32.DLL!IsDBCSLeadByteEx", "KERNEL32.DLL!IsValidCodePage", "KERNEL32.DLL!lstrlenW"}),
 }
 
 # Strings, as ANSI or UTF-16 (resources), and the versions that have them.
 STRINGS = {
     "Microsoft Exchange Offline Folders": ("97",),
     "exchange.ost": ("97",),
-    "Microsoft Outlook Offline Folders": ("98", "2000"),
-    "outlook.ost": ("98", "2000"),
+    "Microsoft Outlook Offline Folders": ("98", "2000", "2002"),
+    "outlook.ost": ("98", "2000", "2002"),
     "EXCHMEM.DLL": ("98", "2000"),
     "USEMHEAPMGR": ("98", "2000"),
     "MHEAPDLLNAME32": ("98", "2000"),
@@ -63,26 +87,37 @@ STRINGS = {
     "Application Data": ("98",),
     "Default User": ("98",),
     "\\fswiss\\fcharset%lu Cordia New;": ("98", "2000"),
+    "\\fswiss\\fcharset%lu Arial;": ("97", "98", "2000"),
     "Ctl3dRegister": ("97", "98"),
     "ctl3d32": ("97", "98"),
-    "GetUserDefaultStoragePath": ("2000",),
-    "msmapi32.dll": ("2000",),
-    "PSTDisconnectDelay": ("2000",),
-    "Software\\Microsoft\\Office\\8.0\\Outlook\\PST": ("2000",),
-    "Software\\Microsoft\\Office\\9.0\\Outlook\\PST": ("2000",),
+    "GetUserDefaultStoragePath": ("2000", "2002"),
+    "msmapi32.dll": ("2000", "2002"),
+    "PSTDisconnectDelay": ("2000", "2002"),
+    "Software\\Microsoft\\Office\\8.0\\Outlook\\PST": ("2000", "2002"),
+    "Software\\Microsoft\\Office\\9.0\\Outlook\\PST": ("2000", "2002"),
+    "&Allow upgrade to large tables.": ("98", "2000"),
+    "Software\\Microsoft\\Office\\10.0\\Outlook\\PST": ("2002",),
+    "Software\\Policies\\Microsoft\\Office\\10.0\\Outlook": ("2002",),
+    "EnableUnicode": ("2002",),
+    "ForcePSTPath": ("2002",),
+    "WarnFileSize": ("2002",),
+    "PSTNullFreeOnClose": ("2002",),
+    "&Unicode": ("2002",),
+    "Your Outlook Personal Folder File will be converted to a new format the next time you start Outlook.": ("2002",),
+    "mso.dll": ("2002",),
 }
 
 # Property tags in the code (the .text section, as 4 little-endian bytes), and the versions that have them.
 TAGS = {
     0x0E070002: ("97",),
-    0x66120002: ("98", "2000"),
+    0x66120002: ("98", "2000", "2002"),
     0x661E000B: ("98", "2000"),
-    0x661F0014: ("98", "2000"),
-    0x66200003: ("98", "2000"),
-    0x66250102: ("98", "2000"),
-    0x7C040102: ("98", "2000"),
-    0x66260102: ("2000",),
-    0x7C070102: ("2000",),
+    0x661F0014: ("98", "2000", "2002"),
+    0x66200003: ("98", "2000", "2002"),
+    0x66250102: ("98", "2000", "2002"),
+    0x7C040102: ("98", "2000", "2002"),
+    0x66260102: ("2000", "2002"),
+    0x7C070102: ("2000", "2002"),
 }
 
 
@@ -117,7 +152,7 @@ def main():
               f"{build[3]:,} bytes of code, MAPI from {', '.join(mapi)}")
         if build != BUILDS[version]:
             wrong.append(f"Outlook {version}'s build is {build}, not {BUILDS[version]}")
-        if exports != EXPORTS:
+        if exports != sorted(EXPORTS + EXPORTS_ADDED.get(version, [])):
             wrong.append(f"Outlook {version} exports {exports}")
     for before, version in zip(VERSIONS, VERSIONS[1:]):
         added = found[version][2] - found[before][2]

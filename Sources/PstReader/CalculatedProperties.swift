@@ -290,9 +290,10 @@ internal enum CalculatedProperties {
     static func folder(_ properties: PropertiesReader, store: Store, nid: NID) -> PropertiesReader {
         var builder = Builder(properties)
         addCommon(&builder, store: store, objectType: .folder, nid: nid, parent: store.parentOf(nid), hasEntryId: true)
-        // MS-PST lists PidTagStoreProvider on every object; MSPST32 only on the message store.
+        // MS-PST lists PidTagStoreProvider on every object. Outlook 2002's MSPST32 lists it on folders and
+        // messages, and Outlook 97's to 2000's only on the message store.
         if let provider = storeProviderUid(store) {
-            builder.never(storeProvider) { provider }
+            builder.always(storeProvider) { provider }
         }
         // SPGET_TRUE.
         for id in [containerHierarchy, containerContents, folderAssociatedContent] {
@@ -330,9 +331,13 @@ internal enum CalculatedProperties {
     static func message(_ properties: PropertiesReader, store: Store, nid: NID, isEmbedded: Bool, messageStatus: (@Sendable () throws -> Any?)?) -> PropertiesReader {
         var builder = Builder(properties)
         addCommon(&builder, store: store, objectType: .message, nid: nid, parent: isEmbedded ? nil : store.parentOf(nid), hasEntryId: !isEmbedded)
-        // MS-PST lists PidTagStoreProvider on every object; MSPST32 only on the message store.
+        // As for a folder. Outlook 2002's MSPST32 doesn't list it on an embedded message.
         if let provider = storeProviderUid(store) {
-            builder.never(storeProvider) { provider }
+            if isEmbedded {
+                builder.never(storeProvider) { provider }
+            } else {
+                builder.always(storeProvider) { provider }
+            }
         }
         // SPGET_TRUE.
         for id in [messageRecipients, messageAttachments] {

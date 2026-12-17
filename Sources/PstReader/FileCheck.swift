@@ -173,6 +173,10 @@ public struct FileCheck: Sendable {
         /// A PC record's `wPropType` isn't a type [MS-OXCDATA] 2.11.1 defines ([MS-PST] 2.3.3.3). Outlook 97's
         /// MSPST32 leaves out a message with one.
         case invalidPropertyType(UInt16)
+        /// A PC record's `wPropType` is PtypNull (`0x0001`) or PtypErrorCode (`0x000A`), which MS-PST doesn't
+        /// mention. Asked for every property, Outlook 2002's GetProps gives none of an object that has one, so Outlook
+        /// 2002 refuses a store whose root folder has one. Outlook 97's to 2000's give a stored PtypErrorCode as 0.
+        case unstoredPropertyType(UInt16)
         /// A property's value is in a heap allocation that isn't the size of its type ([MS-PST] 2.3.3.3).
         case wrongValueSize(expected: Int, actual: Int)
         /// A table's column description breaks a rule of [MS-PST] 2.3.4.1, 2.3.4.2 or 2.3.4.4.1.
@@ -242,7 +246,7 @@ public struct FileCheck: Sendable {
         /// The section of [MS-PST] that gives the rule, if there's one.
         public var section: String? {
             switch kind {
-            case .invalid, .unreadable:
+            case .invalid, .unreadable, .unstoredPropertyType:
                 return nil
             case let .namedPropertyMap(problem):
                 switch problem {
@@ -1092,6 +1096,9 @@ private final class Checker {
     func checkValueSizes(_ context: PropertyContext, at location: FileCheck.Location) {
         for record in context.records where record.wPropType == .unknown {
             add(.invalidPropertyType(record.rawPropType), at: location, property: record.wPropId)
+        }
+        for record in context.records where record.wPropType == .null || record.wPropType == .errorCode {
+            add(.unstoredPropertyType(record.rawPropType), at: location, property: record.wPropId)
         }
         for record in context.records {
             guard let size = Checker.fixedSize(of: record.wPropType), size > 4,
