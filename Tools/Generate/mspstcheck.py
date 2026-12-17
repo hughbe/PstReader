@@ -32,7 +32,7 @@ def _same(ptype, expected, actual):
     if ptype in (w.PT_SHORT, w.PT_LONG, w.PT_LONGLONG, w.PT_CURRENCY, w.PT_SYSTIME):
         return actual == expected
     if ptype == w.PT_ERROR:
-        # MSPST32 gives every stored PtypErrorCode value as 0.
+        # MSPST32 gives a stored PtypErrorCode value as 0, whatever its value (SpecDifferences.md).
         return actual == {"error": "00000000"}
     if ptype == w.PT_BOOLEAN:
         return actual == bool(expected)
