@@ -260,11 +260,11 @@ final class StructureDamageTests: XCTestCase {
 
     // MARK: - Damage with matching CRCs
 
-    /// outlook97_attachments.pst with `change` made, then the CRCs of the ANSI blocks at `blocks` (offset, cb)
-    /// and the pages at `pages` recomputed, as if Outlook had written the damage. It gets past the integrity
-    /// checks, so the file is read with the default options.
-    private func rewritten(blocks: [(ib: Int, cb: Int)] = [], pages: [Int] = [], _ change: (inout [UInt8]) -> Void) throws -> Data {
-        var bytes = [UInt8](try getData(name: "outlook97_attachments"))
+    /// The sample `name`, outlook97_attachments.pst unless given, with `change` made, then the CRCs of the ANSI
+    /// blocks at `blocks` (offset, cb) and the pages at `pages` recomputed, as if Outlook had written the damage. It
+    /// gets past the integrity checks, so the file is read with the default options.
+    private func rewritten(_ name: String = "outlook97_attachments", blocks: [(ib: Int, cb: Int)] = [], pages: [Int] = [], _ change: (inout [UInt8]) -> Void) throws -> Data {
+        var bytes = [UInt8](try getData(name: name))
         change(&bytes)
         func store(_ crc: UInt32, at offset: Int) {
             for i in 0..<4 { bytes[offset + i] = UInt8(truncatingIfNeeded: crc >> (8 * i)) }
@@ -343,9 +343,10 @@ final class StructureDamageTests: XCTestCase {
     // MARK: - Outlook bugs (OutlookBugs.md)
 
     /// The root folder's (NID 0x122) property context is the block at 24256, holding 62 bytes; its BTH header is
-    /// 12 bytes in. With the BTH's cbKey 4 instead of 2, MSPST32 can't read the root's properties, and MAPI32
-    /// crashes on a NULL pointer when it opens the store. PstReader opens the file, reports the root's
-    /// properties in `propertiesError`, and still reads the folders below it.
+    /// 12 bytes in. With the BTH's cbKey 4 instead of 2, MSPST32 can't read the root's properties. In this file,
+    /// GetProps on the root then fails (MAPI_E_CORRUPT_STORE); in files other programs wrote, such as the Enron
+    /// sample, MAPI32 crashes on a NULL pointer when it opens the store (OutlookBugs.md). PstReader opens the file,
+    /// reports the root's properties in `propertiesError`, and still reads the folders below it.
     func testDamagedRootFolderStillListsItsFolders() throws {
         let pst = try PstFile(data: try rewritten(blocks: [(24256, 62)]) { $0[24256 + 13] = 0x04 })
         let root = try pst.getRootFolder()
@@ -399,6 +400,45 @@ final class StructureDamageTests: XCTestCase {
             XCTAssertNotNil(error)
         }
         XCTAssertNil(try messages[1].getMessageDetails().propertiesError)
+    }
+
+    // MARK: - Where Outlook versions differ (OutlookVersions.md)
+
+    /// The NBT leaf page at 21504 has the search activity list's (NID 0x201) entry 112 bytes in, with no data block.
+    /// Given one that isn't in the BBT (0x1000), Outlook 97's and 98's MSPST32 refuse the file when they log on
+    /// (MAPI_E_EXTENDED_ERROR), and Outlook 2000's opens it. PstReader opens it, as Outlook 2000 does, and FileCheck
+    /// reports the missing block.
+    func testSearchActivityListWithoutItsBlockOpens() throws {
+        let data = try rewritten(pages: [21504]) { $0[21504 + 112 + 5] = 0x10 }
+        let pst = try PstFile(data: data)
+        XCTAssertEqual("Inbox", try folder(nid: 0x8082, in: pst).displayName)
+        XCTAssertTrue(try FileCheck(data: data).problems.contains { $0.kind == .missingBlock(BID(rawValue: 0x1000, type: .ansi)) })
+    }
+
+    /// Top of Personal Folders' hierarchy table (NID 0x802D, the block at 56128) has 22-byte rows, whose cell
+    /// existence block starts at rgib[TCI_1b], 21, 26 bytes into the block. With 42 there, each row's cell existence
+    /// block is past the end of the row. No version of MSPST32 checks this: each reads bits from whatever is past the
+    /// row, so Outlook 97 and 98 list the table's four folders and Outlook 2000 lists none, and other values give
+    /// other results in each version. PstReader reports the table as damaged.
+    func testCellExistenceBlockPastTheRowIsAnError() throws {
+        let pst = try PstFile(data: try rewritten(blocks: [(56128, 258)]) { $0[56128 + 26] = 42 })
+        let top = try XCTUnwrap(try pst.getRootFolder().children.first { $0.displayName == "Top of Personal Folders" })
+        XCTAssertEqual([], top.children.map(\.nid))
+        guard case .invalidRgib(b4: 20, b2: 20, b1: 42, bm: 22) = top.subfoldersError as? PstReadError else {
+            return XCTFail("Unexpected error: \(String(describing: top.subfoldersError))")
+        }
+    }
+
+    /// Personal Folders.pst's two search folders (NIDs 0x2223 and 0x80023), listed in its search activity list,
+    /// share a contents table, the block at 20160, whose hnidRows is 34 bytes in. Set to 0x8082 (stored 27 E2, as
+    /// the file's compressible encryption gives it), it names a subnode the table doesn't have, so neither folder's
+    /// contents can be read. Outlook 97's and 98's MSPST32 then give the store a PidTagStoreState of 0, and Outlook
+    /// 2000's STORE_HAS_SEARCHES, as for the undamaged file. PstReader gives STORE_HAS_SEARCHES whenever the file
+    /// has a search activity list ([MS-PST] 2.5.2.1), as Outlook 2000 does here.
+    func testStoreHasSearchesWhenItsSearchFoldersCannotBeRead() throws {
+        let pst = try PstFile(data: try rewritten("Personal Folders", blocks: [(20160, 204)]) { $0[20160 + 34] = 0x27; $0[20160 + 35] = 0xE2 })
+        XCTAssertEqual(0x0100_0000, try XCTUnwrap(pst.messageStore).properties.getProperty(id: 0x340E) as? Int32)
+        XCTAssertThrowsError(try pst.getFolder(nid: NID(rawValue: 0x2223)).getMessages())
     }
 
     func testBinarySearchReachable() {

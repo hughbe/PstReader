@@ -10,6 +10,7 @@ They were found by running the Personal Folders provider and Inbox Repair Tool f
 | [A root folder whose properties can't be read](#a-root-folder-whose-properties-cant-be-read-crashes-mapi32) | `MAPI32.DLL` 5.0.1457.3 `0x3A095` | `MAPI32.DLL` 5.5.2174.0 `0x38AF4` | `MSMAPI32.DLL` 5.5.2814.0 `0x49D4F` |
 | [A string column with a large cbData](#a-string-column-with-a-large-cbdata-overflows-mspst32s-stack) | `MSPST32.DLL` `0x19824` | `MSPST32.DLL` `0x19961` | `MSPST32.DLL` `0xE321` |
 | [A GUID value of the wrong size](#a-guid-value-of-the-wrong-size-gives-a-pointer-made-of-its-bytes) | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` |
+| [A row's cell existence block past the end of the row](#a-rows-cell-existence-block-past-the-end-of-the-row-is-read-from-outside-the-row) | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` |
 | [A data tree with a large lcbTotal](#a-data-tree-with-a-large-lcbtotal-returns-memory-it-never-filled) | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` |
 | [A property of an undefined type](#a-property-of-an-undefined-type-is-looked-up-past-the-end-of-mspst32s-type-table) | `MSPST32.DLL` `0x3EA17` | `MSPST32.DLL` `0x3DD64` | `MSPST32.DLL` `0x1F245` |
 | [A subnode block with too many entries](#the-inbox-repair-tool-a-subnode-block-with-too-many-entries-crashes-it) | `SCANPST.EXE` 5.0.1457.3 `0x13CFC` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` |
@@ -48,7 +49,7 @@ mov   eax, dword ptr [ecx]          ; access violation
 call  dword ptr [eax + 0xC]
 ```
 
-Damage inside the root folder's (NID `0x122`) property context that MSPST32 can't read past, such as its heap header or BTH header, sets it off, with the block's CRC recomputed. MSPST32 itself opens the store. The differential fuzzer found 40 of its first 49 crashes here; a few more came from damage to the root's hierarchy table (`0x12D`), Top of Personal Folders (`0x8022`) and the search root (`0x8062`).
+Damage inside the root folder's (NID `0x122`) property context that MSPST32 can't read past, such as its heap header or BTH header, sets it off, with the block's CRC recomputed, in files other programs wrote, such as the Enron sample and `hughbe/Outlook98Backup.pst`. MSPST32 itself opens the store. In the samples Outlook 97, 98 and 2000 wrote, the same damage doesn't crash: `GetProps` on the root fails with `MAPI_E_CORRUPT_STORE`. The differential fuzzer found 40 of its first 49 crashes here; a few more came from damage to the root's hierarchy table (`0x12D`), Top of Personal Folders (`0x8022`) and the search root (`0x8062`).
 
 `OpenMsgStore` raises an access violation (`0xC0000005`) with no handler active, so the program that called MAPI crashes.
 
@@ -93,6 +94,16 @@ A property record whose type isn't one [MS-OXCDATA] 2.11.1 defines sets it off, 
 The differential fuzzer found 4 such crashes in Outlook 2000, on 4,000 copies, each with a property's type changed to `0xFFFF`: a folder's comment, a message's conversation topic and delivery time, and a named property. Outlook 97 and 98 read the same copies. A message's subject doesn't set it off, because MSPST32 makes the subject from other properties.
 
 PstReader leaves the property out, keeps the object's other values, and `FileCheck` reports the type (`invalidPropertyType`). `StructureDamageTests.testUndefinedPropertyTypeIsLeftOut` checks this.
+
+## A row's cell existence block past the end of the row is read from outside the row
+
+The bug is in `MSPST32.DLL`, in every version, where it reads a table's rows. Each row ends with its cell existence block (CEB), which has a bit for each column saying whether the row has a value for it ([MS-PST] 2.3.4.4.1). The TCINFO's `rgib[TCI_1b]` says where the CEB starts and `rgib[TCI_bm]` where the row ends ([MS-PST] 2.3.4.1). MSPST32 reads the CEB at `rgib[TCI_1b]` without checking it against the row size, so when `rgib[TCI_1b]` is at or past `rgib[TCI_bm]`, the bits come from outside the row.
+
+A TCINFO whose `rgib[TCI_1b]` is changed sets it off, with the block's CRC recomputed. In the `attachments` sample, Top of Personal Folders' hierarchy table (NID `0x802D`) has 6 columns and 22-byte rows, with `rgib` (20, 20, 21, 22).
+
+What MSPST32 reads depends on the bytes it finds there, which differ between versions. For a row whose bits say that its entry ID and other columns are missing, the folder can't be opened, and a program listing the table doesn't see it. No error is reported. With `rgib[TCI_1b]` set to 42, Outlook 97 and 98 list the table's four folders, and Outlook 2000 lists none; with 52, only Outlook 2000 lists them; with 256, only Outlook 97 does. With the root folder's hierarchy table (NID `0x12D`) in Outlook 2000's `named_properties` sample, which has the same columns, set to each value from 0 to 69, Outlook 97 lists the folders for 1, 21, 42, 48 to 50 and 60 to 63, Outlook 98 for 1, 21, 40, 42, 49, 50 and 60 to 63, and Outlook 2000 for 1, 21 and 52. Of these, only 21 is the table's own value.
+
+PstReader checks that the TCINFO's offsets don't decrease ([MS-PST] 2.3.4.1), so it throws `PstReadError.invalidRgib` for a CEB past the end of the row, which a folder reports in `subfoldersError`. `StructureDamageTests.testCellExistenceBlockPastTheRowIsAnError` checks this, and [`Tools/Outlook/versions.py`](Tools/Outlook/versions.py) checks each version's MSPST32 with 42, 52 and 256.
 
 ## A data tree with a large lcbTotal returns memory it never filled
 

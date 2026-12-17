@@ -183,6 +183,7 @@ Where a structure is wrong but its block's CRC is right, PstReader reads it as M
   - a root folder whose properties can't be read;
   - a string column whose `cbData` is more than 4;
   - a GUID value that isn't 16 bytes;
+  - a table whose rows' cell existence block starts past the end of the row;
   - a data tree whose `lcbTotal` is more than its blocks hold.
 
 ### Recovering damaged files
@@ -437,9 +438,11 @@ Outlook 97's and 98's MSPST32 did the same with every copy. The only difference 
 Outlook 2000's MSPST32 did the same as Outlook 98's with all but 9 copies:
 
 - It crashed on 4 with a property whose type is `0xFFFF`, which Outlook 97 and 98 read ([OutlookBugs.md](OutlookBugs.md#a-property-of-an-undefined-type-is-looked-up-past-the-end-of-mspst32s-type-table)).
-- It lost the folders or messages listed by 2 tables whose `rgib[TCI_1b]` is past `rgib[TCI_bm]` ([MS-PST] 2.3.4.1). Outlook 97 and 98 read those tables, and PstReader refuses them, as Outlook 2000 does.
+- It lost the folders or messages listed by 2 tables whose `rgib[TCI_1b]` is past `rgib[TCI_bm]` ([MS-PST] 2.3.4.1), which Outlook 97 and 98 read. Every version reads such a table's cell existence blocks from outside its rows, so other values give other results in each version ([OutlookBugs.md](OutlookBugs.md#a-rows-cell-existence-block-past-the-end-of-the-row-is-read-from-outside-the-row)). PstReader refuses those tables.
 - It opened 2 whose search activity list (NID `0x201`) couldn't be read, which Outlook 97 and 98 refuse. PstReader opens them.
 - In 1 whose search folder contents table can't be read, it kept `STORE_HAS_SEARCHES` in the store's `PidTagStoreState`, as PstReader does, where Outlook 98 cleared it.
+
+[OutlookVersions.md](OutlookVersions.md) describes each of these, and the differences between the three versions' `MSPST32.DLL` files.
 
 The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and so does PstReader; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
 
@@ -507,7 +510,7 @@ The commands are in the `PstInspectCore` module, so other tools can run them too
 ## Development
 
 - `swift test` reads every file in `Tests/PstReaderTests/Resources`, including password-protected, damaged, Outlook 97, 98 and 2000 samples. CI runs them on macOS, and on Linux with Swift 6.0 and the latest Swift, and runs the tests that read one file from several threads or tasks with the thread sanitizer: `swift test --sanitize=thread --filter "LazyAndConcurrentReadingTests|SwiftConcurrencyTests"`.
-- [Tools/Outlook](Tools/Outlook/README.md) has each Outlook version's own Personal Folders provider, Outlook 97's, 98's or 2000's, write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `OutlookMapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in those providers, and [SpecDifferences.md](SpecDifferences.md) where they differ from MS-PST.
+- [Tools/Outlook](Tools/Outlook/README.md) has each Outlook version's own Personal Folders provider, Outlook 97's, 98's or 2000's, write PSTs with known contents, and makes the damaged samples. It also records what MSPST32 itself reports about each object, for `OutlookMapiTests.swift`, and with `MSGREADER` set saves each message as a .msg file for MsgReader's tests. [OutlookBugs.md](OutlookBugs.md) lists the bugs found in those providers, [SpecDifferences.md](SpecDifferences.md) where they differ from MS-PST, and [OutlookVersions.md](OutlookVersions.md) where they differ from each other.
 - [Fuzz](Fuzz/README.md) fuzzes PstReader with libFuzzer and AddressSanitizer, using a mutator that changes one structure of a PST file at a time and corrects its CRCs. CI fuzzes on Linux for 5 minutes on each push and pull request, and for an hour each night.
 - [Tools/Generate](Tools/Generate/README.md) writes PSTs from a description, laid out in valid but unusual ways, and checks with Hypothesis that `pstinspect check` finds nothing wrong with each and that PstReader reads back what was written. It can also give the files to Outlook 97's MSPST32.
 - `Benchmarks` is its own package, so it adds nothing to PstReader's build. It times opening every test file, reading the folder tree, reading every property and describing everything:

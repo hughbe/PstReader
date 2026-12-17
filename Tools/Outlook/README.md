@@ -100,3 +100,19 @@ What it showed is in the README's [Checking a file](../../README.md#checking-a-f
 
 - Its report has three outcomes: no errors; "only minor inconsistencies", which it logs nothing for and leaves repair optional; and errors. Changing a recipient's name, so that a message's `PR_DISPLAY_TO` no longer matches it, is minor.
 - It writes a log beside the file (`<name>.LOG`), listing each problem with `!!` and each repair with `??`. Its check messages are in the program as strings: about 200 of them, from the header's CRC to the receive folder table's message classes. Outlook 98's and 2000's have the same ones.
+
+## Comparing the versions
+
+[OutlookVersions.md](../../OutlookVersions.md) describes how Outlook 97's, 98's and 2000's `MSPST32.DLL` differ, and two scripts check what it says. They need WindowsHarness and all three CD images, as `generate.py` does.
+
+`dlls.py` compares the three files: each one's build, the functions it exports and imports, and the strings and property tags it has. It exits with 1 if any of these differs from what the document says.
+
+```bash
+../../../WindowsHarness/.venv/bin/python -I dlls.py
+```
+
+`versions.py` makes each damaged file the document describes, with one change to a sample and its CRCs recomputed, and runs each version's MSPST32 on it, as `fuzz.py` does. It prints what each version did, as the call that refused the file, the place a crash happened, or how many folders it read, and exits with 1 if any differs from what the document says. `--outlook` picks the versions, and `--keep DIR` keeps the files and MSPST32's readings.
+
+```bash
+../../../WindowsHarness/.venv/bin/python -I versions.py
+```
