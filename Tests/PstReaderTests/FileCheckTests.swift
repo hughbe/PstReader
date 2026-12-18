@@ -309,6 +309,34 @@ final class FileCheckTests: XCTestCase {
         }
     }
 
+    /// [MS-PST] 2.4.8.4.2: the search activity list (NID 0x201) names the search folders. In a file that has the All
+    /// Messages search folder (NID 0x723), which Outlook 2007 adds, it names every search folder except All Messages,
+    /// and nothing else, as Outlook 2007's Inbox Repair Tool requires. Outlook 2003's samples don't list their
+    /// Content.Filter search folder (NID 0x2223), and aren't checked.
+    func testSearchActivityList() throws {
+        XCTAssertEqual([], try FileCheck(data: try getData(name: "outlook2003_encryption_none")).problems)
+
+        let original = [UInt8](try getData(name: "outlook2007_encryption_none"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let list = NID(rawValue: 0x201)
+        let node = try XCTUnwrap(try ndb.node(list))
+        XCTAssertEqual([0x23, 0x22, 0x00, 0x00], [UInt8](try ndb.readData(dataBid: node.dataBid)))
+        XCTAssertEqual([], try FileCheck(data: Data(original)).problems)
+
+        // The list names a folder that isn't in the file, in place of the Content.Filter folder.
+        var bytes = original
+        try patchBlock(&bytes, ndb, node.dataBid, at: 0, [0x23, 0x81, 0x00, 0x00])
+        XCTAssertEqual(Set(try FileCheck(data: Data(bytes)).problems), [
+            FileCheck.Problem(.searchActivityListNamesNoFolder(NID(rawValue: 0x8123)), at: .node(list), row: 0),
+            FileCheck.Problem(.notInSearchActivityList, at: .node(NID(rawValue: 0x2223))),
+        ])
+
+        // The list names All Messages, which is a search folder, in place of the Content.Filter folder.
+        bytes = original
+        try patchBlock(&bytes, ndb, node.dataBid, at: 0, [0x23, 0x07, 0x00, 0x00])
+        XCTAssertEqual(try FileCheck(data: Data(bytes)).problems, [FileCheck.Problem(.notInSearchActivityList, at: .node(NID(rawValue: 0x2223)))])
+    }
+
     /// [MS-PST] 2.4.8.1.1, 2.4.8.2.5, 2.4.8.3: the search management queue's SUDs. A SUD is wFlags (2 bytes),
     /// wSUDType (2) and SUDData (16), and a SUD_SRCH_ADD's data starts with its search folder's NID. The queue
     /// node's nidParent is the byte offset of its head.
