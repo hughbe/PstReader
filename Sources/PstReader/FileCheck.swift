@@ -127,18 +127,25 @@ public struct FileCheck: Sendable {
         /// A property MS-PST requires isn't stored ([MS-PST] 2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1).
         case missingProperty
         /// A table lacks a column MS-PST requires for its kind of table: a hierarchy, contents, FAI contents,
-        /// recipient or attachment table ([MS-PST] 2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.5.3.1, 2.4.6.1.1). Those
-        /// sections also list columns that Outlook 2000 and 2003 added, which files from earlier versions don't
-        /// have, so the check requires only the columns every version writes. They're the columns Outlook 97's
-        /// Inbox Repair Tool requires, plus the recipient and attachment ones. The problem's `property` is the column.
+        /// search contents, recipient or attachment table ([MS-PST] 2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.8.6.2.1,
+        /// 2.4.5.3.1, 2.4.6.1.1). Those sections also list columns that Outlook 2000 and 2003 added, which files
+        /// from earlier versions don't have, so the check requires only the columns every version writes. They're
+        /// the columns Outlook 97's Inbox Repair Tool requires, plus the recipient, attachment and search contents
+        /// ones. MSPST32 also requires two columns of the receive folder table: PidTagMessageClass and `0x6605`. The
+        /// problem's `property` is the column.
         case missingColumn
+        /// A table has a column MS-PST requires, with another type: `expected` is the type the section that
+        /// requires it gives, with PtypString8 for a string in an ANSI file. The problem's `property` is the column.
+        case wrongColumnType(expected: UInt16, actual: UInt16)
         /// A named property ID (0x8000 or more) that the named property map has no entry for ([MS-PST] 2.4.2.2,
         /// 2.4.7), in a property context or a table's columns. MsgReader's check reports the same in a .msg file.
         case unmappedNamedProperty
         /// An entry ID in the message store doesn't refer to a folder in this file ([MS-PST] 2.4.3.2).
         case unresolvedEntryId
-        /// A message store property is stored with a type other than the one [MS-PST] 2.4.3.1 or [MS-OXPROPS]
-        /// gives it. Outlook 97's MSPST32 refuses a store whose folder entry IDs aren't binary.
+        /// A property [MS-PST] requires is stored with a type other than the one [MS-PST] or [MS-OXPROPS] gives it.
+        /// Outlook 97's MSPST32 refuses a store whose folder entry IDs aren't binary. On a folder, message or
+        /// attachment, MSPST32 gives such a property as `MAPI_E_NOT_FOUND`, and doesn't open a message whose
+        /// PidTagMessageFlags has another type.
         case wrongPropertyType(expected: UInt16, actual: UInt16)
         /// An object isn't listed in its parent folder's table, `table` ([MS-PST] 2.4.4.3).
         case notInTable(table: NID)
@@ -149,8 +156,9 @@ public struct FileCheck: Sendable {
         /// A folder's count of its contents, unread contents or subfolders doesn't match its tables
         /// ([MS-PST] 2.4.4.1.1).
         case wrongCount(stored: Int, actual: Int)
-        /// A field MS-PST says must be zero isn't: a node's `nidParent` when the node isn't a folder or message
-        /// ([MS-PST] 2.2.2.7.7.4), a table's deprecated `hidIndex` ([MS-PST] 2.3.4.1), or an empty BTH's
+        /// A field MS-PST says must be zero isn't: a node's `nidParent` when the node isn't a folder, message or
+        /// search queue ([MS-PST] 2.2.2.7.7.4), the top four bytes of a Unicode NBT key (`btkey`) or NBT entry's
+        /// NID (`NBTENTRY.dwNidExtended`), which extend a 4-byte NID to 8 bytes (2.2.2.7.7.4), a table's deprecated `hidIndex` ([MS-PST] 2.3.4.1), or an empty BTH's
         /// `bIdxLevels`, since it has no levels ([MS-PST] 2.3.2.1). MSPST32 refuses a message store whose table
         /// templates have an empty row index with levels.
         case notZero(field: String, value: UInt32)
@@ -173,9 +181,11 @@ public struct FileCheck: Sendable {
         /// A PC record's `wPropType` isn't a type [MS-OXCDATA] 2.11.1 defines ([MS-PST] 2.3.3.3). Outlook 97's
         /// MSPST32 leaves out a message with one.
         case invalidPropertyType(UInt16)
-        /// A PC record's `wPropType` is PtypNull (`0x0001`) or PtypErrorCode (`0x000A`), which MS-PST doesn't
-        /// mention. Asked for every property, Outlook 2002's GetProps gives none of an object that has one, so Outlook
-        /// 2002 refuses a store whose root folder has one. Outlook 97's to 2000's give a stored PtypErrorCode as 0.
+        /// A PC record's `wPropType` is PtypUnspecified (`0x0000`), PtypNull (`0x0001`) or PtypErrorCode (`0x000A`),
+        /// which MS-PST doesn't mention. [MS-OXCDATA] 2.11.1 allows PtypUnspecified only in requests. Asked for every
+        /// property, Outlook 2002's GetProps gives none of an object with a PtypNull or PtypErrorCode, so Outlook
+        /// 2002 refuses a store whose root folder has one. Outlook 97's to 2000's give a stored PtypErrorCode as 0,
+        /// and Outlook 2003's gives a stored PtypUnspecified as the value's raw 8 bytes.
         case unstoredPropertyType(UInt16)
         /// A property's value is in a heap allocation that isn't the size of its type ([MS-PST] 2.3.3.3).
         case wrongValueSize(expected: Int, actual: Int)
@@ -186,6 +196,20 @@ public struct FileCheck: Sendable {
         case wrongCebSize(stored: Int, expected: Int)
         /// A row's `PidTagLtpRowId` isn't the `dwRowID` its row index entry gives it ([MS-PST] 2.3.4.4.1).
         case rowIdDiffers(inIndex: UInt32, inRow: UInt32)
+        /// A search node's data isn't a whole number of its items: 20-byte SUDs in the Search Management Queue or a
+        /// Search Update Queue ([MS-PST] 2.4.8.3), or 4-byte NIDs in the Search Activity List, Search Domain Object
+        /// or Search Gatherer Folder Queue (2.4.8.4.2, 2.4.8.4.3, 2.4.8.5.3).
+        case wrongSearchDataSize(cbData: Int, itemSize: Int)
+        /// A queue's head, which its node's `nidParent` holds as a byte offset, isn't the start of one of its SUDs
+        /// or the end of its data ([MS-PST] 2.4.8.3).
+        case invalidQueueHead(head: UInt32, cbData: Int)
+        /// A SUD's `wSUDType` is SUDT_NULL, which [MS-PST] 2.4.8.1.1 calls an invalid type. Outlook writes types
+        /// that MS-PST doesn't list, such as 0x0012, so those aren't reported. The problem's `row` is the SUD's place
+        /// in its queue.
+        case invalidSudType(UInt16)
+        /// A SUD that adds or changes a search folder names one that isn't in the NBT, and no later SUD of its queue
+        /// deletes it ([MS-PST] 2.4.8.2.5). The problem's `row` is the SUD's place in its queue.
+        case missingSearchObject(NID)
         /// Two row index entries give the same row of the row matrix ([MS-PST] 2.3.4.3).
         case rowReused(dwRowIndex: UInt32)
     }
@@ -304,22 +328,36 @@ public struct FileCheck: Sendable {
                 return "2.4.2.2, 2.4.7"
             case .missingProperty:
                 return "2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1"
-            case .missingColumn:
-                return "2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.5.3.1, 2.4.6.1.1"
+            case .missingColumn, .wrongColumnType:
+                if case let .node(nid) = location, nid.rawValue == 0x62B {
+                    return nil
+                }
+                return "2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.8.6.2.1, 2.4.5.3.1, 2.4.6.1.1"
             case .unresolvedEntryId:
                 return "2.4.3.2"
             case .wrongPropertyType:
-                return "2.4.3.1"
+                return "2.4.3.1, 2.4.4.1.1, 2.4.5.1.1, 2.4.6.2.1"
             case .notInTable, .rowWithoutObject, .rowDiffers:
                 return "2.4.4.3"
             case .wrongCount:
+                if case let .node(nid) = location, nid.type == .searchFolder {
+                    return "2.4.4.1.1, 2.4.8.6.1"
+                }
                 return "2.4.4.1.1"
+            case .wrongSearchDataSize, .invalidQueueHead:
+                return "2.4.8.3, 2.4.8.4"
+            case .invalidSudType:
+                return "2.4.8.1.1"
+            case .missingSearchObject:
+                return "2.4.8.2.5"
             case let .notZero(field, _):
                 switch field {
                 case "nidParent":
                     return "2.2.2.7.7.4"
                 case "bIdxLevels":
                     return "2.3.2.1"
+                case "btkey", "NBTENTRY.dwNidExtended":
+                    return "2.2.2.7.7.4"
                 default:
                     return "2.3.4.1"
                 }
@@ -596,6 +634,10 @@ private final class Checker {
         switch page.entries {
         case let .intermediate(entries):
             for (i, entry) in entries.enumerated() {
+                // [MS-PST] 2.2.2.7.7.4: an NBT key is a 4-byte NID, extended to 8 bytes in a Unicode file.
+                if ptype == .nodeBTree, entry.btkey >> 32 != 0 {
+                    add(.notZero(field: "btkey", value: UInt32(truncatingIfNeeded: entry.btkey >> 32)), at: location)
+                }
                 let next = i + 1 < entries.count ? entries[i + 1].btkey : upper
                 visitPage(entry.BREF, ptype: ptype, lower: entry.btkey, upper: next, parentLevel: page.page.cLevel, depth: depth + 1, pageRanges: &pageRanges)
             }
@@ -604,6 +646,11 @@ private final class Checker {
                 nodes[entry.nid.rawValue] = NodeEntry(Node(entry: entry))
                 for (field, bid) in [("NBTENTRY.bidData", entry.bidData), ("NBTENTRY.bidSub", entry.bidSub)] where bid.rawValue & 1 != 0 {
                     add(.reservedBitSet(field: field, bid: bid.rawValue), at: .node(entry.nid))
+                }
+                // [MS-PST] 2.2.2.7.7.4: in a Unicode file the NID is extended to 8 bytes. MS-PST also says dwPadding
+                // MUST be 0, but Outlook leaves other values there, in NBT and BBT entries, so it isn't checked.
+                if let extended = entry.dwNidExtended, extended != 0 {
+                    add(.notZero(field: "NBTENTRY.dwNidExtended", value: extended), at: location)
                 }
             }
         case let .blocks(entries):
@@ -834,7 +881,9 @@ private final class Checker {
                 }
                 add(.missingParent(parent), at: location)
             default:
-                if let parent = node.parentNid, parent.rawValue != 0 {
+                // A queue's nidParent is the byte offset of its head, which checkSearchNodes checks
+                // ([MS-PST] 2.4.8.3).
+                if let parent = node.parentNid, parent.rawValue != 0, !Checker.isQueue(node.nid) {
                     add(.notZero(field: "nidParent", value: parent.rawValue), at: location)
                 }
             }
@@ -901,7 +950,8 @@ private final class Checker {
     /// Whether a node holds a PC or a TC: from its NID's type, or for internal nodes, from its heap's signature.
     func contextKind(of nid: NID, dataBid: BID) -> ContextKind {
         switch nid.type {
-        case .normalFolder, .searchFolder, .normalMessage, .assocMessage, .attachment:
+        case .normalFolder, .searchFolder, .normalMessage, .assocMessage, .attachment, .searchCriteriaObject:
+            // [MS-PST] 2.4.8.6.4: a search criteria object is a PC.
             return .propertyContext
         case .hierarchyTable, .contentsTable, .assocContentsTable, .searchContentsTable, .receiveFolderTable,
              .outgoingQueueTable, .attachmentTable, .recipientTable:
@@ -938,7 +988,7 @@ private final class Checker {
             }
             checkHeap(context.heap, at: location)
             if let userRoot = context.heap.userRoot {
-                checkBTH(header: userRoot, keys: context.records.map { UInt32($0.wPropId) }, in: context.heap, at: location)
+                checkBTH(header: userRoot, keys: context.storedKeys.map { UInt32($0) }, in: context.heap, at: location)
             }
             checkValueSizes(context, at: location)
             checkNamedPropertyIds(context.records.map(\.wPropId), at: location)
@@ -949,7 +999,10 @@ private final class Checker {
             }
             checkHeap(table.heap, at: location)
             checkColumns(table.tcInfo, at: location)
-            checkRequiredColumns(table.columns.map(\.tag.id), of: nid, at: location)
+            checkRequiredColumns(table.columns.map(\.tag), of: nid, at: location)
+            if nid == NID(rawValue: 0x62B) && subnodes == nil {
+                checkReceiveFolderTableColumns(table.columns.map(\.tag), at: location)
+            }
             checkBTH(header: table.tcInfo.hidRowIndex, keys: table.rowIndex.map(\.dwRowID.rawValue), in: table.heap, at: location)
             guard let rows = reading(location, { try table.rows() }) else {
                 return
@@ -981,34 +1034,68 @@ private final class Checker {
         }
     }
 
-    /// The columns a table must have, by the NID type of its node: those its section of [MS-PST] lists that every
-    /// version of Outlook writes. Hierarchy tables from Outlook 97 to 2002 lack PidTagContainerClass (0x3613),
+    /// The columns a table must have, by the NID type of its node, with their types: those its section of
+    /// [MS-PST] lists that every version of Outlook writes. A string's type is PtypString, which stands for the
+    /// file's string type. Hierarchy tables from Outlook 97 to 2002 lack PidTagContainerClass (0x3613),
     /// PidTagPstHiddenCount and PidTagPstHiddenUnread (0x6635, 0x6636) and the replication columns (0x0E30, 0x0E33,
     /// 0x0E34, 0x0E38); their contents tables lack 0x0039, 0x0070, 0x0071, 0x1097, 0x3008, 0x65C6 and the
-    /// replication columns 0x0E30, 0x0E33, 0x0E34, 0x0E38, 0x0E3C and 0x0E3D.
-    static let requiredColumns: [NIDType: [UInt16]] = [
-        // [MS-PST] 2.4.4.4.1
-        .hierarchyTable: [0x3001, 0x3602, 0x3603, 0x360A, 0x67F2, 0x67F3],
-        // [MS-PST] 2.4.4.5.1
-        .contentsTable: [0x0017, 0x001A, 0x0036, 0x0037, 0x0042, 0x0057, 0x0058, 0x0E03, 0x0E04, 0x0E06, 0x0E07, 0x0E08,
-                         0x0E17, 0x67F2, 0x67F3],
-        // [MS-PST] 2.4.4.6.1
-        .assocContentsTable: [0x001A, 0x0E07, 0x0E17, 0x3001, 0x67F2, 0x67F3, 0x6800, 0x6803, 0x6805, 0x7003, 0x7004,
-                              0x7005, 0x7006, 0x7007],
-        // [MS-PST] 2.4.5.3.1
-        .recipientTable: [0x0E0F, 0x0FF9, 0x0FFE, 0x0FFF, 0x3001, 0x3002, 0x3003, 0x300B, 0x3900, 0x39FF, 0x3A40, 0x67F2,
-                          0x67F3],
-        // [MS-PST] 2.4.6.1.1
-        .attachmentTable: [0x0E20, 0x3704, 0x3705, 0x370B, 0x67F2, 0x67F3],
-    ]
+    /// replication columns 0x0E30, 0x0E33, 0x0E34, 0x0E38, 0x0E3C and 0x0E3D. Search contents tables from Outlook 97
+    /// to 2003 lack PidTagExchangeRemoteHeader (0x0E2A) and PidTagLastModificationTime (0x3008).
+    static let requiredColumns: [NIDType: KeyValuePairs<UInt16, UInt16>] = {
+        let int32: UInt16 = 0x0003, boolean: UInt16 = 0x000B, string: UInt16 = 0x001F, time: UInt16 = 0x0040, binary: UInt16 = 0x0102
+        return [
+            // [MS-PST] 2.4.4.4.1
+            .hierarchyTable: [0x3001: string, 0x3602: int32, 0x3603: int32, 0x360A: boolean, 0x67F2: int32, 0x67F3: int32],
+            // [MS-PST] 2.4.4.5.1
+            .contentsTable: [0x0017: int32, 0x001A: string, 0x0036: int32, 0x0037: string, 0x0042: string, 0x0057: boolean,
+                             0x0058: boolean, 0x0E03: string, 0x0E04: string, 0x0E06: time, 0x0E07: int32, 0x0E08: int32,
+                             0x0E17: int32, 0x67F2: int32, 0x67F3: int32],
+            // [MS-PST] 2.4.4.6.1
+            .assocContentsTable: [0x001A: string, 0x0E07: int32, 0x0E17: int32, 0x3001: string, 0x67F2: int32, 0x67F3: int32,
+                                  0x6800: string, 0x6803: boolean, 0x6805: 0x1003, 0x7003: int32, 0x7004: binary,
+                                  0x7005: binary, 0x7006: string, 0x7007: int32],
+            // [MS-PST] 2.4.8.6.2.1
+            .searchContentsTable: [0x0017: int32, 0x001A: string, 0x0036: int32, 0x0037: string, 0x0042: string,
+                                   0x0057: boolean, 0x0E03: string, 0x0E04: string, 0x0E05: string, 0x0E06: time,
+                                   0x0E07: int32, 0x0E08: int32, 0x0E17: int32, 0x67F1: int32, 0x67F2: int32, 0x67F3: int32],
+            // [MS-PST] 2.4.5.3.1
+            .recipientTable: [0x0E0F: boolean, 0x0FF9: binary, 0x0FFE: int32, 0x0FFF: binary, 0x3001: string, 0x3002: string,
+                              0x3003: string, 0x300B: binary, 0x3900: int32, 0x39FF: string, 0x3A40: boolean, 0x67F2: int32,
+                              0x67F3: int32],
+            // [MS-PST] 2.4.6.1.1
+            .attachmentTable: [0x0E20: int32, 0x3704: string, 0x3705: int32, 0x370B: int32, 0x67F2: int32, 0x67F3: int32],
+        ]
+    }()
 
-    func checkRequiredColumns(_ columns: [UInt16], of nid: NID, at location: FileCheck.Location) {
+    /// MSPST32 refuses a PST whose receive folder table (NID 0x62B) doesn't have PidTagMessageClass, as the file's
+    /// string type, and the column 0x66050003. MS-PST lists the columns of the receive folder table, but doesn't
+    /// require them.
+    func checkReceiveFolderTableColumns(_ tags: [PropertyTag], at location: FileCheck.Location) {
+        guard !ndb.isOst else {
+            return
+        }
+        checkColumns(tags, [0x001A: 0x001F, 0x6605: 0x0003], at: location)
+    }
+
+    func checkRequiredColumns(_ tags: [PropertyTag], of nid: NID, at location: FileCheck.Location) {
         guard let required = Checker.requiredColumns[nid.type] else {
             return
         }
-        let present = Set(columns)
-        for id in required where !present.contains(id) {
-            add(.missingColumn, at: location, property: id)
+        checkColumns(tags, required, at: location)
+    }
+
+    /// Reports each of `required`'s columns that `tags` lacks, or has with another type. PtypString stands for
+    /// the file's string type.
+    func checkColumns(_ tags: [PropertyTag], _ required: KeyValuePairs<UInt16, UInt16>, at location: FileCheck.Location) {
+        for (id, type) in required {
+            let expected = type == 0x001F && ndb.type == .ansi ? 0x001E : type
+            guard let column = tags.first(where: { $0.id == id }) else {
+                add(.missingColumn, at: location, property: id)
+                continue
+            }
+            if column.rawType != expected {
+                add(.wrongColumnType(expected: expected, actual: column.rawType), at: location, property: id)
+            }
         }
     }
 
@@ -1097,7 +1184,7 @@ private final class Checker {
         for record in context.records where record.wPropType == .unknown {
             add(.invalidPropertyType(record.rawPropType), at: location, property: record.wPropId)
         }
-        for record in context.records where record.wPropType == .null || record.wPropType == .errorCode {
+        for record in context.records where record.wPropType == .unspecified || record.wPropType == .null || record.wPropType == .errorCode {
             add(.unstoredPropertyType(record.rawPropType), at: location, property: record.wPropId)
         }
         for record in context.records {
@@ -1114,8 +1201,8 @@ private final class Checker {
 
     /// The rules for a table's columns ([MS-PST] 2.3.4.1, 2.3.4.2, 2.3.4.4.1).
     func checkColumns(_ info: TCINFO, at location: FileCheck.Location) {
-        if info.hidIndex.wValue1 != 0 || info.hidIndex.wValue2 != 0 {
-            add(.notZero(field: "hidIndex", value: UInt32(info.hidIndex.wValue2) << 16 | UInt32(info.hidIndex.wValue1)), at: location)
+        if info.hidIndex != 0 {
+            add(.notZero(field: "hidIndex", value: info.hidIndex), at: location)
         }
         requireHid(info.hidRowIndex, "hidRowIndex", at: location)
         let cebSize = (Int(info.cCols) + 7) / 8
@@ -1186,17 +1273,101 @@ private final class Checker {
 
         checkMessageStore()
         checkNamedPropertyMap()
+        checkSearchNodes()
 
         for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue }) {
             switch node.nid.type {
             case .normalFolder:
                 checkFolder(node)
+            case .searchFolder:
+                checkSearchFolder(node)
             case .normalMessage, .assocMessage:
                 checkMessage(node)
             default:
                 break
             }
         }
+    }
+
+    /// Whether a node is a queue of SUDs, whose `nidParent` is its head: the Search Management Queue, the Search
+    /// Gatherer Queue, or a search folder's Search Update Queue ([MS-PST] 2.4.8.3, 2.4.8.4.1, 2.4.8.5.1,
+    /// 2.4.8.6.3).
+    static func isQueue(_ nid: NID) -> Bool {
+        return nid.rawValue == 0x1E1 || nid.rawValue == 0x281 || nid.type == .searchUpdateQueue
+    }
+
+    /// [MS-PST] 2.4.8: the queues of SUDs, and the lists of folders' NIDs. The search criteria objects are PCs,
+    /// which were read with every node; the properties they hold are out of MS-PST's scope (2.4.8.6.4). So is
+    /// content indexing (2.4.8.5), and Outlook's Search Gatherer Queue holds items that aren't 20 bytes, so it
+    /// isn't checked. Outlook's Search Domain Objects and Search Activity Lists name folders that aren't in the
+    /// NBT, so only their sizes are.
+    func checkSearchNodes() {
+        for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue }) {
+            let location = FileCheck.Location.node(node.nid)
+            let isList = [0x201, 0x261, 0x321].contains(node.nid.rawValue)
+            guard (Checker.isQueue(node.nid) && node.nid.rawValue != 0x281) || isList else {
+                continue
+            }
+            // Problems reading the data were listed when every node was read.
+            guard let data = node.dataBid.rawValue == 0 ? Data() : try? ndb.readData(dataBid: node.dataBid) else {
+                continue
+            }
+            let bytes = [UInt8](data)
+            func uint32(_ offset: Int) -> UInt32 {
+                return UInt32(bytes[offset]) | UInt32(bytes[offset + 1]) << 8 | UInt32(bytes[offset + 2]) << 16 | UInt32(bytes[offset + 3]) << 24
+            }
+            let itemSize = isList ? 4 : 20
+            guard bytes.count % itemSize == 0 else {
+                // [MS-PST] 2.4.8.3: implementations MUST NOT process such a queue.
+                add(.wrongSearchDataSize(cbData: bytes.count, itemSize: itemSize), at: location)
+                continue
+            }
+            if isList {
+                continue
+            }
+            let head = node.parentNid?.rawValue ?? 0
+            if head > bytes.count || head % 20 != 0 {
+                add(.invalidQueueHead(head: head, cbData: bytes.count), at: location)
+            }
+            // A SUD is wFlags (2 bytes), wSUDType (2) and SUDData (16) ([MS-PST] 2.4.8.1.1). A search folder's
+            // SUD_SRCH_ADD, SUD_SRCH_MOD and SUD_SRCH_DEL start with its NID (2.4.8.2.5, 2.4.8.2.6).
+            let suds = (0 ..< bytes.count / 20).map { (type: UInt16(bytes[$0 * 20 + 2]) | UInt16(bytes[$0 * 20 + 3]) << 8, nid: uint32($0 * 20 + 4)) }
+            for (index, sud) in suds.enumerated() {
+                guard sud.type != 0x0000 else {
+                    add(.invalidSudType(sud.type), at: location, row: index)
+                    continue
+                }
+                guard sud.type == 0x0009 || sud.type == 0x000A else {
+                    continue
+                }
+                if let folder = nodes[sud.nid], folder.nid.type == .searchFolder {
+                    continue
+                }
+                if suds[(index + 1)...].contains(where: { $0.type == 0x000B && $0.nid == sud.nid }) {
+                    continue
+                }
+                add(.missingSearchObject(NID(rawValue: sud.nid)), at: location, row: index)
+            }
+        }
+    }
+
+    /// [MS-PST] 2.4.8.6.1: a search folder's PC has a folder's required properties, and its search contents table
+    /// lists messages. MS-PST doesn't say how a search folder is kept up to date (2.4.8.6), and Outlook leaves the
+    /// table's rows and the folder's counts of its contents out of date, so those aren't compared.
+    func checkSearchFolder(_ folder: NodeEntry) {
+        let location = FileCheck.Location.node(folder.nid)
+        guard let properties = storedProperties(folder.nid) else {
+            return
+        }
+        require([0x3001: [0x001E, 0x001F], 0x3602: [0x0003], 0x3603: [0x0003], 0x360A: [0x000B]], in: properties, at: location)
+
+        let tableNid = NID(type: .searchContentsTable, nid: folder.nid)
+        if nodes[tableNid.rawValue] != nil, let rows = try? TableContext(ndb, nid: tableNid).rows() {
+            for (index, row) in rows.enumerated() where nodes[row.nid.rawValue]?.nid.type != .normalMessage {
+                add(.rowWithoutObject(row.nid), at: .node(tableNid), row: index)
+            }
+        }
+        checkCounts(properties, messages: nil, subfolders: (children[folder.nid.rawValue] ?? []).count, at: location)
     }
 
     /// The stored properties of a node's PC, or nil if it can't be read. Problems reading it were listed when
@@ -1212,11 +1383,29 @@ private final class Checker {
         }
     }
 
-    /// [MS-PST] 2.4.3.1, 2.4.3.2: the message store's required properties, and the folders its entry IDs name.
+    /// The properties [MS-PST] 2.4.4.1.1, 2.4.5.1.1 and 2.4.6.2.1 require, each with the types it gives them, and
+    /// reports any that's missing or stored with another type.
+    func require(_ types: KeyValuePairs<UInt16, Set<UInt16>>, in properties: PropertiesReader, at location: FileCheck.Location) {
+        require(types.map(\.key), in: properties, at: location)
+        for (id, expected) in types {
+            if let type = properties.storedType(id: id), !expected.contains(type) {
+                add(.wrongPropertyType(expected: expected.min()!, actual: type), at: location, property: id)
+            }
+        }
+    }
+
     /// [MS-PST] 2.4.7: the Name-to-ID-Map's streams, each entry, and the hash table.
     func checkNamedPropertyMap() {
         let location = FileCheck.Location.node(NamedPropertyMap.nid)
-        guard nodes[NamedPropertyMap.nid.rawValue] != nil, let map = reading(location, { try NamedPropertyMap(ndb: ndb) }) else {
+        guard nodes[NamedPropertyMap.nid.rawValue] != nil else {
+            return
+        }
+        // [MS-PST] 2.4.7.5, 2.4.7.2 to 2.4.7.4: the bucket count and the three streams, which Outlook 2003's MSPST32
+        // requires as it logs on.
+        if let properties = storedProperties(NamedPropertyMap.nid) {
+            require([0x0001: [0x0003], 0x0002: [0x0102], 0x0003: [0x0102], 0x0004: [0x0102]], in: properties, at: location)
+        }
+        guard let map = reading(location, { try NamedPropertyMap(ndb: ndb) }) else {
             return
         }
         if map.entryStreamSize % 8 != 0 {
@@ -1271,18 +1460,24 @@ private final class Checker {
         }
     }
 
+    /// [MS-PST] 2.4.3.1, 2.4.3.2: the message store's required properties, and the folders its entry IDs name.
     func checkMessageStore() {
         let location = FileCheck.Location.node(NID.SpecialInternal.messageStore)
         guard nodes[NID.SpecialInternal.messageStore.rawValue] != nil, let store = storedProperties(NID.SpecialInternal.messageStore) else {
             return
         }
         require([0x0FF9, 0x3001, 0x35E0, 0x35E3, 0x35E7], in: store, at: location)
+        // MSPST32 refuses a PST whose message store doesn't store PidTagPstPassword as a PtypInteger32, though MS-PST
+        // doesn't require it. An OST is opened by another provider.
+        if !ndb.isOst {
+            require([0x67FF], in: store, at: location)
+        }
 
         // [MS-PST] 2.4.3.1 gives the required properties' types, and [MS-OXPROPS] the optional folder entry IDs':
         // PidTagIpmOutboxEntryId (35E2), PidTagIpmSentMailEntryId (35E4), PidTagViewsEntryId (35E5) and
         // PidTagCommonViewsEntryId (35E6).
         let entryIds: [UInt16] = [0x35E0, 0x35E2, 0x35E3, 0x35E4, 0x35E5, 0x35E6, 0x35E7]
-        var types: [UInt16: Set<UInt16>] = [0x0FF9: [0x0102], 0x3001: [0x001E, 0x001F]]
+        var types: [UInt16: Set<UInt16>] = [0x0FF9: [0x0102], 0x3001: [0x001E, 0x001F], 0x67FF: [0x0003]]
         for id in entryIds {
             types[id] = [0x0102]
         }
@@ -1322,7 +1517,7 @@ private final class Checker {
         guard let properties = storedProperties(folder.nid) else {
             return
         }
-        require([0x3001, 0x3602, 0x3603, 0x360A], in: properties, at: location)
+        require([0x3001: [0x001E, 0x001F], 0x3602: [0x0003], 0x3603: [0x0003], 0x360A: [0x000B]], in: properties, at: location)
 
         var subfolders: [UInt32] = []
         var messages: [UInt32] = []
@@ -1344,12 +1539,20 @@ private final class Checker {
         let contents = checkTable(NID(type: .contentsTable, nid: folder.nid), of: folder.nid, listing: messages)
         _ = checkTable(NID(type: .assocContentsTable, nid: folder.nid), of: folder.nid, listing: assocMessages)
 
-        // [MS-PST] 2.4.4.1.1: the counts of contents, unread contents and subfolders.
-        if let contents = contents, let count = (try? properties.getProperty(id: 0x3602)) as? Int32, Int(count) != contents.count {
-            add(.wrongCount(stored: Int(count), actual: contents.count), at: location, property: 0x3602)
+        if let contents = contents {
+            checkCounts(properties, messages: contents, subfolders: hierarchy?.count, at: location)
+        } else if let hierarchy = hierarchy {
+            checkCounts(properties, messages: nil, subfolders: hierarchy.count, at: location)
         }
-        if let contents = contents, let unread = (try? properties.getProperty(id: 0x3603)) as? Int32 {
-            let actual = contents.filter { nid in
+    }
+
+    /// [MS-PST] 2.4.4.1.1: a folder's counts of its contents and unread contents, and whether it has subfolders.
+    func checkCounts(_ properties: PropertiesReader, messages: [UInt32]?, subfolders: Int?, at location: FileCheck.Location) {
+        if let messages = messages, let count = (try? properties.getProperty(id: 0x3602)) as? Int32, Int(count) != messages.count {
+            add(.wrongCount(stored: Int(count), actual: messages.count), at: location, property: 0x3602)
+        }
+        if let messages = messages, let unread = (try? properties.getProperty(id: 0x3603)) as? Int32 {
+            let actual = messages.filter { nid in
                 guard let flags = storedProperties(NID(rawValue: nid)).flatMap({ (try? $0.getProperty(id: 0x0E07)) as? Int32 }) else {
                     return false
                 }
@@ -1359,8 +1562,8 @@ private final class Checker {
                 add(.wrongCount(stored: Int(unread), actual: actual), at: location, property: 0x3603)
             }
         }
-        if let hierarchy = hierarchy, let hasSubfolders = (try? properties.getProperty(id: 0x360A)) as? Bool, hasSubfolders != !hierarchy.isEmpty {
-            add(.wrongCount(stored: hasSubfolders ? 1 : 0, actual: hierarchy.count), at: location, property: 0x360A)
+        if let subfolders = subfolders, let hasSubfolders = (try? properties.getProperty(id: 0x360A)) as? Bool, hasSubfolders != (subfolders > 0) {
+            add(.wrongCount(stored: hasSubfolders ? 1 : 0, actual: subfolders), at: location, property: 0x360A)
         }
     }
 
@@ -1406,8 +1609,18 @@ private final class Checker {
     }
 
     /// [MS-PST] 2.4.4.3: each property a row copies must match the object's own.
+    /// Properties a table's row copies from its object, which the object stores: MS-PST requires them of the
+    /// object, or Outlook always stores them there. Other columns can be calculated, or kept only in the table.
+    static let copiedProperties: Set<UInt16> = [0x001A, 0x0037, 0x0E07, 0x0E08, 0x3001, 0x3602, 0x3603, 0x360A, 0x0E20, 0x3704,
+                                                0x3705, 0x370B]
+
     func compare(row: PropertiesReader, index: Int, with object: PropertiesReader, at location: FileCheck.Location) {
         let objectIds = Set(object.propertyIds)
+        for id in row.propertyIds where Checker.copiedProperties.contains(id) && !objectIds.contains(id) {
+            if let inRow = try? row.getProperty(id: id) {
+                add(.rowDiffers(inObject: Checker.text(nil), inRow: Checker.text(inRow)), at: location, property: id, row: index)
+            }
+        }
         // [MS-PST] 2.4.4.5.1: PidTagLtpRowId and PidTagLtpRowVer belong to the row, not to the object.
         for id in row.propertyIds where objectIds.contains(id) && id != 0x67F2 && id != 0x67F3 {
             guard var inRow = try? row.getProperty(id: id), var inObject = try? object.getProperty(id: id) else {
@@ -1457,7 +1670,8 @@ private final class Checker {
         }
         // [MS-PST] 2.4.5.1.1 also lists PidTagMessageStatus, but 2.5.2.3 and 2.5.3.1 say it MUST be read from the parent folder's
         // contents table (SPGET_MSGSTATUS), and Outlook stores it only there.
-        require([0x001A, 0x0E07, 0x0E08, 0x3007, 0x3008, 0x300B], in: properties, at: location)
+        require([0x001A: [0x001E, 0x001F], 0x0E07: [0x0003], 0x0E08: [0x0003], 0x3007: [0x0040], 0x3008: [0x0040],
+                 0x300B: [0x0102]], in: properties, at: location)
 
         // [MS-PST] 2.4.5.3 says "A Recipient Table MUST exist for any Message object", but Outlook, Outlook 97's
         // MSPST32 included, doesn't write one for a message without recipients, so its absence isn't listed.
@@ -1478,7 +1692,7 @@ private final class Checker {
                 add(.rowWithoutObject(row.nid), at: tableLocation, row: index)
                 continue
             }
-            require([0x0E20, 0x3705, 0x370B], in: attachment, at: .subnode(row.nid, of: message.nid))
+            require([0x0E20: [0x0003], 0x3705: [0x0003], 0x370B: [0x0003]], in: attachment, at: .subnode(row.nid, of: message.nid))
             compare(row: row.properties, index: index, with: attachment, at: tableLocation)
         }
         for subnode in subnodes.entries where subnode.nid.type == .attachment && !listed.contains(subnode.nid.rawValue) {

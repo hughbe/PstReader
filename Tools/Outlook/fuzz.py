@@ -1,11 +1,13 @@
 """Damages PSTs inside their structures and compares how an Outlook version's MSPST32, PstReader and FileCheck take
 each damaged copy.
 
-    python3 -I fuzz.py OUT COPIES [--outlook 97|98|2000|2002] [--seed N] [--jobs N] [--batch N] [--only REGION]
+    python3 -I fuzz.py OUT COPIES [--outlook 97|98|2000|2002|2003] [--samples VERSION] [--seed N] [--jobs N] [--batch N]
+                       [--only REGION]
     python3 -I fuzz.py --report OUT
     python3 -I fuzz.py --recheck OUT
 
-Each copy is one of SEEDS with one to three fields of a real structure changed, and its CRCs and signatures made right
+Each copy is one of the seeds (the version's own samples, or those --samples names, such as 2003unicode, and four
+files other programs wrote) with one to three fields of a real structure changed, and its CRCs and signatures made right
 again (pstlayout.py), so the damage gets past the first checks. For each copy:
 
 - MSPST32 opens it and reads everything (mspst.Store.dump_all), in a copy of one emulated machine forked for each
@@ -255,6 +257,7 @@ def kind_id(kind):
 
 def campaign(args):
     mspst.VERSION = args.outlook
+    mspst.UNICODE = (args.samples or "").endswith("unicode")
     mspst.DUMP_LIMIT = 1 << 31
     os.makedirs(os.path.join(args.out, "findings"), exist_ok=True)
     work = os.path.join(args.out, "work")
@@ -263,7 +266,7 @@ def campaign(args):
     emu = mspst.emulator()
 
     # How each reader and the check take each undamaged file.
-    all_seeds = [Seed(path) for path in seeds(args.outlook)]
+    all_seeds = [Seed(path) for path in seeds(args.samples or args.outlook)]
     paths = []
     for seed in all_seeds:
         path = os.path.join(work, f"base_{seed.name}.pst")
@@ -413,7 +416,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out")
     parser.add_argument("copies", type=int, nargs="?")
-    parser.add_argument("--outlook", default="97", choices=("97", "98", "2000", "2002"))
+    parser.add_argument("--outlook", default="97", choices=("97", "98", "2000", "2002", "2003"))
+    parser.add_argument("--samples", choices=("97", "98", "2000", "2002", "2003", "2003unicode"),
+                        help="damage these samples instead of the version's own")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=8)
     parser.add_argument("--batch", type=int, default=200)

@@ -47,7 +47,13 @@ final class BestBodyTests: XCTestCase {
                         XCTAssertEqual(message.htmlBody, html, "\(file) \(message.nid)")
                         formats["html", default: 0] += 1
                     case .text(let text)?:
-                        XCTAssertEqual(message.textBody, text, "\(file) \(message.nid)")
+                        // PidTagBody, or the plain text the RTF body was made from when the RTF is the best body. That
+                        // can leave out PidTagBody's final line break.
+                        if message.bestBodyFormat == .rtf {
+                            XCTAssertEqual(message.rtfEncapsulation, .text, "\(file) \(message.nid)")
+                        } else {
+                            XCTAssertEqual(message.textBody, text, "\(file) \(message.nid)")
+                        }
                         formats["text", default: 0] += 1
                     case .rtf(let rtf)?:
                         // Only RTF that wasn't made from HTML or text is RTF.
@@ -71,8 +77,9 @@ final class BestBodyTests: XCTestCase {
         }
 
         // 1,722 HTML includes the 1,334 messages with plain text and HTML but no RTF, and the 377 whose HTML is only in their
-        // RTF. 485 are RTF written as RTF: plain text and RTF, with PidTagRtfInSync TRUE (MS-OXBBODY row 8), or RTF alone.
-        XCTAssertEqual(["html": 1722, "text": 4155, "rtf": 485, "none": 438], formats)
+        // RTF. 553 are RTF written as RTF: plain text and RTF, with PidTagRtfInSync TRUE (MS-OXBBODY row 8), or RTF alone.
+        // A message that doesn't store PidTagRtfInSync has it TRUE if it has an RTF body, as in Outlook 2003.
+        XCTAssertEqual(["html": 1722, "text": 5329, "rtf": 553, "none": 448], formats)
     }
 
     /// An HTML message Outlook stored only as RTF, with plain text: PidTagHtml is missing, and the HTML is in the RTF.

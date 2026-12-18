@@ -1,10 +1,11 @@
 """Make PstReader's Outlook samples: one PST per feature, each written by an Outlook version's MSPST32.DLL itself
 (mspst.py).
 
-    python3 -I generate.py [--outlook 97|98|2000|2002] [recipe ...]
+    python3 -I generate.py [--outlook 97|98|2000|2002|2003] [--unicode] [recipe ...]
 
 Writes Tests/PstReaderTests/Resources/outlook<version>/outlook<version>_<recipe>.pst and outlook<version>_manifest.json, which records
-how each was made. Outlook 97 is the default. The same recipe always makes the same bytes. The tests (OutlookTests.swift)
+how each was made. Outlook 97 is the default. With --unicode, which only Outlook 2003 has, the files are Unicode PSTs,
+and <version> is 2003unicode. The same recipe always makes the same bytes. The tests (OutlookTests.swift)
 check PstReader reads back what each recipe wrote.
 
 MSPST32's own view of each message, and of the message store and its folders, is written to mapi/, for
@@ -18,10 +19,10 @@ import os
 import struct
 import sys
 import time
-import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mspst  # noqa: E402
+import pstlayout  # noqa: E402
 from mspst import Store  # noqa: E402
 
 RESOURCES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "Tests", "PstReaderTests", "Resources")
@@ -32,7 +33,9 @@ OUT = os.path.join(RESOURCES, PREFIX)
 WRITERS = {"97": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in WindowsHarness",
            "98": "MSPST32.DLL 5.5.2175.1 (Outlook 98), in WindowsHarness",
            "2000": "MSPST32.DLL 5.5.2817.0 (Outlook 2000), in WindowsHarness",
-           "2002": "MSPST32.DLL 10.0.2623 (Outlook 2002), in WindowsHarness"}
+           "2002": "MSPST32.DLL 10.0.2623 (Outlook 2002), in WindowsHarness",
+           "2003": "MSPST32.DLL 11.0.5604 (Outlook 2003), in WindowsHarness",
+           "2003unicode": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"}
 
 # Property tags.
 MESSAGE_CLASS, SUBJECT, BODY, IMPORTANCE = 0x001A001E, 0x0037001E, 0x1000001E, 0x00170003
@@ -140,8 +143,9 @@ def property_types() -> bytes:
 
 
 def unicode_values() -> bytes:
-    """PT_UNICODE values, which Outlook 2002's MSPST32 accepts in an ANSI file and stores as PT_STRING8, in the
-    system's code page, with "?" for each character it can't represent. Earlier versions refuse them."""
+    """PT_UNICODE values, which Outlook 2002's and 2003's MSPST32 accept in an ANSI file and store as PT_STRING8, in
+    the system's code page, with a similar character or "?" for each character it can't represent. Earlier versions
+    refuse them. A Unicode file stores them as they are."""
     store = Store(encryption=mspst.NO_ENCRYPTION)
     store.create_message(store.folder("Inbox"), {MESSAGE_CLASS: "IPM.Note", SUBJECT_W: "Grüße 日本 ✓",
                                                  BODY_W: "Body Ω"})
@@ -246,7 +250,7 @@ def deleted() -> bytes:
     gone = store.create_folder(store.ipm_subtree(), "Gone")
     store.delete_messages(gone, [store.entry_id(store.create_message(gone, note("In a deleted folder")))])
     gone_id = store.entry_id(gone)
-    mspst.rm.vcall(store.emu, gone, mspst.rm.UNKNOWN_RELEASE)
+    store.release(gone)
     store.delete_folder(store.ipm_subtree(), gone_id)
     return store.close()
 
@@ -285,40 +289,19 @@ def password() -> bytes:
     return store.close(password="café")
 
 
-def ms_pst_crc(data: bytes) -> int:
-    """[MS-PST] 5.3's CRC-32: zlib's polynomial, seeded with 0 and with no final XOR."""
-    return zlib.crc32(data, 0xFFFFFFFF) ^ 0xFFFFFFFF
-
-
-def ansi_block(data: bytes, bid: int):
-    """The offset and size of an ANSI PST's block, found through the BBT ([MS-PST] 2.2.2.7)."""
-    def walk(ib: int):
-        c_ent, cb_ent, level = data[ib + 496], data[ib + 498], data[ib + 499]
-        entries = [struct.unpack_from("<III", data, ib + i * cb_ent) for i in range(c_ent)]
-        if level == 0:
-            return next(((e[1], e[2] & 0xFFFF) for e in entries if e[0] & ~1 == bid), None)
-        below = [e for e in entries if e[0] <= bid]
-        return walk(below[-1][2]) if below else None
-    return walk(struct.unpack_from("<I", data, 0xA4 + 32)[0])
-
-
 def zero_row_size() -> bytes:
     """The attachments sample with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its
     empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the
     table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md."""
-    data = bytearray(open(os.path.join(OUT, f"{PREFIX}_attachments.pst"), "rb").read())
-    assert data[461] == 0, "the block is changed as stored, so the file mustn't be encrypted"
-    ib, cb = ansi_block(data, 0x4)
-    ib_hnpm, signature, client_signature, hid_user_root = struct.unpack_from("<HBBI", data, ib)
+    pst = pstlayout.Pst(open(os.path.join(OUT, f"{PREFIX}_attachments.pst"), "rb").read())
+    block = pst.block(0x4)
+    ib_hnpm, signature, client_signature, hid_user_root = struct.unpack_from("<HBBI", block, 0)
     assert (signature, client_signature) == (0xEC, 0x7C), "block 0x4 is a table context's heap"
     # The heap item hid_user_root points at is the TCINFO: bType, cCols, then rgib[TCI_4b, TCI_2b, TCI_1b, TCI_bm].
     index = (hid_user_root >> 5) - 1
-    tcinfo = ib + struct.unpack_from("<H", data, ib + ib_hnpm + 4 + 2 * index)[0]
-    assert data[tcinfo] == 0x7C and struct.unpack_from("<H", data, tcinfo + 8)[0] != 0
-    struct.pack_into("<H", data, tcinfo + 8, 0)
-    trailer = ib + (cb + 12 + 63) // 64 * 64 - 12
-    struct.pack_into("<I", data, trailer + 8, ms_pst_crc(bytes(data[ib:ib + cb])))
-    return bytes(data)
+    tcinfo = struct.unpack_from("<H", block, ib_hnpm + 4 + 2 * index)[0]
+    assert block[tcinfo] == 0x7C and struct.unpack_from("<H", block, tcinfo + 8)[0] != 0
+    return pst.apply([("block4", tcinfo + 8, b"\0\0")])
 
 
 zero_row_size.writer = "generate.py, by changing the attachments sample"
@@ -347,8 +330,8 @@ RECIPES = {
 
 
 # Recipes made only for some versions. huge_attachment's 17 MB file has the same blocks and nodes under Outlook 97 and
-# 98, so only Outlook 97's is kept. Only Outlook 2002's MSPST32 accepts unicode_values's values.
-ONLY_FOR = {"huge_attachment": ("97",), "unicode_values": ("2002",)}
+# 98, so only Outlook 97's is kept. Only Outlook 2002's and 2003's MSPST32 accept unicode_values's values.
+ONLY_FOR = {"huge_attachment": ("97",), "unicode_values": ("2002", "2003", "2003unicode")}
 
 
 # The most messages a recipe saves as .msg files: many_messages's are alike, and huge_attachment's is 17 MB.
@@ -386,7 +369,8 @@ def write_views(folder: str, name: str, msgs: dict, folders) -> None:
 
 def main(names) -> None:
     os.makedirs(OUT, exist_ok=True)
-    names = names or [name for name in RECIPES if mspst.VERSION in ONLY_FOR.get(name, (mspst.VERSION,))]
+    kind = PREFIX[len("outlook"):]
+    names = names or [name for name in RECIPES if kind in ONLY_FOR.get(name, (kind,))]
     manifest_path = os.path.join(OUT, f"{PREFIX}_manifest.json")
     manifest = json.load(open(manifest_path)) if os.path.exists(manifest_path) else {}
     for name in names:
@@ -411,7 +395,7 @@ def main(names) -> None:
             f.write(data)
         manifest[file] = {"recipe": name, "description": " ".join((RECIPES[name].__doc__ or "").split()),
                           "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
-                          "writer": getattr(RECIPES[name], "writer", WRITERS[mspst.VERSION])}
+                          "writer": getattr(RECIPES[name], "writer", WRITERS[PREFIX[len("outlook"):]])}
         print(f"{file}: {len(data):,} bytes and {len(mspst.last_msgs)} .msg files in {time.time() - start:.1f} s")
     with open(manifest_path, "w") as f:
         json.dump(dict(sorted(manifest.items())), f, indent=2)
@@ -419,14 +403,18 @@ def main(names) -> None:
 
 
 def version(args):
-    """The version --outlook gives, and the other arguments."""
+    """The version --outlook gives, whether --unicode is given, and the other arguments."""
+    unicode = "--unicode" in args
+    args = [arg for arg in args if arg != "--unicode"]
     if args[:1] == ["--outlook"]:
-        return args[1], args[2:]
-    return "97", args
+        return args[1], unicode, args[2:]
+    return "97", unicode, args
 
 
 if __name__ == "__main__":
-    mspst.VERSION, recipes = version(sys.argv[1:])
-    PREFIX = "outlook" + mspst.VERSION
+    mspst.VERSION, mspst.UNICODE, recipes = version(sys.argv[1:])
+    if mspst.UNICODE and mspst.VERSION != "2003":
+        sys.exit("--unicode needs --outlook 2003: earlier versions write only ANSI files")
+    PREFIX = "outlook" + mspst.VERSION + ("unicode" if mspst.UNICODE else "")
     OUT = os.path.join(RESOURCES, PREFIX)
     main(recipes)

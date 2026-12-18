@@ -11,7 +11,20 @@ import WindowsDataTypes
 
 // `pstbench oracle IN.pst OUT.json` writes every object PstReader reads from a file, and every value, as JSON in
 // the shape Tools' MSPST32 dump writes, so the two can be compared: objects keyed by node ID in hex, values by
-// property ID, dates as FILETIME ticks, binary values in hex, and values that can't be read as {"error": …}.
+// property ID, dates as FILETIME ticks, binary values in hex, and values that can't be read as {"error": …}. It
+// opens the file as PstReader does by default, so a file with a password, opened without it, is refused, as
+// MSPST32 refuses it.
+
+/// A Double for JSON, which has no NaN or infinity: those are written "nan", "inf" and "-inf".
+private func number(_ value: Double) -> Any {
+    if value.isNaN {
+        return "nan"
+    }
+    if value.isInfinite {
+        return value < 0 ? "-inf" : "inf"
+    }
+    return value
+}
 
 private func encode(_ value: Any?) -> Any {
     guard let value = value else { return NSNull() }
@@ -21,11 +34,17 @@ private func encode(_ value: Any?) -> Any {
     case let v as Int64: return v
     case let v as UInt32: return ["error": Int(v)]
     case let v as Bool: return v
-    case let v as Float: return Double(v)
-    case let v as Double: return v
+    case let v as Float: return number(Double(v))
+    case let v as Double: return number(v)
     case let v as String: return v
     case let v as Data: return v.map { String(format: "%02x", $0) }.joined()
-    case let v as Date: return ["date": Int64(((v.timeIntervalSince1970 + 11_644_473_600) * 10_000_000).rounded())]
+    case let v as Date:
+        // A damaged time can be past Int64's range, or not a number: those are given as Doubles.
+        let ticks: Double = ((v.timeIntervalSince1970 + 11_644_473_600) * 10_000_000).rounded()
+        if ticks.isFinite && abs(ticks) < 9.2e18 {
+            return ["date": Int64(ticks)]
+        }
+        return ["date": number(ticks)]
     case let v as GUID:
         var d = Data()
         withUnsafeBytes(of: v.data1.littleEndian) { d.append(contentsOf: $0) }
@@ -55,7 +74,7 @@ func runOracle(input: String, output: String, password: String?) throws {
     do {
         // PSTBENCH_RECOVER reads with `.recover`, to compare recovery with the default.
         let options: PstFile.ReadingOptions = ProcessInfo.processInfo.environment["PSTBENCH_RECOVER"] != nil ? .recover : []
-        pst = try PstFile(contentsOf: URL(fileURLWithPath: input), password: password.map { .password($0) } ?? .ignoreProtection, options: options)
+        pst = try PstFile(contentsOf: URL(fileURLWithPath: input), password: .password(password), options: options)
     } catch {
         let data = try JSONSerialization.data(withJSONObject: ["openError": "\(error)"], options: [.sortedKeys])
         try data.write(to: URL(fileURLWithPath: output))

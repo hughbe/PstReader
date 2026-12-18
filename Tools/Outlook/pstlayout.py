@@ -1,11 +1,12 @@
-"""ANSI PST layout, as typed fields a mutator can change.
+"""PST layout, ANSI and Unicode, as typed fields a mutator can change.
 
 Parses the header root, the node and block BTrees, every block, and the structures inside them: heaps (HN header,
 page map), BTH headers and records, property contexts, table contexts (TCINFO, column descriptions, row index, row
 matrix), data trees (XBLOCK, XXBLOCK) and subnode trees (SLBLOCK, SIBLOCK). Each field says where it is and what
 kind of value it holds, so a mutation can pick values that make sense for it, and the right CRC can be recomputed.
 
-Only ANSI files ([MS-PST] wVer 14 and 15), with no encryption or compressible encryption, are handled.
+ANSI files ([MS-PST] wVer 14 and 15) and Unicode files (wVer 23), with no encryption or compressible encryption, are
+handled.
 """
 import binascii, struct
 
@@ -25,8 +26,35 @@ def crc(data):
     # [MS-PST] 5.3: CRC-32 with a 0 seed and no final XOR, which is zlib's CRC with both inverted.
     return binascii.crc32(bytes(data), 0xFFFFFFFF) ^ 0xFFFFFFFF
 
-ROOT = 0xA4
-PAGE, BLOCK_TRAILER = 512, 12
+PAGE = 512
+
+
+class Format:
+    """Where [MS-PST] puts things in one of its formats: the header's ROOT and bCryptMethod, a page's metadata and
+    trailer, the width of a BID or IB, each B-tree entry's fields, the block trailer, and the XBLOCK and SLBLOCK
+    entries."""
+
+    def __init__(self, unicode):
+        w = 8 if unicode else 4
+        self.unicode, self.id = unicode, w
+        root = 0xB4 if unicode else 0xA4
+        # BREFNBT's and BREFBBT's ib, and bCryptMethod (2.2.2.5, 2.2.2.6).
+        self.nbt_ib, self.bbt_ib = (root + 44, root + 60) if unicode else (root + 24, root + 32)
+        self.crypt = 513 if unicode else 461
+        # cEnt, then cEntMax, cbEnt and cLevel; the CRC, and the bytes it covers (2.2.2.7.7.1).
+        self.page_meta, self.page_crc, self.page_crc_cb = (488, 500, 496) if unicode else (496, 508, 500)
+        # BTENTRY: key, BREF's bid and ib; BBTENTRY: BREF, cb, cRef; NBTENTRY: nid, bidData, bidSub, nidParent.
+        self.branch = (0, w, 2 * w)
+        self.bbt = (0, w, 2 * w, 2 * w + 2)
+        self.nbt = (0, w, 2 * w, 3 * w)
+        # The block trailer's size, and where its CRC is in it (2.2.2.8.1).
+        self.trailer, self.trailer_crc = (16, 4) if unicode else (12, 8)
+        # SLBLOCK's and SIBLOCK's header, then an SLENTRY (nid, bidData, bidSub) and an SIENTRY (nid, bid).
+        self.sl_header, self.sl_entry, self.si_entry = (8, 3 * w, 2 * w) if unicode else (4, 3 * w, 2 * w)
+
+
+def u(data, offset, width):
+    return int.from_bytes(data[offset:offset + width], "little")
 
 
 class Field:
@@ -46,15 +74,17 @@ class Pst:
     def __init__(self, data):
         self.data = bytes(data)
         b = self.data
-        assert b[:4] == b"!BDN" and struct.unpack_from("<H", b, 10)[0] in (14, 15), "not an ANSI PST"
-        self.crypt = b[461]
+        version = struct.unpack_from("<H", b, 10)[0]
+        assert b[:4] == b"!BDN" and version in (14, 15, 23), f"not an ANSI or Unicode PST (wVer {version})"
+        self.format = f = Format(version == 23)
+        self.crypt = b[f.crypt]
         self.fields = []
         self.pages = []          # (offset, ptype, level)
         self.blocks = {}         # bid -> (ib, cb)
         self.nodes = {}          # nid -> (bidData, bidSub, nidParent)
         self.block_role = {}     # bid -> what the block holds
         self.hids, self.nids = set(), set()
-        nbt, bbt = struct.unpack_from("<I", b, ROOT + 24)[0], struct.unpack_from("<I", b, ROOT + 32)[0]
+        nbt, bbt = u(b, f.nbt_ib, f.id), u(b, f.bbt_ib, f.id)
         self._walk(bbt, "bbt", set())
         self._walk(nbt, "nbt", set())
         self.bids = sorted(self.blocks)
@@ -65,39 +95,40 @@ class Pst:
     # -- BTrees
 
     def _walk(self, ib, kind, seen):
-        b = self.data
+        b, f, w = self.data, self.format, self.format.id
         if ib in seen or ib + PAGE > len(b):
             return
         seen.add(ib)
-        c_ent, c_max, cb_ent, level = b[ib + 496:ib + 500]
-        ptype = b[ib + 500]
+        m = f.page_meta
+        c_ent, c_max, cb_ent, level = b[ib + m:ib + m + 4]
         self.pages.append((ib, kind, level))
         where = f"{kind}page{ib:X}"
-        for name, off, kind_ in (("cEnt", 496, "count"), ("cEntMax", 497, "count"), ("cbEnt", 498, "size"), ("cLevel", 499, "level")):
+        for name, off, kind_ in (("cEnt", m, "count"), ("cEntMax", m + 1, "count"), ("cbEnt", m + 2, "size"), ("cLevel", m + 3, "level")):
             self.fields.append(Field(f"page.{name}", where, off, 1, kind_))
-        if cb_ent == 0 or c_ent * cb_ent > 496:
+        if cb_ent == 0 or c_ent * cb_ent > m:
             return
         for i in range(c_ent):
             e = ib + i * cb_ent
+            o = i * cb_ent
             if level > 0:
-                key, bid, child = struct.unpack_from("<3I", b, e)
-                self.fields += [Field(f"{kind}.branch.key", where, i * cb_ent, 4, "nid" if kind == "nbt" else "bid"),
-                                Field(f"{kind}.branch.ib", where, i * cb_ent + 8, 4, "offset")]
-                self._walk(child, kind, seen)
+                k, _, i_b = f.branch
+                self.fields += [Field(f"{kind}.branch.key", where, o + k, w, "nid" if kind == "nbt" else "bid"),
+                                Field(f"{kind}.branch.ib", where, o + i_b, w, "offset")]
+                self._walk(u(b, e + i_b, w), kind, seen)
             elif kind == "bbt":
-                bid, bib, cb, cref = struct.unpack_from("<IIHH", b, e)
-                self.blocks[bid & ~1] = (bib, cb)
-                self.fields += [Field("bbt.bid", where, i * cb_ent, 4, "bid"),
-                                Field("bbt.ib", where, i * cb_ent + 4, 4, "offset"),
-                                Field("bbt.cb", where, i * cb_ent + 8, 2, "size"),
-                                Field("bbt.cRef", where, i * cb_ent + 10, 2, "count")]
+                k, i_b, c_b, c_ref = f.bbt
+                self.blocks[u(b, e + k, w) & ~1] = (u(b, e + i_b, w), u(b, e + c_b, 2))
+                self.fields += [Field("bbt.bid", where, o + k, w, "bid"),
+                                Field("bbt.ib", where, o + i_b, w, "offset"),
+                                Field("bbt.cb", where, o + c_b, 2, "size"),
+                                Field("bbt.cRef", where, o + c_ref, 2, "count")]
             else:
-                nid, bid_data, bid_sub, parent = struct.unpack_from("<4I", b, e)
-                self.nodes[nid] = (bid_data & ~1, bid_sub & ~1, parent)
-                self.fields += [Field("nbt.nid", where, i * cb_ent, 4, "nid"),
-                                Field("nbt.bidData", where, i * cb_ent + 4, 4, "bid"),
-                                Field("nbt.bidSub", where, i * cb_ent + 8, 4, "bid"),
-                                Field("nbt.nidParent", where, i * cb_ent + 12, 4, "nid")]
+                k, data, sub, parent = f.nbt
+                self.nodes[u(b, e + k, 4)] = (u(b, e + data, w) & ~1, u(b, e + sub, w) & ~1, u(b, e + parent, 4))
+                self.fields += [Field("nbt.nid", where, o + k, 4, "nid"),
+                                Field("nbt.bidData", where, o + data, w, "bid"),
+                                Field("nbt.bidSub", where, o + sub, w, "bid"),
+                                Field("nbt.nidParent", where, o + parent, 4, "nid")]
 
     # -- blocks
 
@@ -136,9 +167,10 @@ class Pst:
             self.fields += [Field("xblock.btype", where, 0, 1, "sig"), Field("xblock.cLevel", where, 1, 1, "level"),
                             Field("xblock.cEnt", where, 2, 2, "count"), Field("xblock.lcbTotal", where, 4, 4, "size")]
             children = []
-            for i in range(min(c_ent, (len(data) - 8) // 4)):
-                self.fields.append(Field("xblock.rgbid", where, 8 + 4 * i, 4, "bid"))
-                children.append(struct.unpack_from("<I", data, 8 + 4 * i)[0] & ~1)
+            w = self.format.id
+            for i in range(min(c_ent, (len(data) - 8) // w)):
+                self.fields.append(Field("xblock.rgbid", where, 8 + w * i, w, "bid"))
+                children.append(u(data, 8 + w * i, w) & ~1)
             for i, child in enumerate(children):
                 self._data(child, role, heap and i == 0 and level == 1, depth + 1) if level == 1 else self._data(child, role, heap, depth + 1)
             return
@@ -250,20 +282,21 @@ class Pst:
         where = f"block{bid:X}"
         btype, level, c_ent = data[0], data[1], struct.unpack_from("<H", data, 2)[0]
         self.fields += [Field("sl.btype", where, 0, 1, "sig"), Field("sl.cLevel", where, 1, 1, "level"), Field("sl.cEnt", where, 2, 2, "count")]
-        size = 12 if level == 0 else 8
-        for i in range(min(c_ent, (len(data) - 4) // size)):
-            o = 4 + i * size
+        f, w = self.format, self.format.id
+        size = f.sl_entry if level == 0 else f.si_entry
+        for i in range(min(c_ent, (len(data) - f.sl_header) // size)):
+            o = f.sl_header + i * size
             if level == 0:
-                nid, bid_data, bid_sub = struct.unpack_from("<3I", data, o)
-                self.fields += [Field("sl.nid", where, o, 4, "nid"), Field("sl.bidData", where, o + 4, 4, "bid"),
-                                Field("sl.bidSub", where, o + 8, 4, "bid")]
+                nid, bid_data, bid_sub = u(data, o, 4), u(data, o + w, w), u(data, o + 2 * w, w)
+                self.fields += [Field("sl.nid", where, o, 4, "nid"), Field("sl.bidData", where, o + w, w, "bid"),
+                                Field("sl.bidSub", where, o + 2 * w, w, "bid")]
                 self.nids.add(nid)
                 self._data(bid_data & ~1, f"{role}.{nid:X}", heap=True, depth=depth + 1)
                 if bid_sub & ~1:
                     self._subnodes(bid_sub & ~1, f"{role}.{nid:X}.sub", depth + 1)
             else:
-                nid, child = struct.unpack_from("<2I", data, o)
-                self.fields += [Field("si.nid", where, o, 4, "nid"), Field("si.bid", where, o + 4, 4, "bid")]
+                nid, child = u(data, o, 4), u(data, o + w, w)
+                self.fields += [Field("si.nid", where, o, 4, "nid"), Field("si.bid", where, o + w, w, "bid")]
                 self._subnodes(child & ~1, role, depth + 1)
 
     # -- writing
@@ -271,7 +304,7 @@ class Pst:
     def apply(self, edits):
         """A copy of the file with `edits` made: (where, offset, new bytes) each, in plain data. Re-encrypts each
         changed block and recomputes its CRC, and recomputes each changed page's CRC."""
-        b = bytearray(self.data)
+        b, f = bytearray(self.data), self.format
         blocks = {}
         for where, offset, new in edits:
             if where.startswith("block"):
@@ -281,13 +314,13 @@ class Pst:
             else:
                 ib = int(where.split("page")[1], 16)
                 b[ib + offset:ib + offset + len(new)] = new
-                struct.pack_into("<I", b, ib + 508, crc(b[ib:ib + 500]))
+                struct.pack_into("<I", b, ib + f.page_crc, crc(b[ib:ib + f.page_crc_cb]))
         for bid, plain in blocks.items():
             ib, cb = self.blocks[bid]
             raw = bytes(plain).translate(ENCODE) if self.crypt == 1 and not bid & 2 else bytes(plain)
             b[ib:ib + cb] = raw
-            trailer = ib + (cb + BLOCK_TRAILER + 63) // 64 * 64 - BLOCK_TRAILER
-            struct.pack_into("<I", b, trailer + 8, crc(raw))
+            trailer = ib + (cb + f.trailer + 63) // 64 * 64 - f.trailer
+            struct.pack_into("<I", b, trailer + f.trailer_crc, crc(raw))
         return bytes(b)
 
     def read(self, where, offset, width):

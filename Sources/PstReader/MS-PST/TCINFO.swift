@@ -18,7 +18,8 @@ public struct TCINFO: CustomDebugStringConvertible, Sendable {
     public let rgib: (b4: UInt16, b2: UInt16, b1: UInt16, bm: UInt16)
     public let hidRowIndex: HID
     public let hnidRows: HNID
-    public let hidIndex: HID
+    /// The deprecated hidIndex, as stored. MSPST32 ignores it, so it isn't read as a HID.
+    public let hidIndex: UInt32
     public let rgTCOLDESC: [TCOLDESC]
 
     init(dataStream: inout DataStream, type: PstFileType) throws {
@@ -67,7 +68,7 @@ public struct TCINFO: CustomDebugStringConvertible, Sendable {
         
         /// hidIndex (4 bytes): Deprecated. Implementations SHOULD ignore this value, and creators of a new
         /// PST MUST set this value to zero.
-        self.hidIndex = try HID(dataStream: &dataStream, type: type)
+        self.hidIndex = try dataStream.read(endianess: .littleEndian)
         
         /// rgTCOLDESC (variable): Array of Column Descriptors. This array contains cCol entries of type
         /// TCOLDESC structures that define each TC column. The entries in this array MUST be sorted by
@@ -119,7 +120,7 @@ public struct TCINFO: CustomDebugStringConvertible, Sendable {
 
         self.hidRowIndex = try HID(dataStream: &dataStream, type: type)
         self.hnidRows = try HNID(dataStream: &dataStream, type: type)
-        self.hidIndex = try HID(dataStream: &dataStream, type: type)
+        self.hidIndex = try dataStream.read(endianess: .littleEndian)
         self.cCols = try dataStream.read(endianess: .littleEndian)
         let columnsNid = NID(rawValue: try dataStream.read(endianess: .littleEndian))
 

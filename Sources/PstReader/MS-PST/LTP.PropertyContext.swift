@@ -47,6 +47,8 @@ public struct PropertyContext: LTPContext, Sendable {
     }
     /// The stored properties, decoded when they're read.
     let values: Values
+    /// Every record's property ID, in the order the BTH stores them, including records `records` leaves out.
+    let storedKeys: [UInt16]
     /// Why the node's subnode BTree couldn't be read, if it couldn't. Values stored in subnodes are then
     /// missing, and so are the recipient and attachment tables of a message.
     var subNodeTreeError: Error? = nil
@@ -103,6 +105,7 @@ public struct PropertyContext: LTPContext, Sendable {
         let found = try ndb.searchable(Array(zip(btreeOnHeap.bthList, btreeOnHeap.positions)), key: { UInt64($0.0.wPropId) })
         let values = Values(ndb: ndb, heapOnNode: heapOnNode, subNodeTree: subNodeTree, codePage: codePage, records: found.map(\.0), positions: found.map(\.1), recordSize: btreeOnHeap.recordSize)
         self.values = values
+        self.storedKeys = btreeOnHeap.bthList.map(\.wPropId)
         self.heap = heapOnNode
         self.subNodeTree = subNodeTree
         self.properties = PropertiesReader(source: values)
@@ -156,6 +159,10 @@ public struct PropertyContext: LTPContext, Sendable {
 
         func contains(id: UInt16) -> Bool {
             return record(id: id) != nil
+        }
+
+        func storedType(id: UInt16) -> UInt16? {
+            return record(id: id)?.rawPropType
         }
 
         /// [MS-PST] 2.3.3.3: a value of 4 bytes or fewer is in its record's dwValueHnid; any other is in the heap
@@ -392,7 +399,7 @@ public struct PropertyContext: LTPContext, Sendable {
                 return ""
             }
 
-            return try readData { try $0.readString(count: $1, encoding: .utf16LittleEndian) ?? "" }
+            return try readData { try LTP.decodeString(&$0, count: $1) }
         case .time:
             return try readData { (dataStream, count) in try FILETIME(dataStream: &dataStream).date }
         case .guid:
@@ -439,7 +446,7 @@ public struct PropertyContext: LTPContext, Sendable {
         case .multipleString8:
             return try readMultiValuedPropertiesWithVariableSizeBaseType { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
         case .multipleString:
-            return try readMultiValuedPropertiesWithVariableSizeBaseType { try $0.readString(count: $1, encoding: .utf16LittleEndian) ?? "" }
+            return try readMultiValuedPropertiesWithVariableSizeBaseType { try LTP.decodeString(&$0, count: $1) }
         case .multipleTime:
             return try readMultiValuedPropertiesWithFixedSizeBaseType(size: MemoryLayout<FILETIME>.size) { try FILETIME(dataStream: &$0).date }
         case .multipleGuid:

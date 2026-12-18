@@ -5,6 +5,7 @@
 //  Created by Hugh Bellamy on 12/12/2026.
 //
 
+import DataStream
 import Foundation
 import MAPI
 import XCTest
@@ -329,6 +330,140 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertNoThrow(try PstFile(data: data, options: .skipIntegrityChecks))
     }
 
+    /// Where the receive folder table's TCINFO and row index header are, in its block.
+    private func receiveFolderTableLayout() throws -> (tcInfo: Int, rowIndex: Int, records: Int) {
+        let pst = try PstFile(data: try getData(name: "outlook97_attachments"))
+        let table = try TableContext(pst.nodeDatabase, nid: NID(rawValue: 0x62B))
+        var header = DataStream(try table.heap.data(table.tcInfo.hidRowIndex))
+        let records = try table.heap.range(of: try BTHHEADER(dataStream: &header, type: .ansi).hidRoot).bytes.lowerBound
+        return (try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes.lowerBound, try table.heap.range(of: table.tcInfo.hidRowIndex).bytes.lowerBound, records)
+    }
+
+    /// Outlook 97's, 2002's and 2003's MSPST32 read the receive folder table's rows in row matrix order when they
+    /// log on, so they open a file whose table's row index has a damaged hidRoot or damaged records. The check
+    /// still reports the row index.
+    func testReceiveFolderTableRowIndexIsNotRead() throws {
+        let layout = try receiveFolderTableLayout()
+        // An ANSI HID: hidType 21 isn't an HID.
+        let root = try rewritten(blocks: [(30208, 202)]) { $0.replaceSubrange(30208 + layout.rowIndex + 4 ..< 30208 + layout.rowIndex + 8, with: [0xD5, 0x84, 0x82, 0x9D]) }
+        XCTAssertNoThrow(try PstFile(data: root))
+        XCTAssertTrue(try FileCheck(data: root).problems.contains { $0.location == .node(NID(rawValue: 0x62B)) })
+        // An ANSI row index record is dwRowID (4 bytes) then dwRowIndex (2): this one names a row past the matrix.
+        let record = try rewritten(blocks: [(30208, 202)]) { $0.replaceSubrange(30208 + layout.records + 4 ..< 30208 + layout.records + 6, with: [0xFF, 0x7F]) }
+        XCTAssertNoThrow(try PstFile(data: record))
+        XCTAssertTrue(try FileCheck(data: record).problems.contains { $0.location == .node(NID(rawValue: 0x62B)) })
+    }
+
+    /// Outlook 2003's MSPST32 checks the receive folder table's row index bType, cbKey and cbEnt when it logs on,
+    /// but not its bIdxLevels, and reads no header when hidRowIndex is 0.
+    func testReceiveFolderTableRowIndexHeader() throws {
+        let layout = try receiveFolderTableLayout()
+        func changed(_ offset: Int, _ new: [UInt8]) throws -> Data {
+            return try rewritten(blocks: [(30208, 202)]) { $0.replaceSubrange(30208 + offset ..< 30208 + offset + new.count, with: new) }
+        }
+        assertError(try PstFile(data: try changed(layout.rowIndex, [0]))) {
+            if case .invalidBtype(btype: 0) = $0 { return true }
+            return false
+        }
+        assertError(try PstFile(data: try changed(layout.rowIndex + 1, [2]))) {
+            if case .invalidCbKey(cbKey: 2) = $0 { return true }
+            return false
+        }
+        assertError(try PstFile(data: try changed(layout.rowIndex + 2, [4]))) {
+            if case .invalidCbEnt(cbEnt: 4) = $0 { return true }
+            return false
+        }
+        XCTAssertNoThrow(try PstFile(data: try changed(layout.rowIndex + 3, [1])))
+        // An ANSI TCINFO's hidRowIndex follows bType, cCols and rgib, 10 bytes in.
+        XCTAssertNoThrow(try PstFile(data: try changed(layout.tcInfo + 10, [0, 0, 0, 0])))
+    }
+
+    /// Outlook 97's to 2003's MSPST32 refuse a file whose receive folder table has no PidTagMessageClass column of
+    /// the file's string type, or no column 0x66050003, with MAPI_E_EXTENDED_ERROR. Other columns may have any type.
+    func testReceiveFolderTableColumnsAreRequired() throws {
+        let layout = try receiveFolderTableLayout()
+        // The columns follow the 22-byte TCINFO header, 8 bytes each: the tag's type, then its ID, then ibData,
+        // cbData and iBit. They're PidTagMessageClass (0x001A001E), 0x66050003, PidTagLtpRowId and PidTagLtpRowVer.
+        func retyped(_ column: Int, _ type: UInt16) throws -> Data {
+            let offset = 30208 + layout.tcInfo + 22 + 8 * column
+            return try rewritten(blocks: [(30208, 202)]) { $0.replaceSubrange(offset ..< offset + 2, with: [UInt8(type & 0xFF), UInt8(type >> 8)]) }
+        }
+        for (column, type, tag) in [(0, UInt16(0x0102), UInt32(0x001A001E)), (0, 0x001F, 0x001A001E), (1, 0x0002, 0x66050003), (1, 0x0001, 0x66050003)] {
+            let data = try retyped(column, type)
+            assertError(try PstFile(data: data)) {
+                if case .missingColumn(nid: 0x62B, tag: tag) = $0 { return true }
+                return false
+            }
+            XCTAssertNoThrow(try PstFile(data: data, options: .recover))
+            let id = UInt16(tag >> 16)
+            XCTAssertTrue(try FileCheck(data: data).problems.contains(FileCheck.Problem(.wrongColumnType(expected: UInt16(tag & 0xFFFF), actual: type), at: .node(NID(rawValue: 0x62B)), property: id)))
+        }
+        XCTAssertNoThrow(try PstFile(data: try retyped(2, 0x0001)))
+    }
+
+    /// Outlook 97's to 2003's MSPST32 refuse a PST whose message store doesn't store PidTagPstPassword as a
+    /// PtypInteger32, with MAPI_E_LOGON_FAILED. MS-PST doesn't require the property.
+    func testStoreWithoutPasswordIsRefused() throws {
+        let file = try PstFile(data: try getData(name: "outlook97_attachments"))
+        let holder = try XCTUnwrap(try XCTUnwrap(file.messageStore).properties.location(id: 0x67FF)?.holder)
+        let block = try XCTUnwrap(try file.nodeDatabase.block(holder.bid))
+        let start = Int(block.offset) + holder.range.lowerBound
+        // A PC record is wPropId (2), wPropType (2) and dwValueHnid (4): this stores the password as 0x67FE, or as
+        // a PtypInteger16.
+        for (offset, new, problem) in [(0, [UInt8(0xFE), 0x67], FileCheck.Kind.missingProperty), (2, [0x02, 0x00], .wrongPropertyType(expected: 0x0003, actual: 0x0002))] {
+            let data = try rewritten(blocks: [(Int(block.offset), block.size)]) { $0.replaceSubrange(start + offset ..< start + offset + 2, with: new) }
+            assertError(try PstFile(data: data)) {
+                if case .missingProperty(property: .tagPstPassword) = $0 { return true }
+                return false
+            }
+            XCTAssertNoThrow(try PstFile(data: data, options: .recover))
+            XCTAssertTrue(try FileCheck(data: data).problems.contains(FileCheck.Problem(problem, at: .node(NID.SpecialInternal.messageStore), property: 0x67FF)))
+        }
+    }
+
+    /// Outlook 2003's MSPST32 reads the Name-to-ID-Map as it logs on, and refuses a file whose map doesn't store
+    /// PidTagNameidBucketCount as a PtypInteger32 from 1 to 0x1000, or its GUID, entry and string streams as
+    /// PtypBinary values it can read (OutlookVersions.md). It doesn't read the hash buckets. Outlook 97 to 2002 open
+    /// all of these files.
+    func testNameToIdMapIsReadWhenOpening() throws {
+        let name = "outlook97_named_properties"
+        let file = try PstFile(data: try getData(name: name))
+        let properties = try PropertyContext.read(file.nodeDatabase, nid: NamedPropertyMap.nid).properties
+        // A PC record is wPropId (2), wPropType (2) and dwValueHnid (4).
+        func changed(_ id: UInt16, at offset: Int, _ new: [UInt8]) throws -> Data {
+            let holder = try XCTUnwrap(try properties.location(id: id)?.holder)
+            let block = try XCTUnwrap(try file.nodeDatabase.block(holder.bid))
+            let start = Int(block.offset) + holder.range.lowerBound + offset
+            return try rewritten(name, blocks: [(Int(block.offset), block.size)]) { $0.replaceSubrange(start ..< start + new.count, with: new) }
+        }
+        let hid = [UInt8(0xE0), 0x7F, 0x00, 0x00]
+        let refused: [(Data, (PstReadError) -> Bool, FileCheck.Problem)] = [
+            (try changed(0x0001, at: 0, [0x05, 0x00]), { $0 == .missingProperty(property: .tagNameidBucketCount) },
+             FileCheck.Problem(.missingProperty, at: .node(NamedPropertyMap.nid), property: 0x0001)),
+            (try changed(0x0001, at: 2, [0x02, 0x00]), { $0 == .missingProperty(property: .tagNameidBucketCount) },
+             FileCheck.Problem(.wrongPropertyType(expected: 0x0003, actual: 0x0002), at: .node(NamedPropertyMap.nid), property: 0x0001)),
+            (try changed(0x0001, at: 4, [0x01, 0x10, 0x00, 0x00]), { $0 == .invalidNamedProperty(.invalidBucketCount(0x1001)) },
+             FileCheck.Problem(.namedPropertyMap(.invalidBucketCount(0x1001)), at: .node(NamedPropertyMap.nid), property: 0x0001)),
+            (try changed(0x0004, at: 0, [0x05, 0x00]), { $0 == .missingProperty(property: .tagNameidStreamString) },
+             FileCheck.Problem(.missingProperty, at: .node(NamedPropertyMap.nid), property: 0x0004)),
+            (try changed(0x0003, at: 2, [0x03, 0x00]), { $0 == .missingProperty(property: .tagNameidStreamEntry) },
+             FileCheck.Problem(.wrongPropertyType(expected: 0x0102, actual: 0x0003), at: .node(NamedPropertyMap.nid), property: 0x0003)),
+        ]
+        for (data, error, problem) in refused {
+            assertError(try PstFile(data: data), error)
+            XCTAssertNoThrow(try PstFile(data: data, options: .recover))
+            let problems = try FileCheck(data: data).problems
+            XCTAssertTrue(problems.contains(problem), "\(problems)")
+        }
+        // The GUID Stream's HNID names a heap item the heap doesn't have.
+        let unreadable = try changed(0x0002, at: 4, hid)
+        XCTAssertThrowsError(try PstFile(data: unreadable))
+        XCTAssertNoThrow(try PstFile(data: unreadable, options: .recover))
+        // A bucket isn't read until a name is looked up, so one that can't be read doesn't stop the file opening.
+        XCTAssertNoThrow(try PstFile(data: try changed(0x1076, at: 4, hid)))
+        XCTAssertNoThrow(try PstFile(data: try changed(0x0001, at: 4, [0x00, 0x10, 0x00, 0x00])))
+    }
+
     // The NBT leaf page at 21504 holds 28 entries of 16 bytes, out of 31 (cEntMax), for NIDs 0x21 to 0x806E.
 
     /// MSPST32 checks a page's cEntMax and cbEnt against its type ([MS-PST] 2.2.2.7.7.1). This page holds the
@@ -455,11 +590,11 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains { $0.kind == .invalidPropertyType(0xFFFF) && $0.property == 0x3004 })
     }
 
-    /// Deleted Items' PidTagSubfolders record is at 25,460. Retyped PtypNull or PtypErrorCode, which Outlook doesn't
-    /// store, the folder is still read, and FileCheck reports the type: asked for every property, Outlook 2002's
-    /// GetProps gives none of the folder's (OutlookVersions.md).
+    /// Deleted Items' PidTagSubfolders record is at 25,460. Retyped PtypUnspecified, PtypNull or PtypErrorCode, which
+    /// Outlook doesn't store, the folder is still read, and FileCheck reports the type: asked for every property,
+    /// Outlook 2002's GetProps gives none of the folder's with a PtypNull or PtypErrorCode (OutlookVersions.md).
     func testStoredNullOrErrorTypeIsReported() throws {
-        for type: UInt8 in [0x01, 0x0A] {
+        for type: UInt8 in [0x00, 0x01, 0x0A] {
             var bytes = [UInt8](try getData(name: "outlook97_attachments"))
             bytes[25460 + 2] = type
             bytes[25460 + 3] = 0x00
@@ -484,6 +619,60 @@ final class StructureDamageTests: XCTestCase {
             XCTAssertNotNil(error)
         }
         XCTAssertNil(try messages[1].getMessageDetails().propertiesError)
+    }
+
+    /// Message 0x2000A4 in outlook2003unicode_deleted keeps its 10,000-byte PidTagBody in subnode 0x80BF, whose data tree is
+    /// an XBLOCK (0x15A, at 35,776) over two data blocks. With its cEnt set to 0x3102, the block claims 12,546
+    /// entries in its 24 bytes. Outlook 2003's Inbox Repair Tool says the XBLOCK has too many entries, reads them all,
+    /// and crashes (OutlookBugs.md). PstReader lists every message and reads the message's other values. Reading its
+    /// body throws.
+    func testXBlockWithTooManyEntries() throws {
+        var bytes = [UInt8](try getData(name: "outlook2003unicode_deleted"))
+        let original = try PstFile(data: Data(bytes))
+        XCTAssertEqual(35776, try XCTUnwrap(try original.nodeDatabase.block(BID(rawValue: 0x15A, type: .unicode))).offset)
+        // An XBLOCK is btype (1), cLevel (1), cEnt (2), lcbTotal (4) and its BIDs.
+        try patchUnicodeBlock(&bytes, original.nodeDatabase, BID(rawValue: 0x15A, type: .unicode), at: 3, [0x31])
+
+        let pst = try PstFile(data: Data(bytes))
+        let messages = try folder(nid: 0x8082, in: pst).getMessages()
+        XCTAssertEqual(try folder(nid: 0x8082, in: original).getMessages().map(\.nid.rawValue), messages.map(\.nid.rawValue))
+        let message = try XCTUnwrap(messages.first { $0.nid.rawValue == 0x2000A4 }).getMessageDetails()
+        XCTAssertNil(message.propertiesError)
+        XCTAssertEqual(try XCTUnwrap(try folder(nid: 0x8082, in: original).getMessages().first { $0.nid.rawValue == 0x2000A4 }).getMessageDetails().subject, message.subject)
+        XCTAssertThrowsError(try message.properties.getProperty(id: 0x1000))
+        XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains { $0.location == .subnode(NID(rawValue: 0x80BF), of: NID(rawValue: 0x2000A4)) })
+    }
+
+    /// Writes `new` into a Unicode block at `offset` and recomputes its CRC. A Unicode BLOCKTRAILER is cb (2),
+    /// wSig (2), dwCRC (4) and bid (8), at the end of the block's 64-byte units.
+    private func patchUnicodeBlock(_ bytes: inout [UInt8], _ ndb: NodeDatabase, _ bid: BID, at offset: Int, _ new: [UInt8]) throws {
+        let block = try XCTUnwrap(try ndb.block(bid))
+        let start = Int(block.offset)
+        bytes.replaceSubrange(start + offset ..< start + offset + new.count, with: new)
+        let crc = CRC32.compute(bytes[start ..< start + block.size])
+        let trailer = start + (block.size + 16 + 63) / 64 * 64 - 16
+        bytes.replaceSubrange(trailer + 4 ..< trailer + 8, with: withUnsafeBytes(of: crc.littleEndian, Array.init))
+    }
+
+    /// A Unicode row index record is dwRowID (4 bytes) then dwRowIndex (4). With the root folder's hierarchy table's
+    /// first record naming row 0x707D2F33, Outlook 2003's MSPST32 reads past an array of rows and crashes
+    /// (OutlookBugs.md). PstReader opens the file, and says why the root folder's subfolders can't be read.
+    func testRowIndexRecordPastTheRowMatrix() throws {
+        var bytes = [UInt8](try getData(name: "outlook2003unicode_empty"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let table = try TableContext(ndb, nid: NID(rawValue: 0x12D))
+        var header = DataStream(try table.heap.data(table.tcInfo.hidRowIndex))
+        let records = try table.heap.range(of: try BTHHEADER(dataStream: &header, type: .unicode).hidRoot).bytes
+        let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0x12D)))
+        try patchUnicodeBlock(&bytes, ndb, node.dataBid, at: records.lowerBound + 4, [0x33, 0x2F, 0x7D, 0x70])
+
+        let pst = try PstFile(data: Data(bytes))
+        let root = try pst.getRootFolder()
+        XCTAssertTrue(root.children.isEmpty)
+        guard case .invalidBlockNum? = root.subfoldersError as? PstReadError else {
+            return XCTFail("\(String(describing: root.subfoldersError))")
+        }
+        XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains { $0.location == .node(NID(rawValue: 0x12D)) })
     }
 
     // MARK: - Where Outlook versions differ (OutlookVersions.md)

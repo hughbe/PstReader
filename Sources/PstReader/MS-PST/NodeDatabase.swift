@@ -391,15 +391,15 @@ public final class NodeDatabase: @unchecked Sendable {
         lock.withLock { _ = checkedBlocks.insert(block.key) }
     }
     
-    /// Reads a node's data and subnode BTree blocks, so their trailers are checked. A node that doesn't exist
-    /// is left alone.
+    /// Reads a node's data blocks, so their trailers are checked. A node that doesn't exist is left alone. Its
+    /// subnode BTree isn't read: Outlook 97's, 2002's and 2003's MSPST32 open a file whose message store, root
+    /// folder or receive folder table has a bidSub that names no block, or a block that isn't a subnode block.
     func checkBlocks(nid: NID) throws {
         guard let node = try lookupNode(nid: nid) else {
             return
         }
 
         _ = try readBlocks(dataBid: node.dataBid)
-        _ = try readSubNodeBTree(bid: node.subDataBid)
     }
 
     /// [MS-PST] 2.2.2.8.1: a block's trailer ends its allocation, which is its data and trailer rounded up

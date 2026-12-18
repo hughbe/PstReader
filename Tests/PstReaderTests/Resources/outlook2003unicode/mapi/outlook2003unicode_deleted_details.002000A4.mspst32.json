@@ -1,0 +1,344 @@
+{
+ "properties": {
+  "001A001F": "IPM.Note",
+  "0037001F": "Details 4",
+  "003D001F": "",
+  "0E02001F": "",
+  "0E03001F": "",
+  "0E04001F": {
+   "bytes": 6604,
+   "sha256": "0ade4e9cd2683ce97744b36406f4c39904d4f4af0ba6f7e8d54b1ed21858cf8b"
+  },
+  "0E070003": 25,
+  "0E080003": 31954,
+  "0E090102": "0000000009000000000000408000484152484e5382800000",
+  "0E12000D": {
+   "type": "000D",
+   "raw": "0100000000000000"
+  },
+  "0E13000D": {
+   "type": "000D",
+   "raw": "0100000000000000"
+  },
+  "0E1B000B": true,
+  "0E1D001F": "Details 4",
+  "0E1F000B": false,
+  "0FF40003": 7,
+  "0FF70003": 1,
+  "0FF80102": "09000000000000408000484152484e53",
+  "0FF90102": "a4002000",
+  "0FFA0102": "09000000000000408000484152484e53",
+  "0FFB0102": "0000000038a1bb1005e5101aa1bb08002b2a56c200006d737073742e646c6c00000000004e495441f9bfb80100aa0037d96e0000000043003a005c00570049004e0044004f00570053005c00530041004d0050004c0045002e005000530054000000",
+  "0FFE0003": 5,
+  "0FFF0102": "0000000009000000000000408000484152484e53a4002000",
+  "1000001F": {
+   "bytes": 11552,
+   "sha256": "2d1941b2ee8356c1ef5ee9321ee4a7327329e7a4c007b94f69f242b8ef5698e2"
+  },
+  "1009000A": {
+   "error": "8004010F"
+  },
+  "1013000A": {
+   "error": "8004010F"
+  },
+  "30070040": 124649280018600000,
+  "30080040": 124649280018600000,
+  "300B0102": "10000000000000408000484152484e53",
+  "340D0003": 344061,
+  "340F0003": 344061,
+  "34140102": "4e495441f9bfb80100aa0037d96e0000"
+ },
+ "recipients": [
+  {
+   "0C150003": 1,
+   "0E0F000A": {
+    "error": "8004010F"
+   },
+   "0FF60102": "00000089",
+   "0FF9000A": {
+    "error": "8004010F"
+   },
+   "0FFE000A": {
+    "error": "8004010F"
+   },
+   "0FFF000A": {
+    "error": "8004010F"
+   },
+   "30000003": 137,
+   "3001001F": "Person 4.0 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "3002001F": "SMTP",
+   "3003001F": "person4.0@example.com",
+   "300B000A": {
+    "error": "8004010F"
+   },
+   "3900000A": {
+    "error": "8004010F"
+   },
+   "39FF000A": {
+    "error": "8004010F"
+   },
+   "3A40000A": {
+    "error": "8004010F"
+   }
+  },
+  {
+   "0C150003": 1,
+   "0E0F000A": {
+    "error": "8004010F"
+   },
+   "0FF60102": "0000008c",
+   "0FF9000A": {
+    "error": "8004010F"
+   },
+   "0FFE000A": {
+    "error": "8004010F"
+   },
+   "0FFF000A": {
+    "error": "8004010F"
+   },
+   "30000003": 140,
+   "3001001F": "Person 4.1 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "3002001F": "SMTP",
+   "3003001F": "person4.1@example.com",
+   "300B000A": {
+    "error": "8004010F"
+   },
+   "3900000A": {
+    "error": "8004010F"
+   },
+   "39FF000A": {
+    "error": "8004010F"
+   },
+   "3A40000A": {
+    "error": "8004010F"
+   }
+  },
+  {
+   "0C150003": 1,
+   "0E0F000A": {
+    "error": "8004010F"
+   },
+   "0FF60102": "0000008f",
+   "0FF9000A": {
+    "error": "8004010F"
+   },
+   "0FFE000A": {
+    "error": "8004010F"
+   },
+   "0FFF000A": {
+    "error": "8004010F"
+   },
+   "30000003": 143,
+   "3001001F": "Person 4.2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "3002001F": "SMTP",
+   "3003001F": "person4.2@example.com",
+   "300B000A": {
+    "error": "8004010F"
+   },
+   "3900000A": {
+    "error": "8004010F"
+   },
+   "39FF000A": {
+    "error": "8004010F"
+   },
+   "3A40000A": {
+    "error": "8004010F"
+   }
+  },
+  {
+   "0C150003": 1,
+   "0E0F000A": {
+    "error": "8004010F"
+   },
+   "0FF60102": "00000092",
+   "0FF9000A": {
+    "error": "8004010F"
+   },
+   "0FFE000A": {
+    "error": "8004010F"
+   },
+   "0FFF000A": {
+    "error": "8004010F"
+   },
+   "30000003": 146,
+   "3001001F": "Person 4.3 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "3002001F": "SMTP",
+   "3003001F": "person4.3@example.com",
+   "300B000A": {
+    "error": "8004010F"
+   },
+   "3900000A": {
+    "error": "8004010F"
+   },
+   "39FF000A": {
+    "error": "8004010F"
+   },
+   "3A40000A": {
+    "error": "8004010F"
+   }
+  },
+  {
+   "0C150003": 1,
+   "0E0F000A": {
+    "error": "8004010F"
+   },
+   "0FF60102": "00000095",
+   "0FF9000A": {
+    "error": "8004010F"
+   },
+   "0FFE000A": {
+    "error": "8004010F"
+   },
+   "0FFF000A": {
+    "error": "8004010F"
+   },
+   "30000003": 149,
+   "3001001F": "Person 4.4 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "3002001F": "SMTP",
+   "3003001F": "person4.4@example.com",
+   "300B000A": {
+    "error": "8004010F"
+   },
+   "3900000A": {
+    "error": "8004010F"
+   },
+   "39FF000A": {
+    "error": "8004010F"
+   },
+   "3A40000A": {
+    "error": "8004010F"
+   }
+  },
+  {
+   "0C150003": 1,
+   "0E0F000A": {
+    "error": "8004010F"
+   },
+   "0FF60102": "00000098",
+   "0FF9000A": {
+    "error": "8004010F"
+   },
+   "0FFE000A": {
+    "error": "8004010F"
+   },
+   "0FFF000A": {
+    "error": "8004010F"
+   },
+   "30000003": 152,
+   "3001001F": "Person 4.5 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "3002001F": "SMTP",
+   "3003001F": "person4.5@example.com",
+   "300B000A": {
+    "error": "8004010F"
+   },
+   "3900000A": {
+    "error": "8004010F"
+   },
+   "39FF000A": {
+    "error": "8004010F"
+   },
+   "3A40000A": {
+    "error": "8004010F"
+   }
+  },
+  {
+   "0C150003": 1,
+   "0E0F000A": {
+    "error": "8004010F"
+   },
+   "0FF60102": "0000009b",
+   "0FF9000A": {
+    "error": "8004010F"
+   },
+   "0FFE000A": {
+    "error": "8004010F"
+   },
+   "0FFF000A": {
+    "error": "8004010F"
+   },
+   "30000003": 155,
+   "3001001F": "Person 4.6 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "3002001F": "SMTP",
+   "3003001F": "person4.6@example.com",
+   "300B000A": {
+    "error": "8004010F"
+   },
+   "3900000A": {
+    "error": "8004010F"
+   },
+   "39FF000A": {
+    "error": "8004010F"
+   },
+   "3A40000A": {
+    "error": "8004010F"
+   }
+  },
+  {
+   "0C150003": 1,
+   "0E0F000A": {
+    "error": "8004010F"
+   },
+   "0FF60102": "0000009e",
+   "0FF9000A": {
+    "error": "8004010F"
+   },
+   "0FFE000A": {
+    "error": "8004010F"
+   },
+   "0FFF000A": {
+    "error": "8004010F"
+   },
+   "30000003": 158,
+   "3001001F": "Person 4.7 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "3002001F": "SMTP",
+   "3003001F": "person4.7@example.com",
+   "300B000A": {
+    "error": "8004010F"
+   },
+   "3900000A": {
+    "error": "8004010F"
+   },
+   "39FF000A": {
+    "error": "8004010F"
+   },
+   "3A40000A": {
+    "error": "8004010F"
+   }
+  }
+ ],
+ "attachments": [
+  {
+   "row": {
+    "0E200003": 6052,
+    "0E210003": 32933,
+    "0FF60102": "000080a5",
+    "0FF80102": "09000000000000408000484152484e53",
+    "0FF90102": "a5800000",
+    "0FFA0102": "09000000000000408000484152484e53",
+    "0FFB0102": "0000000038a1bb1005e5101aa1bb08002b2a56c200006d737073742e646c6c00000000004e495441f9bfb80100aa0037d96e0000000043003a005c00570049004e0044004f00570053005c00530041004d0050004c0045002e005000530054000000",
+    "0FFE0003": 7,
+    "3704001F": "file4.bin",
+    "37050003": 1,
+    "370B0003": -1
+   },
+   "properties": {
+    "0E200003": 6052,
+    "0E210003": 32933,
+    "0FF70003": 1,
+    "0FF80102": "09000000000000408000484152484e53",
+    "0FF90102": "a5800000",
+    "0FFA0102": "09000000000000408000484152484e53",
+    "0FFB0102": "0000000038a1bb1005e5101aa1bb08002b2a56c200006d737073742e646c6c00000000004e495441f9bfb80100aa0037d96e0000000043003a005c00570049004e0044004f00570053005c00530041004d0050004c0045002e005000530054000000",
+    "0FFE0003": 7,
+    "37010102": {
+     "bytes": 6004,
+     "sha256": "15fafd6582591ce859afdb52d46fedc275f5fbb59a32b4d9852f668044da972f"
+    },
+    "3704001F": "file4.bin",
+    "37050003": 1,
+    "3707001F": "file4.bin",
+    "370B0003": -1
+   }
+  }
+ ]
+}

@@ -15,8 +15,12 @@ import XCTest
 /// from Outlook 97, and 5.5.2175.1 from Outlook 98. Tools/Outlook/generate.py says how each was made; these tests check
 /// PstReader reads back exactly what it wrote.
 final class OutlookTests: XCTestCase {
-    /// The versions whose samples are in Resources/outlook<version>.
-    static let versions = ["97", "98", "2000", "2002"]
+    /// The versions whose samples are in Resources/outlook<version>. Outlook 2003's are in two sets: ANSI files, and
+    /// Unicode files (2003unicode).
+    static let versions = ["97", "98", "2000", "2002", "2003", "2003unicode"]
+
+    /// The versions that have the unicode_values sample: those whose MSPST32 accepts PT_UNICODE values.
+    static let unicodeValuesVersions = ["2002", "2003", "2003unicode"]
 
     /// 1 January 1997, 12:00 UTC.
     private static let noon1997 = Date(timeIntervalSince1970: 852_120_000)
@@ -39,12 +43,13 @@ final class OutlookTests: XCTestCase {
 
     // MARK: - The store
 
-    func testEveryFileIsAnAnsiPstWithMspst32sDefaultFolders() throws {
+    func testEveryFileHasItsFormatAndMspst32sDefaultFolders() throws {
         for version in OutlookTests.versions {
             for recipe in ["empty", "encryption_none", "encryption_compressible", "encryption_high", "folders",
                            "property_types", "value_sizes", "many_messages", "recipients", "attachments",
                            "named_properties", "deleted", "deleted_details"] + (version == "97" ? ["huge_attachment"] : []) {
                 let pst = try open(recipe, version)
+                XCTAssertEqual(version.hasSuffix("unicode") ? .unicode : .ansi, pst.nodeDatabase.type, "Outlook \(version) \(recipe)")
                 XCTAssertFalse(pst.isPasswordProtected, "Outlook \(version) \(recipe)")
                 let top = try folder(pst)
                 for name in ["Deleted Items", "Inbox", "Outbox", "Sent Items"] {
@@ -55,16 +60,31 @@ final class OutlookTests: XCTestCase {
         }
     }
 
-    /// Outlook 2002's MSPST32 accepts PT_UNICODE values in an ANSI file, which earlier versions refuse, and stores them
-    /// as PT_STRING8 in the system's code page, Windows-1252 here, with "?" for each character it can't represent.
+    /// Outlook 2002's and 2003's MSPST32 accept PT_UNICODE values in an ANSI file, which earlier versions refuse, and
+    /// store them as PT_STRING8 in the system's code page, Windows-1252 here. A character the code page lacks becomes a
+    /// similar one where Windows has one (Ω becomes O in the body), and otherwise "?".
     func testOutlook2002StoresUnicodeValuesAsAnsi() throws {
-        let pst = try open("unicode_values", "2002")
-        XCTAssertEqual(.ansi, pst.nodeDatabase.type)
+        for version in ["2002", "2003"] {
+            let pst = try open("unicode_values", version)
+            XCTAssertEqual(.ansi, pst.nodeDatabase.type, version)
+            let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
+            XCTAssertEqual("Grüße ?? ?", message.subject, version)
+            XCTAssertEqual("Body O", message.body, version)
+            let records = try PropertyContext.read(pst.nodeDatabase, nid: message.nid).records
+            XCTAssertEqual([.string8, .string8], records.filter { [0x0037, 0x1000].contains($0.wPropId) }.map(\.wPropType),
+                           version)
+        }
+    }
+
+    /// In a Unicode file, Outlook 2003 stores PT_UNICODE values as they are.
+    func testOutlook2003StoresUnicodeValuesInAUnicodeFile() throws {
+        let pst = try open("unicode_values", "2003unicode")
+        XCTAssertEqual(.unicode, pst.nodeDatabase.type)
         let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
-        XCTAssertEqual("Grüße ?? ?", message.subject)
-        XCTAssertEqual("Body ?", message.body)
+        XCTAssertEqual("Grüße 日本 ✓", message.subject)
+        XCTAssertEqual("Body Ω", message.body)
         let records = try PropertyContext.read(pst.nodeDatabase, nid: message.nid).records
-        XCTAssertEqual([.string8, .string8], records.filter { [0x0037, 0x1000].contains($0.wPropId) }.map(\.wPropType))
+        XCTAssertEqual([.string, .string], records.filter { [0x0037, 0x1000].contains($0.wPropId) }.map(\.wPropType))
     }
 
     func testEmptyStore() throws {
@@ -87,7 +107,8 @@ final class OutlookTests: XCTestCase {
         for version in OutlookTests.versions {
             for (recipe, method) in [("encryption_none", 0), ("encryption_compressible", 1), ("encryption_high", 2)] {
                 let data = try getData(name: "outlook\(version)_\(recipe)")
-                XCTAssertEqual(UInt8(method), data[0x1CD], "Outlook \(version) \(recipe)")
+                // bCryptMethod is at 0x1CD in an ANSI header and 0x201 in a Unicode one.
+                XCTAssertEqual(UInt8(method), data[version.hasSuffix("unicode") ? 0x201 : 0x1CD], "Outlook \(version) \(recipe)")
 
                 let pst = try PstFile(data: data)
                 let encrypted = try folder(pst, "Encrypted")

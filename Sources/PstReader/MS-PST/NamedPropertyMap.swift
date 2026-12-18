@@ -59,6 +59,9 @@ public struct NamedPropertyMap: Sendable {
     /// The node the map is in.
     public static let nid = NID.SpecialInternal.nameToIdMap
 
+    /// The bucket counts Outlook 2003's MSPST32 accepts.
+    static let bucketCounts: ClosedRange<Int32> = 1 ... 0x1000
+
     private let byName: [NamedProperty: Int]
 
     init(ndb: NDB) throws {
@@ -85,9 +88,9 @@ public struct NamedPropertyMap: Sendable {
         let stringStream = try properties.getProperty(id: PstPropertyId.tagNameidStreamString.rawValue) as? Data
 
         /// [MS-PST] 2.4.7.5: implementations MUST consult PidTagNameidBucketCount. MSPST32 can't look up any name,
-        /// either way, when it's 0. More than 0x7000 buckets would need property IDs of named properties.
+        /// either way, when it's 0, and Outlook 2003's refuses a file whose bucket count isn't from 1 to 0x1000.
         let bucketCount = try properties.getProperty(id: PstPropertyId.tagNameidBucketCount.rawValue) as? Int32
-        let validCount = bucketCount.flatMap { $0 > 0 && $0 <= 0x7000 ? Int($0) : nil }
+        let validCount = bucketCount.flatMap { NamedPropertyMap.bucketCounts.contains($0) ? Int($0) : nil }
         if validCount == nil {
             try ndb.recover(.invalidNamedProperty(.invalidBucketCount(bucketCount)), by: .ignored)
         }
@@ -298,8 +301,9 @@ public enum NamedPropertyProblem: Error, Hashable, Sendable {
     /// A string name's length is odd, so it isn't UTF-16 ([MS-PST] 2.4.7.4). Only `.recover` reads it, as MSPST32
     /// does, with the next byte as its last character's high byte.
     case oddStringLength(offset: UInt32, length: UInt32)
-    /// PidTagNameidBucketCount isn't stored, or isn't from 1 to 0x7000, so names can't be hashed
-    /// ([MS-PST] 2.4.7.5). MSPST32 can't look up any name, either way, when it's 0. Only `.recover` reads the map.
+    /// PidTagNameidBucketCount isn't stored, or isn't from 1 to 0x1000, so names can't be hashed
+    /// ([MS-PST] 2.4.7.5). MSPST32 can't look up any name, either way, when it's 0, and Outlook 2003's refuses the
+    /// file. Only `.recover` opens it, and names are then found by searching the Entry Stream.
     case invalidBucketCount(Int32?)
     /// The Entry Stream or GUID Stream isn't a whole number of records ([MS-PST] 2.4.7.2, 2.4.7.3).
     case partialRecord(stream: UInt16, size: Int)

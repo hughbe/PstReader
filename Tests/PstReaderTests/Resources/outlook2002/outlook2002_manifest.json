@@ -92,9 +92,9 @@
   },
   "outlook2002_unicode_values.pst": {
     "recipe": "unicode_values",
-    "description": "PT_UNICODE values, which Outlook 2002's MSPST32 accepts in an ANSI file and stores as PT_STRING8, in the system's code page, with \"?\" for each character it can't represent. Earlier versions refuse them.",
+    "description": "PT_UNICODE values, which Outlook 2002's and 2003's MSPST32 accept in an ANSI file and store as PT_STRING8, in the system's code page, with a similar character or \"?\" for each character it can't represent. Earlier versions refuse them. A Unicode file stores them as they are.",
     "bytes": 32768,
-    "sha256": "3801cee73819670cd0afdc43aae08ff1a5475587a91bfc821ee6b58d21cd9b3f",
+    "sha256": "aa074ee58bea80febe011cd88fd13244f5864bb55982f0afc3ca620ee4aa9e1a",
     "writer": "MSPST32.DLL 10.0.2623 (Outlook 2002), in WindowsHarness"
   },
   "outlook2002_value_sizes.pst": {

@@ -208,7 +208,10 @@ private struct Verifier {
             if b.isEmpty {
                 return value.isEmpty
             }
-            if String(bytes: b, encoding: .utf16LittleEndian) == value {
+            // MAPI passes a string NUL-terminated, so its value ends at the first NUL code unit.
+            let units = stride(from: 0, to: b.count - 1, by: 2).map { UInt16(b[$0]) | UInt16(b[$0 + 1]) << 8 }
+            let end = units.firstIndex(of: 0).map { $0 * 2 } ?? b.count
+            if String(bytes: b[..<end], encoding: .utf16LittleEndian) == value {
                 return true
             }
             return LTP.decodeString8(b, codePage: codePage.map { UInt32(bitPattern: $0) }) == value
