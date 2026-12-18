@@ -128,6 +128,16 @@ They don't read the hash buckets (`0x1000` and up) as they log on, so they open 
 
 PstReader refuses these files, as Outlook 2003 and 2007 do, with `missingProperty` or `invalidNamedProperty(.invalidBucketCount)`, or the error it found reading the map, and `.recover` opens them. `FileCheck` reports each of these. `StructureDamageTests.testNameToIdMapIsReadWhenOpening` checks this, and `versions.py`'s `nameid_*` cases check each version.
 
+### The All Messages search folder
+
+Outlook 2007 adds the All Messages search folder (`0x723`) to every file it opens. Its contents table (`0x730`) has a row for every message in the file, with copies of 49 of its properties. Outlook 2007's Inbox Repair Tool requires each row to match its message, and logs "GUST TC contents were updated to be consistant with message PCs" when one doesn't.
+
+Outlook 2007's MSPST32 updates a row in idle time, from its client's message loop, after the message changes. With `outlook2007_attachments.pst`'s message given a new subject and body through MAPI, the row matched the message when the message loop had run before the store was closed. When it hadn't, the row kept the old `PidTagSubject`, `PidTagMessageSize`, `PidTagChangeKey` and `PidTagLastModificationTime`, and the search management queue (`0x1E1`) held a SUD of type `0x0002` (`SUDT_MSG_MOD`, [MS-PST] 2.4.8.1.1) naming the Inbox (`0x8082`) and the message. That SUD is the update still to be done.
+
+`hughbe_Outlook.pst`, which Outlook wrote and no other program changed, doesn't follow this. Its row for the message in Drafts (`0x200084`) gives a `PidTagMessageSize` 48 bytes smaller than the message's own, and its search management queue is empty. Outlook 2007's Inbox Repair Tool also reports that the Drafts folder's contents table doesn't match the message. Which version of Outlook wrote the file isn't known. In `aspose_Outlook.pst`, 9 rows are out of date and the queue is empty, but most of those messages give a `PidTagLastModificationTime` in 2013 and their rows one in 2011, so another program, most likely Aspose.Email, changed them.
+
+`FileCheck` doesn't compare All Messages' rows with their messages, since `hughbe_Outlook.pst` would break that rule even allowing for the queue.
+
 ### PidTagStoreState when the search folders can't be read
 
 Outlook 97's to 2003's MSPST32 give the store's `PidTagStoreState` as 0 for the samples they write, whose search activity list is empty, and as `STORE_HAS_SEARCHES` (`0x01000000`, [MS-OXCSTOR] 2.2.1.5.2) for `hughbe/Personal Folders.pst`, whose list names two search folders. Those folders' contents tables share one table context (NIDs `0x2230` and `0x80030`). With that table's `hnidRows` naming a subnode it doesn't have, neither folder's contents can be read. Outlook 97 and 98 then give `PidTagStoreState` as 0, and Outlook 2000, 2002 and 2003 give `STORE_HAS_SEARCHES`, as for the undamaged file. Outlook 2007 refuses the file, with `MAPI_E_EXTENDED_ERROR`. It gives `STORE_HAS_SEARCHES` for its own samples, which all have the All Messages search folder.
