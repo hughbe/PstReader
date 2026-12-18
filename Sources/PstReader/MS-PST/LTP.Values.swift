@@ -6,6 +6,7 @@
 
 import DataStream
 import Foundation
+import MAPI
 
 internal extension LTP {
     /// PidTagMessageCodepage: the code page of a message's PtypString8 values.
@@ -22,29 +23,19 @@ internal extension LTP {
 
     /// Decodes a PtypString8 value. [MS-PST] 2.5: in an ANSI PST, string properties are stored in the
     /// ANSI code page. That is the message's PidTagMessageCodepage when it has one; otherwise the
-    /// writer's system code page, which the file doesn't record, so Windows-1252 is assumed. Latin-1
-    /// is the last resort because it accepts every byte, so text is never dropped.
+    /// writer's system code page, which the file doesn't record, so Windows-1252 is assumed. SwiftMAPI's
+    /// `String8` decodes it, as MsgReader does, so a value reads the same from a .pst and a .msg file.
     ///
     /// MAPI gives a string value as a NUL-terminated string, so the value ends at its first NUL, as MSPST32
     /// gives it. No ANSI code page has a 0 trail byte, so the first 0 is a NUL in each.
     static func decodeString8(_ bytes: [UInt8], codePage: UInt32?) -> String {
-        let bytes = bytes.firstIndex(of: 0).map { Array(bytes[..<$0]) } ?? bytes
-        if let codePage = codePage, let string = CodePage.decode(bytes, codePage: codePage) {
-            return string
-        }
-
-        return CodePage.windows1252(bytes) ?? CodePage.latin1(bytes)
+        return String8(bytes: Data(bytes), codePage: codePage ?? String8.defaultCodePage).string
     }
 
-    /// Decodes a PtypString value, in UTF-16LE. It ends at its first NUL, as MSPST32 gives it.
+    /// Decodes a PtypString value, in UTF-16LE, with SwiftMAPI as MsgReader does. It ends at its first NUL, as MSPST32
+    /// gives it, and an unpaired surrogate is U+FFFD.
     static func decodeString(_ dataStream: inout DataStream, count: Int) throws -> String {
-        let bytes = try dataStream.readBytes(count: count)
-        var end = bytes.count
-        for index in stride(from: 0, to: bytes.count - 1, by: 2) where bytes[index] == 0 && bytes[index + 1] == 0 {
-            end = index
-            break
-        }
-        return String(bytes: bytes[..<end], encoding: .utf16LittleEndian) ?? ""
+        return String(ptypString: try dataStream.readData(count: count))
     }
 
     /// [MS-PST] 2.3.3.4.2: a variable-size multi-valued property is a ulCount, ulCount offsets

@@ -24,9 +24,4 @@ long cpstreader_inflate(const void *source, size_t sourceCount, void *destinatio
 /// to `destination`, which may be `source`. On ARM it looks up 16 bytes at a time with NEON's table instructions.
 void cpstreader_substitute(const uint8_t *table, const uint8_t *source, uint8_t *destination, size_t count);
 
-/// Linux only: converts `count` bytes of text in `encoding`, an iconv encoding name such as "CP1251", to UTF-8 in
-/// `destination`. Returns the number of bytes written; -1 if the text isn't valid in that encoding, -2 if iconv doesn't
-/// know the encoding, or -3 if `capacity` is too small.
-long cpstreader_iconv_to_utf8(const char *encoding, const void *source, size_t count, void *destination, size_t capacity);
-
 #endif
