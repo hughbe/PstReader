@@ -5,7 +5,9 @@
 //  Created by Hugh Bellamy on 14/12/2026.
 //
 
+import DataStream
 import Foundation
+import MAPI
 @testable import PstReader
 import XCTest
 
@@ -69,5 +71,41 @@ final class CodePageTests: XCTestCase {
         XCTAssertNil(CodePage.decode([0xC3], codePage: 65001))
         XCTAssertNil(CodePage.decode([0xE9], codePage: 4_000_000))
         XCTAssertEqual("\u{E9}", LTP.decodeString8([0xE9], codePage: 4_000_000))
+    }
+
+    /// MAPI gives a string value as a NUL-terminated string, so MSPST32 gives each value up to its first NUL.
+    func testStringValuesEndAtTheirFirstNul() throws {
+        XCTAssertEqual("Del", LTP.decodeString8(Array("Del\0ted Items".utf8), codePage: nil))
+        XCTAssertEqual("Deleted Item", LTP.decodeString8(Array("Deleted Item\0".utf8), codePage: nil))
+        XCTAssertEqual("", LTP.decodeString8([0, 0x41], codePage: 1252))
+        XCTAssertEqual("\u{65E5}", LTP.decodeString8([0x93, 0xFA, 0, 0x41], codePage: 932))
+
+        func unicode(_ bytes: [UInt8]) throws -> String {
+            var stream = DataStream(bytes)
+            return try LTP.decodeString(&stream, count: bytes.count)
+        }
+        XCTAssertEqual("Del", try unicode(Array("Del\0ted Items".utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })))
+        XCTAssertEqual("Items", try unicode(Array("Items".utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })))
+        // A 0 byte that is half of a code unit isn't a NUL.
+        XCTAssertEqual("\u{0100}A", try unicode([0x00, 0x01, 0x41, 0x00]))
+    }
+
+    /// A folder's PidTagDisplayName with a NUL after "Del" is "Del", as Outlook 97's, 2002's and 2003's MSPST32
+    /// give such a value.
+    func testStringValueWithNulInFile() throws {
+        var bytes = [UInt8](try getData(name: "outlook2003_encryption_none"))
+        let file = try PstFile(data: Data(bytes))
+        let folder = try file.getFolder(nid: NID(rawValue: 0x8042))
+        let span = try XCTUnwrap(try folder.properties.location(id: 0x3001)?.spans.first)
+        let block = try XCTUnwrap(try file.nodeDatabase.block(span.bid))
+        let start = Int(block.offset)
+        bytes[start + span.range.lowerBound + 3] = 0
+        // An ANSI BLOCKTRAILER's dwCRC is at 8, in the last 12 bytes of the block's 64-byte units.
+        let trailer = start + (block.size + 12 + 63) / 64 * 64 - 12
+        let crc = CRC32.compute(bytes[start ..< start + block.size])
+        bytes.replaceSubrange(trailer + 8 ..< trailer + 12, with: withUnsafeBytes(of: crc.littleEndian, Array.init))
+
+        let patched = try PstFile(data: Data(bytes)).getFolder(nid: NID(rawValue: 0x8042))
+        XCTAssertEqual(try patched.properties.getProperty(id: 0x3001) as? String, "Del")
     }
 }

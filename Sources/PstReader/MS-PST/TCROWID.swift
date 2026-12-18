@@ -32,6 +32,11 @@ public struct TCROWID: BTH, CustomDebugStringConvertible, Sendable {
     public let dwRowID: NID
     public let dwRowIndex: UInt32
 
+    init(dwRowID: NID, dwRowIndex: UInt32) {
+        self.dwRowID = dwRowID
+        self.dwRowIndex = dwRowIndex
+    }
+
     init(dataStream: inout DataStream, type: PstFileType) throws {
         /// dwRowID (4 bytes): This is the 32-bit primary key value that uniquely identifies a row in the Row Matrix.
         self.dwRowID = try NID(dataStream: &dataStream)

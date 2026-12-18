@@ -5,6 +5,7 @@ detail). `signature` coarsens one, to group the copies that differ in the same w
 how MSPST32's reading of a damaged copy differs from its reading of the undamaged file.
 """
 import json
+import math
 import re
 
 
@@ -12,20 +13,36 @@ def ft_from_apptime(d):
     return round(((d - 25569) * 86400 + 11644473600) * 10_000_000)
 
 
+def nonfinite(value):
+    """How pstbench writes a NaN or an infinity, which JSON can't hold as a number: "nan", "inf" or "-inf"."""
+    return "nan" if math.isnan(value) else "inf" if value > 0 else "-inf"
+
+
+def close(ours, ref, tolerance):
+    """Whether two numbers are within a tolerance, or are the same NaN or infinity."""
+    if isinstance(ref, float) and not math.isfinite(ref):
+        return ours == nonfinite(ref)
+    return isinstance(ours, (int, float)) and not isinstance(ours, bool) and abs(ours - ref) <= tolerance
+
+
 def same(kind, ref, ours):
     """Whether PstReader's value is MSPST32's, given the value's MAPI type, allowing for how each is encoded."""
     if kind == "000D":
         return True
+    if kind[0] == "1" and kind[1:] in ("002", "003", "004", "005", "006", "007", "014", "040") and isinstance(ref, list):
+        return isinstance(ours, list) and len(ours) == len(ref) and all(same("0" + kind[1:], r, o) for r, o in zip(ref, ours))
     if kind == "0040":
-        return isinstance(ours, dict) and "date" in ours and abs(ours["date"] - ref) <= 100
-    if kind == "1040":
-        return isinstance(ours, list) and len(ours) == len(ref) and all(isinstance(o, dict) and abs(o.get("date", 0) - r) <= 100 for o, r in zip(ours, ref))
+        # Times past Int64's range, from damaged values, are given as doubles, to the nearest 2048 ticks.
+        return isinstance(ours, dict) and close(ours.get("date"), ref, max(100, abs(ref) * 1e-15))
     if kind == "0007":
-        return isinstance(ours, dict) and "date" in ours and abs(ours["date"] - ft_from_apptime(ref)) <= 10_000
+        if isinstance(ref, float) and not math.isfinite(ref):
+            return isinstance(ours, dict) and ours.get("date") == nonfinite(ref)
+        ticks = ft_from_apptime(ref)
+        return isinstance(ours, dict) and close(ours.get("date"), ticks, max(10_000, abs(ticks) * 1e-15))
     if kind == "0006":
         return isinstance(ours, (int, float)) and abs(ours - ref / 10000) < 1e-6
     if kind in ("0004", "0005"):
-        return isinstance(ours, (int, float)) and not isinstance(ours, bool) and abs(ours - ref) <= 1e-6 * max(1, abs(ref))
+        return close(ours, ref, 1e-6 * max(1, abs(ref)) if math.isfinite(ref) else 0)
     if kind == "000B":
         return ours is ref
     if kind in ("0102", "001E") and isinstance(ours, str) and isinstance(ref, str):

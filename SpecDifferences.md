@@ -10,7 +10,7 @@ MS-PST 2.2.2.6 says implementations SHOULD NOT modify `dwReserved1` and `dwReser
 
 Outlook uses them as a mark that the file is open, and has since Outlook 97. MSPST32 writes two nonzero values there when it opens a file, and zeros when it closes it. A file that still has them set was copied while Outlook had it open, or Outlook stopped without closing it. 23 of the 120 sample PSTs and OSTs are marked, from Outlook 97 files to Outlook 2013 OSTs. So is the example header in MS-PST section 3.1, with `0x0000075C` and `0x0B997BD0`.
 
-Notes 9 and 10 warn that changing the values can stop Outlook reading the file. A stale mark doesn't stop Outlook 97, 98, 2000 or 2002: they open the file as any other, write their own values, and clear them on closing. In files they write, `dwReserved1` is `0x58` and `dwReserved2` changes with each open.
+Notes 9 and 10 warn that changing the values can stop Outlook reading the file. A stale mark doesn't stop Outlook 97, 98, 2000 or 2002: they open the file as any other, write their own values, and clear them on closing. In files they write, `dwReserved1` is `0x58` and `dwReserved2` changes with each open. Outlook 2003's MSPST32 writes `0x40` in `dwReserved1`. If a client still holds the store, or a folder, message or table opened from it, when MAPI shuts down, Outlook 2003 closes the store without clearing the mark.
 
 PstReader ignores the mark when it reads a file. `FileCheck` reports it as `markedOpen`.
 
@@ -33,13 +33,17 @@ It leaves the 16 bytes in the file:
 
 An ANSI file has them at offset `0x200`, just after its 512-byte header. A Unicode file has them at `0x238`, the first multiple of 8 after its 564-byte header. MS-PST describes nothing between the header and the first AMap, at `0x4400`. In Outlook 97's `MSPST32.DLL` the check is the code around RVA `0x21400`, and the list is added to at RVA `0x21050`.
 
-19 of the sample files have a token, ANSI and Unicode. The `password` samples in `Resources/outlook97`, `outlook98`, `outlook2000` and `outlook2002` have one because setting the password reopens the file while MAPI still has it open, so their tick count, address and handle come from the machine that made them. PstReader doesn't read the token.
+19 of the sample files have a token, ANSI and Unicode. The `password` samples in `Resources/outlook97`, `outlook98`, `outlook2000` and `outlook2002` have one because setting the password reopens the file while MAPI still has it open, so their tick count, address and handle come from the machine that made them. Outlook 2003's `password` samples have no token. PstReader doesn't read the token.
 
 ## The node database
 
 ### A BID's reserved bit
 
 MS-PST 2.2.2.2 says writers MUST set a BID's reserved bit to zero, and its note 4 says Outlook 2003 to 2013 use the bit "for implementation-specific data". Outlook 97, 98, 2000 and 2002 set it in some of the BIDs that XBLOCKs, XXBLOCKs and SLBLOCKs hold, and in page BIDs, which they count up one at a time. They never set it in an NBT entry, a BBT entry or a block trailer. MSPST32 ignores the bit in an NBT entry's `bidData`, but can't find a block whose BBT key has it set, and neither can PstReader. `FileCheck` checks only the three places Outlook never sets it.
+
+### Padding in NBT and BBT entries
+
+MS-PST 2.2.2.7.7.3 and 2.2.2.7.7.4 say a Unicode BBT entry's and NBT entry's `dwPadding` MUST be zero. Outlook 2003's MSPST32 writes other values there, in every sample file it made, and so do the other writers of nearly every Unicode file in the test resources. PstReader ignores `dwPadding`, and `FileCheck` doesn't check it. MS-PST 2.2.2.7.7.4 also says an NBT entry's NID is a 4-byte NID extended to 8 bytes, and every Unicode file in the test resources has zeros in those 4 bytes, so `FileCheck` reports an NBT entry or intermediate page key that doesn't.
 
 ### A page trailer's BID
 
@@ -78,6 +82,12 @@ None of the 120 PSTs and OSTs in `Tests/PstReaderTests/Resources` has one in a p
 - MS-PST 2.4.5.3 says every message has a recipient table, but Outlook writes none for a message without recipients.
 - Outlook leaves a contents table column for a named property ID its Name-to-ID-Map doesn't have, with no value in any row, as in `Outlook98Backup.pst` and the EDRM Enron `sample.pst`.
 - MS-PST's lists of a table's columns include ones Outlook 2000 and 2003 added, such as the replication columns (`0x0E30`, `0x0E33`, `0x0E34`, `0x0E38`) and a hierarchy table's `PidTagContainerClass`. Files from Outlook 97 to 2002 don't have them.
+- MS-PST 2.4.3.1 doesn't list `PidTagPstPassword` among the message store's required properties, and 2.4.3.3 describes it only for a file with a password. MSPST32 refuses a PST whose message store doesn't store it as a `PtypInteger32`: logon fails with `MAPI_E_LOGON_FAILED`. Every PST in the test resources stores it, as 0 when there's no password. `versions.py`'s `no_password` checks each version.
+- MS-PST 2.4.1 lists the receive folder table (NID `0x62B`) among the nodes every PST has, but doesn't say which columns it has. MSPST32 refuses a PST whose receive folder table doesn't have `PidTagMessageClass` with the file's string type (`0x001A001E` in an ANSI file, `0x001A001F` in a Unicode one) and the column `0x66050003`, with `MAPI_E_EXTENDED_ERROR`. It doesn't check `PidTagLtpRowId`'s or `PidTagLtpRowVer`'s type. `versions.py`'s `receive_folder_column` checks each version.
+- MSPST32 reads the properties MS-PST 2.4.4.1.1, 2.4.5.1.1 and 2.4.6.2.1 require with the types MS-PST gives them, and gives `MAPI_E_NOT_FOUND` for one stored with another type ([OutlookVersions.md](OutlookVersions.md#a-property-stored-with-another-type)).
+- MS-PST 2.4.8.6.2.1 requires a search contents table to have `PidTagExchangeRemoteHeader` (`0x0E2A`) and `PidTagLastModificationTime` (`0x3008`). Outlook's from 97 to 2003 have neither.
+- Outlook leaves a search folder's `PidTagContentCount` and `PidTagContentUnreadCount`, and its search contents table's rows, out of date: `hughbe_Outlook.pst` and Aspose.Email's `aspose_Outlook.pst` have rows whose message size and flags differ from the message's. MS-PST 2.4.8.6 doesn't say how a search folder is kept up to date.
+- MS-PST 2.4.1 and 2.4.8.4 describe the search activity list and search domain object as lists of folders' NIDs, but Outlook's name folders that aren't in the file. Its search management queues hold SUDs of type `0x0012`, which MS-PST 2.4.8.1.1 doesn't list, and its search gatherer queues hold items that aren't the 20-byte SUDs 2.4.8.5.1 describes.
 - MSPST32 calculates some properties differently from MS-PST 2.5. The README's [calculated properties](README.md#calculated-properties) section lists them, and which one PstReader follows.
 
 [MS-PST]: https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-pst/141923d5-15ab-4ef1-a524-6dce75aae546

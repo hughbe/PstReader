@@ -17,10 +17,16 @@ internal protocol PropertySource: AnyObject, Sendable {
     func value(id: UInt16) throws -> Any?
     /// Where a stored property's value is in the file, or nil if the property isn't stored there.
     func location(id: UInt16) throws -> ValueLocation?
+    /// The type a stored property's record gives it, or nil if it isn't stored or the source has no types.
+    func storedType(id: UInt16) -> UInt16?
 }
 
 extension PropertySource {
     func location(id: UInt16) throws -> ValueLocation? {
+        return nil
+    }
+
+    func storedType(id: UInt16) -> UInt16? {
         return nil
     }
 }
@@ -137,6 +143,12 @@ public final class PropertiesReader: @unchecked Sendable {
     /// Whether the property is present, without reading it.
     public func hasProperty(id: UInt16) -> Bool {
         return overrides[id] != nil || source.contains(id: id) || unlistedFactories[id] != nil
+    }
+
+    /// The type a stored property is stored with, without reading its value: nil if the property isn't stored,
+    /// or if its source, such as a table row, doesn't record one for each property.
+    internal func storedType(id: UInt16) -> UInt16? {
+        return source.storedType(id: id)
     }
 
     /// Returns a reader with these properties plus `overrides`, which replace any property with the

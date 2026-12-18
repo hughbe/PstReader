@@ -51,7 +51,13 @@ public enum PstReadError: Error, Hashable, Sendable {
     case invalidRowOffset(rowOffset: Int)
     case invalidPropertySize(expected: UInt8, actual: UInt8)
     
+    /// A property is missing, or stored with a type other than the one Outlook's MSPST32 requires, such as the
+    /// message store's PidTagPstPassword, which must be a PtypInteger32, or the Name-to-ID-Map's bucket count and
+    /// streams, which Outlook 2003's requires.
     case missingProperty(property: PstPropertyId)
+    /// A table doesn't have a column Outlook's MSPST32 requires, with the type it requires: the receive folder
+    /// table's PidTagMessageClass, as the file's string type, and its column `0x66050003`.
+    case missingColumn(nid: UInt32, tag: UInt32)
     /// A named property's name can't be read from the Name-to-ID-Map ([MS-PST] 2.4.7).
     case invalidNamedProperty(NamedPropertyProblem)
     

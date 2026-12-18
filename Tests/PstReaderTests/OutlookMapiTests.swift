@@ -27,33 +27,40 @@ final class OutlookMapiTests: XCTestCase {
 
     /// Properties MSPST32 lists that PstReader doesn't, by object kind.
     static let onlyMspst32: [Kind: Set<UInt16>] = [
-        // PidTagAccess, PidTagAccessLevel and PidTagStoreSupportMask describe what the open session may do, not
-        // the file. PidTagStoreEntryId and the store's PidTagEntryId hold the path MSPST32 opened the file from:
-        // PstReader gives them only if the message store's PC stores its EntryID ([MS-PST] 2.5.3.1.1 SPGET_STOREEID).
-        .store: [0x0FF7, 0x0FFB, 0x0FFF, 0x340D],
-        .folder: [0x0FF4, 0x0FF7, 0x0FFB, 0x340D],
-        .message: [0x0FF4, 0x0FF7, 0x0FFB, 0x340D],
+        // PidTagAccess, PidTagAccessLevel, PidTagStoreSupportMask and Outlook 2003's PidTagStoreUnicodeMask describe
+        // what the open session may do, not the file. PidTagStoreEntryId and the store's PidTagEntryId hold the path
+        // MSPST32 opened the file from: PstReader gives them only if the message store's PC stores its EntryID
+        // ([MS-PST] 2.5.3.1.1 SPGET_STOREEID).
+        .store: [0x0FF7, 0x0FFB, 0x0FFF, 0x340D, 0x340F],
+        .folder: [0x0FF4, 0x0FF7, 0x0FFB, 0x340D, 0x340F],
+        .message: [0x0FF4, 0x0FF7, 0x0FFB, 0x340D, 0x340F],
         .attachment: [0x0FF7, 0x0FFB],
         .recipient: [],
     ]
 
     /// Stored properties MSPST32 hides that PstReader lists, as it lists every stored property: the store's
-    /// PidTagPstPassword (0x67FF), and a message's properties in the provider's own range (0x6600 to 0x67FF).
+    /// PidTagPstPassword (0x67FF) and PidTagPstLrNoRestrictions (0x6633, which Outlook 2003 writes), and a
+    /// message's properties in the provider's own range (0x6600 to 0x67FF).
     static func isStoredOnlyInPstReader(_ kind: Kind, _ id: UInt16, _ properties: PropertiesReader) -> Bool {
-        let range: ClosedRange<UInt16>
+        let hidden: Bool
         switch kind {
-        case .store: range = 0x67FF...0x67FF
-        case .message: range = 0x6600...0x67FF
+        case .store: hidden = id == 0x6633 || id == 0x67FF
+        case .message: hidden = (0x6600...0x67FF).contains(id)
         default: return false
         }
-        return range.contains(id) && !properties.isCalculated(id: id) && properties.propertyIds.contains(id)
+        return hidden && !properties.isCalculated(id: id) && properties.propertyIds.contains(id)
     }
 
-    /// A property PstReader lists that an earlier version's MSPST32 doesn't: Outlook 97's to 2000's list
-    /// PidTagStoreProvider only on the message store, and Outlook 2002's on folders and messages too, as PstReader
-    /// does (OutlookVersions.md).
-    static func isListedOnlySince2002(_ version: String, _ kind: Kind, _ id: UInt16) -> Bool {
-        return ["97", "98", "2000"].contains(version) && (kind == .folder || kind == .message) && id == 0x3414
+    /// A property PstReader lists that an earlier version's MSPST32 doesn't, as later versions do
+    /// (OutlookVersions.md): Outlook 97's to 2000's list PidTagStoreProvider only on the message store, and Outlook
+    /// 2002's on folders and messages too; Outlook 97's to 2002's list PidTagRtfInSync only when a message stores it,
+    /// and Outlook 2003's on every message.
+    static func isListedOnlyByLaterVersions(_ version: String, _ kind: Kind, _ id: UInt16) -> Bool {
+        switch (kind, id) {
+        case (.folder, 0x3414), (.message, 0x3414): return ["97", "98", "2000"].contains(version)
+        case (.message, 0x0E1F): return ["97", "98", "2000", "2002"].contains(version)
+        default: return false
+        }
     }
 
     /// A property whose value PstReader deliberately calculates differently from MSPST32.
@@ -92,8 +99,9 @@ final class OutlookMapiTests: XCTestCase {
 
     func testEveryObjectHasMspst32sProperties() throws {
         let views = try views()
-        // Fourteen recipes for each version, and Outlook 2002's unicode_values.
-        XCTAssertEqual(14 * OutlookTests.versions.count + 1, views.count, "a recipe's views are missing")
+        // Fourteen recipes for each version, and unicode_values for the versions that have it.
+        XCTAssertEqual(14 * OutlookTests.versions.count + OutlookTests.unicodeValuesVersions.count, views.count,
+                       "a recipe's views are missing")
         var messageCount = 0
         for (recipe, names) in views.sorted(by: { $0.key < $1.key }) {
             version = String(recipe.dropFirst("outlook".count).prefix(while: { $0 != "_" }))
@@ -105,7 +113,8 @@ final class OutlookMapiTests: XCTestCase {
                 for message in try folder.getMessages() {
                     messages[message.nid.rawValue] = message
                 }
-                for child in folder.children {
+                // Outlook 2003's MSPST32 makes a search folder, Content.Filter, under the root.
+                for child in folder.children + folder.searchFolders {
                     try walk(child)
                 }
             }
@@ -133,7 +142,7 @@ final class OutlookMapiTests: XCTestCase {
             }
         }
 
-        XCTAssertEqual(27 * OutlookTests.versions.count + 1, messageCount)
+        XCTAssertEqual(27 * OutlookTests.versions.count + OutlookTests.unicodeValuesVersions.count, messageCount)
         XCTAssert(failures.isEmpty, "\(failures.count) differences from MSPST32:\n" + failures.prefix(40).joined(separator: "\n"))
     }
 
@@ -143,7 +152,7 @@ final class OutlookMapiTests: XCTestCase {
     /// that aren't embedded (OutlookVersions.md).
     func testEveryVersionsMspst32ReadsItsSamplesAlike() throws {
         let storeAnsiOk = 0x0002_0000
-        let provider = CalculatedProperties.ansiPstProviderUid.map { String(format: "%02x", $0) }.joined()
+        let provider = CalculatedProperties.pstProviderUid.map { String(format: "%02x", $0) }.joined()
         func asOutlook2002(_ value: Any, listsProvider: Bool) -> Any {
             if var object = value as? [String: Any] {
                 for (key, child) in object {
@@ -193,6 +202,54 @@ final class OutlookMapiTests: XCTestCase {
             let topLevelMessage = !name.hasSuffix(".folders.mspst32")
             XCTAssertEqual(try normalized(asOutlook2002(record, listsProvider: topLevelMessage)),
                            try normalized(try json("outlook2002\(recipe)")), "outlook2002\(recipe)")
+        }
+
+        // Outlook 2003 numbers nodes, named properties and recipient rows differently, so the entry IDs, record keys,
+        // instance keys and row IDs made from them differ, and so do named properties' IDs. Of what it reads, its
+        // PidTagStoreSupportMask adds STORE_RTF_OK and STORE_HTML_OK, PidTagStoreUnicodeMask is the same mask, a
+        // message's PidTagAccess adds MAPI_ACCESS_DELETE, every message lists PidTagRtfInSync, a message with a plain
+        // text body lists PidTagRtfCompressed and PidTagHtml as MAPI_E_NOT_FOUND, and there's a search folder,
+        // Content.Filter.
+        let numbered = ["0FF8", "0FFA", "0E09", "0FFF", "0FF9", "35E", "300B", "0FF6", "3000", "8"]
+        func comparable(_ value: Any, outlook2003: Bool) -> Any {
+            if let array = value as? [Any] {
+                return array.map { comparable($0, outlook2003: outlook2003) }
+            }
+            guard var object = value as? [String: Any] else {
+                return value
+            }
+            if outlook2003, let mask = object["340D0003"] as? Int {
+                XCTAssertEqual(mask, object["340F0003"] as? Int)
+            }
+            object = object.filter { key, child in
+                if key.hasSuffix("0040") || (key.count == 8 && numbered.contains { key.hasPrefix($0) }) {
+                    return false
+                }
+                if outlook2003 && ["340F0003", "0E1F000B", "00002223"].contains(key) {
+                    return false
+                }
+                let notFound = (child as? [String: Any])?["error"] as? String == "8004010F"
+                return !(outlook2003 && ["1009000A", "1013000A"].contains(key) && notFound)
+            }.mapValues { comparable($0, outlook2003: outlook2003) }
+            if !outlook2003 {
+                if let mask = object["340D0003"] as? Int {
+                    object["340D0003"] = mask | 0x0001_0800
+                }
+                if object["0FF40003"] as? Int == 3 {
+                    object["0FF40003"] = 7
+                }
+            }
+            return object
+        }
+        let names2002 = try views().filter { $0.key.hasPrefix("outlook2002_") }.values.joined().sorted()
+        XCTAssertEqual(43, names2002.count)
+        for name in names2002 {
+            let recipe = name.dropFirst("outlook2002".count)
+            let expected = try JSONSerialization.data(withJSONObject: comparable(try json(name), outlook2003: false),
+                                                      options: .sortedKeys)
+            let actual = try JSONSerialization.data(withJSONObject: comparable(try json("outlook2003\(recipe)"),
+                                                                              outlook2003: true), options: .sortedKeys)
+            XCTAssertEqual(expected, actual, "outlook2003\(recipe)")
         }
     }
 
@@ -258,7 +315,7 @@ final class OutlookMapiTests: XCTestCase {
         }
 
         for (id, value) in actual where !seen.contains(id) {
-            if !Self.isStoredOnlyInPstReader(kind, id, properties) && !Self.isListedOnlySince2002(version, kind, id) {
+            if !Self.isStoredOnlyInPstReader(kind, id, properties) && !Self.isListedOnlyByLaterVersions(version, kind, id) {
                 failures.append("\(`where`) 0x\(String(format: "%04X", id)): only PstReader lists it, \(String(describing: value ?? nil))")
             }
         }
@@ -337,9 +394,10 @@ final class OutlookMapiTests: XCTestCase {
                 return (expected as? Bool) == (actual as? Bool)
             case 0x001E, 0x001F:
                 if let big = expected as? [String: Any] {
-                    // Its size in Windows-1252, which has one byte for each character. Not with Foundation's
-                    // encoder, which Swift 6.0's Foundation on Linux doesn't have.
-                    return (big["bytes"] as? Int) == (actual as? String)?.unicodeScalars.count
+                    // Its size in Windows-1252, which has one byte for each character, or in UTF-16. Not with
+                    // Foundation's encoder, which Swift 6.0's Foundation on Linux doesn't have.
+                    guard let text = actual as? String else { return false }
+                    return (big["bytes"] as? Int) == (type == 0x001F ? 2 * text.utf16.count : text.unicodeScalars.count)
                 }
                 return (expected as? String) == (actual as? String)
             case 0x0048:

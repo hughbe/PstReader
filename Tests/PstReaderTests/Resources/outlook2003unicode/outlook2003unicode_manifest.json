@@ -1,0 +1,114 @@
+{
+  "outlook2003unicode_attachments.pst": {
+    "recipe": "attachments",
+    "description": "Attachments by value, small and large, and embedded messages, one inside another.",
+    "bytes": 271360,
+    "sha256": "64da138b3d4fb509f6146d31ccf3ef4db8152281f728d1b238244870070c31c3",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_deleted.pst": {
+    "recipe": "deleted",
+    "description": "Ten messages, four of them deleted, and a folder deleted after its message.",
+    "bytes": 271360,
+    "sha256": "e59f50a1d064de7d28601a3447459f1d6048f644a855c674d5d18cebe244c087",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_deleted_details.pst": {
+    "recipe": "deleted_details",
+    "description": "Six messages, each with its own body, recipient and attachment, three of them then deleted; and a message changed after it was saved, which leaves its first version behind.",
+    "bytes": 525312,
+    "sha256": "70a0591fc25b5f09eed6f1fb2d2edc083ff1b75305cfc9d441d91eb6b313d577",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_empty.pst": {
+    "recipe": "empty",
+    "description": "A store as MSPST32 makes it, with its default (compressible) encryption.",
+    "bytes": 271360,
+    "sha256": "b95f7eb9bfae7bac970ee8c32cde667a704925249f3a303328a6456c80d8970a",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_encryption_compressible.pst": {
+    "recipe": "encryption_compressible",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "e032e98b749f9f3c4efce28fe691a789a4e7bb185b026ec0c4f8a4f0ac16c2b5",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_encryption_high.pst": {
+    "recipe": "encryption_high",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "afe9c4aa5cc778b2886e542bb7c79e4b1b2c7fc42a42a4712e0f7601bf545089",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_encryption_none.pst": {
+    "recipe": "encryption_none",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "56cb3001a60d94115fd210c27948c57def2910397923c4b32d1b59029837d543",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_folders.pst": {
+    "recipe": "folders",
+    "description": "A folder tree: six levels deep, a folder with 40 subfolders, and folders of other classes.",
+    "bytes": 271360,
+    "sha256": "c765f34ba32fdebd49e837e1762adc54c075de655a0ecc0eb69afa72bbb33d64",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_many_messages.pst": {
+    "recipe": "many_messages",
+    "description": "600 messages in one folder: its contents table spans many blocks and the B-trees have more than one level.",
+    "bytes": 525312,
+    "sha256": "f82cbc03dd934cc6048f3873eaf780fe0fb88f4ecf665924abbb810ac25a4306",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_named_properties.pst": {
+    "recipe": "named_properties",
+    "description": "Named properties by number and by name, in two property sets, on two messages.",
+    "bytes": 271360,
+    "sha256": "2be13dbfc4b4b1cd35c5d16915eac072c3c852b11cb64a1b02cd4f42c4404dad",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_password.pst": {
+    "recipe": "password",
+    "description": "Protected with \"caf\u00e9\": MSPST32 stores the CRC of its Windows-1252 bytes.",
+    "bytes": 271360,
+    "sha256": "35f29ffa3ad3d473be0a107e0ca1a58c8c158d1e012dfcc834e83443e18d99d4",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_property_types.pst": {
+    "recipe": "property_types",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "bc6dd4df36c08ba772337068001e051ff2bb4c1ed1bc256d39907f77cefe1e89",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_recipients.pst": {
+    "recipe": "recipients",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "35737d0699eedaa8b7fdbc7b6f21636393e56e3dd52ae557d641147a077c8758",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_unicode_values.pst": {
+    "recipe": "unicode_values",
+    "description": "PT_UNICODE values, which Outlook 2002's and 2003's MSPST32 accept in an ANSI file and store as PT_STRING8, in the system's code page, with a similar character or \"?\" for each character it can't represent. Earlier versions refuse them. A Unicode file stores them as they are.",
+    "bytes": 271360,
+    "sha256": "a569e02544b33ddf08bce9ab407f072c12f38f99b1537a2c46e5c46956e988f9",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_value_sizes.pst": {
+    "recipe": "value_sizes",
+    "description": "Values either side of where a heap item becomes a subnode (3,580 bytes, [MS-PST] 2.3.1.1), a body that needs a data tree (XBLOCK) and a binary value written through a stream.",
+    "bytes": 525312,
+    "sha256": "6ea5c1ea8e7fb7f0f6b830ee2e69bd6ace0d11f84f06ac81d893555222e077ed",
+    "writer": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"
+  },
+  "outlook2003unicode_zero_row_size.pst": {
+    "recipe": "zero_row_size",
+    "description": "The attachments sample with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md.",
+    "bytes": 271360,
+    "sha256": "3e701375b78262180bfd130149b467de8c91bdd86f4f6d1afd6878b9095f2776",
+    "writer": "generate.py, by changing the attachments sample"
+  }
+}

@@ -15,6 +15,7 @@ internal enum CalculatedProperties {
     static let displayCc: UInt16 = 0x0E03
     static let displayTo: UInt16 = 0x0E04
     static let messageFlags: UInt16 = 0x0E07
+    static let messageSize: UInt16 = 0x0E08
     static let parentEntryId: UInt16 = 0x0E09
     static let messageRecipients: UInt16 = 0x0E12
     static let messageAttachments: UInt16 = 0x0E13
@@ -37,15 +38,23 @@ internal enum CalculatedProperties {
     static let rowid: UInt16 = 0x3000
     static let attachData: UInt16 = 0x3701
     static let attachMethod: UInt16 = 0x3705
+    static let attachSize: UInt16 = 0x0E20
+    static let renderingPosition: UInt16 = 0x370B
+    static let messageClass: UInt16 = 0x001A
+    static let creationTime: UInt16 = 0x3007
+    static let lastModificationTime: UInt16 = 0x3008
+    static let searchKey: UInt16 = 0x300B
     static let conversationId: UInt16 = 0x3013
     static let conversationIndexTracking: UInt16 = 0x3016
     static let storeState: UInt16 = 0x340E
     static let storeProvider: UInt16 = 0x3414
     static let receiveFolderSettings: UInt16 = 0x3415
     static let ipmSubtreeEntryId: UInt16 = 0x35E0
+    static let displayName: UInt16 = 0x3001
     static let folderType: UInt16 = 0x3601
     static let contentCount: UInt16 = 0x3602
     static let contentUnreadCount: UInt16 = 0x3603
+    static let subfolders: UInt16 = 0x360A
     static let containerHierarchy: UInt16 = 0x360E
     static let containerContents: UInt16 = 0x360F
     static let folderAssociatedContent: UInt16 = 0x3610
@@ -58,9 +67,10 @@ internal enum CalculatedProperties {
     static let ltpRowId: UInt16 = 0x67F2
     static let ltpRowVer: UInt16 = 0x67F3
 
-    /// The MAPIUID of Outlook's Personal Folders provider for ANSI files, which MSPST32 gives as
-    /// PidTagStoreProvider.
-    static let ansiPstProviderUid = Data([0x4E, 0x49, 0x54, 0x41, 0xF9, 0xBF, 0xB8, 0x01, 0x00, 0xAA, 0x00, 0x37, 0xD9, 0x6E, 0x00, 0x00])
+    /// SPGET_UIDPROVIDER. MS-PST says it's the message store's PidTagRecordKey, but MSPST32 gives the Personal
+    /// Folders provider's own MAPIUID, as MAPI defines PidTagStoreProvider ([MS-OXPROPS] 2.1037), in Unicode files
+    /// as in ANSI ones.
+    static let pstProviderUid = Data([0x4E, 0x49, 0x54, 0x41, 0xF9, 0xBF, 0xB8, 0x01, 0x00, 0xAA, 0x00, 0x37, 0xD9, 0x6E, 0x00, 0x00])
     /// PidTagAttachMethod's afEmbeddedMessage.
     static let afEmbeddedMessage: Int32 = 5
 
@@ -97,17 +107,21 @@ internal enum CalculatedProperties {
         let storeEntryId: Data?
         /// Whether the NID_SEARCH_ACTIVITY_LIST node exists (SPGET_STORESTATE).
         let hasSearches: Bool
-        /// The IPM subtree folder, from the message store's PidTagIpmSubTreeEntryId.
+        /// The IPM subtree folder, which the message store's PidTagIpmSubTreeEntryId names (`defaultFolders`).
         let ipmSubtree: NID?
+        /// The folder each of the message store's default folder entry IDs names, as MSPST32 finds it when it logs
+        /// on, or nil where it finds none (`DefaultFolder`).
+        let defaultFolders: [UInt16: NID?]
         let isUnicode: Bool
         /// The node's parent NID from the node BTree, or nil if it isn't a node there.
         let parentOf: @Sendable (NID) -> NID?
 
-        init(providerUid: Data?, storeEntryId: Data?, hasSearches: Bool, ipmSubtree: NID?, isUnicode: Bool, parentOf: @escaping @Sendable (NID) -> NID?) {
+        init(providerUid: Data?, storeEntryId: Data?, hasSearches: Bool, ipmSubtree: NID?, defaultFolders: [UInt16: NID?] = [:], isUnicode: Bool, parentOf: @escaping @Sendable (NID) -> NID?) {
             self.providerUid = providerUid
             self.storeEntryId = storeEntryId
             self.hasSearches = hasSearches
             self.ipmSubtree = ipmSubtree
+            self.defaultFolders = defaultFolders
             self.isUnicode = isUnicode
             self.parentOf = parentOf
         }
@@ -116,11 +130,9 @@ internal enum CalculatedProperties {
             self.providerUid = (try? properties.getProperty(id: CalculatedProperties.recordKey)) as? Data
             self.storeEntryId = (try? properties.getProperty(id: CalculatedProperties.entryId)) as? Data
             self.hasSearches = (try? ndb.lookupNode(nid: NID.SpecialInternal.searchActivityList)) != nil
-            if let ipmSubtree = (try? properties.getProperty(id: CalculatedProperties.ipmSubtreeEntryId)) as? Data, ipmSubtree.count == 24 {
-                self.ipmSubtree = NID(rawValue: ipmSubtree.suffix(4).enumerated().reduce(0) { $0 | UInt32($1.element) << (8 * UInt32($1.offset)) })
-            } else {
-                self.ipmSubtree = nil
-            }
+            let defaultFolders = DefaultFolder.find(properties: properties, providerUid: providerUid, ndb: ndb)
+            self.defaultFolders = defaultFolders
+            self.ipmSubtree = defaultFolders[CalculatedProperties.ipmSubtreeEntryId] ?? nil
             self.isUnicode = ndb.type.isUnicode
             self.parentOf = { nid in
                 guard let node = try? ndb.lookupNode(nid: nid) else {
@@ -169,8 +181,83 @@ internal enum CalculatedProperties {
         }
     }
 
+    /// The message store's default folders. As MSPST32 logs on, it opens the folder each one's entry ID names. If
+    /// the entry ID isn't stored, or doesn't name a folder in the file, it opens the folder with the default name in
+    /// the parent folder's hierarchy table, creates one if there's none, and stores that folder's entry ID instead.
+    /// An entry ID names a folder if it's PtypBinary, 24 bytes long, with zero flags, the store's provider UID and
+    /// the NID of a folder's node. Outlook 97's to 2003's MSPST32 do this.
+    enum DefaultFolder {
+        /// Each property, its folder's default name, and whether its parent is the IPM subtree rather than the
+        /// root folder. The IPM subtree comes first, as the others may need it.
+        static let all: [(id: UInt16, name: String, inIpmSubtree: Bool)] = [
+            (0x35E0, "Top of Personal Folders", false),
+            (0x35E2, "Outbox", true),
+            (0x35E3, "Deleted Items", true),
+            (0x35E4, "Sent Items", true),
+            (0x35E5, "IPM_VIEWS", false),
+            (0x35E6, "IPM_COMMON_VIEWS", false),
+            (0x35E7, "Search Root", false),
+        ]
+
+        static func find(properties: PropertiesReader, providerUid: Data?, ndb: NodeDatabase) -> [UInt16: NID?] {
+            var found: [UInt16: NID?] = [:]
+            for folder in all {
+                if let nid = named(by: (try? properties.getProperty(id: folder.id)) ?? nil, providerUid: providerUid, ndb: ndb) {
+                    found[folder.id] = nid
+                    continue
+                }
+                let parent = folder.inIpmSubtree ? found[CalculatedProperties.ipmSubtreeEntryId] ?? nil : NID.SpecialInternal.rootFolder
+                found[folder.id] = parent.flatMap { subfolder(named: folder.name, of: $0, ndb: ndb) }
+            }
+            return found
+        }
+
+        /// The folder an entry ID names, if MSPST32 would open it.
+        static func named(by value: Any?, providerUid: Data?, ndb: NodeDatabase) -> NID? {
+            guard let data = value as? Data, data.count == 24, let providerUid = providerUid,
+                  data.prefix(4).allSatisfy({ $0 == 0 }), data.dropFirst(4).prefix(16) == providerUid else {
+                return nil
+            }
+            let nid = NID(rawValue: data.suffix(4).enumerated().reduce(0) { $0 | UInt32($1.element) << (8 * UInt32($1.offset)) })
+            guard nid.type == .normalFolder || nid.type == .searchFolder, (try? ndb.lookupNode(nid: nid)) ?? nil != nil else {
+                return nil
+            }
+            return nid
+        }
+
+        /// The folder a row of the parent's hierarchy table gives this display name, without regard to case.
+        static func subfolder(named name: String, of parent: NID, ndb: NodeDatabase) -> NID? {
+            guard let rows = try? TableContext(ndb, nid: NID(type: .hierarchyTable, nid: parent)).objectRows() else {
+                return nil
+            }
+            for row in rows where row.nid.type == .normalFolder || row.nid.type == .searchFolder {
+                if let displayName = (try? row.properties.getProperty(id: CalculatedProperties.displayName)) as? String,
+                   displayName.caseInsensitiveCompare(name) == .orderedSame {
+                    return row.nid
+                }
+            }
+            return nil
+        }
+    }
+
     static func littleEndian(_ value: UInt32) -> Data {
         return Data([UInt8(truncatingIfNeeded: value), UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value >> 16), UInt8(truncatingIfNeeded: value >> 24)])
+    }
+
+    static let stringTypes: Set<UInt16> = [0x001E, 0x001F]
+
+    /// MSPST32 reads the properties [MS-PST] 2.4.4.1.1, 2.4.5.1.1 and 2.4.6.2.1 require, and some others it
+    /// calculates from, with one type. Outlook 97's to 2003's give `MAPI_E_NOT_FOUND` for such a property
+    /// stored with any other type, and PstReader gives no value. Returns the properties it removed.
+    private static func removeWrongTypes(_ types: [UInt16: Set<UInt16>], _ builder: inout Builder) -> Set<UInt16> {
+        var removed: Set<UInt16> = []
+        for (id, expected) in types {
+            if let type = builder.properties.storedType(id: id), !expected.contains(type) {
+                builder.remove(id)
+                removed.insert(id)
+            }
+        }
+        return removed
     }
 
     /// Collects calculated properties, keeping any the file stores.
@@ -267,10 +354,20 @@ internal enum CalculatedProperties {
         }
         let hasSearches = store.hasSearches
         builder.always(storeState) { hasSearches ? storeHasSearches : Int32(0) }
-        if let provider = storeProviderUid(store) {
-            builder.always(storeProvider) { provider }
-        }
+        builder.always(storeProvider) { pstProviderUid }
         builder.never(receiveFolderSettings) { true }
+        // The default folders' entry IDs, as MSPST32 gives them (DefaultFolder). Where it would create a folder,
+        // there's no value.
+        for folder in DefaultFolder.all {
+            guard let found = store.defaultFolders[folder.id] else {
+                continue
+            }
+            if let nid = found, let entryId = store.entryId(nid) {
+                builder.replace(folder.id) { entryId }
+            } else {
+                builder.remove(folder.id)
+            }
+        }
         return builder.build()
     }
 
@@ -278,23 +375,13 @@ internal enum CalculatedProperties {
     // PidTagMessageRecipients, the recipient table. MS-PST and MSPST32 list them; PstReader doesn't, as it doesn't
     // list an embedded message's PidTagAttachDataObject, but getProperty gives MS-PST's value, true.
 
-    /// SPGET_UIDPROVIDER. MS-PST says it's the message store's PidTagRecordKey, but MSPST32 gives
-    /// the Personal Folders provider's own MAPIUID, as MAPI defines PidTagStoreProvider
-    /// ([MS-OXPROPS] 2.1037). Outlook 97 can't say what that is for a Unicode file, which keeps
-    /// MS-PST's value.
-    private static func storeProviderUid(_ store: Store) -> Data? {
-        return store.isUnicode ? store.providerUid : ansiPstProviderUid
-    }
-
     /// [MS-PST] 2.5.2.2: a Folder object's calculated properties.
     static func folder(_ properties: PropertiesReader, store: Store, nid: NID) -> PropertiesReader {
         var builder = Builder(properties)
         addCommon(&builder, store: store, objectType: .folder, nid: nid, parent: store.parentOf(nid), hasEntryId: true)
         // MS-PST lists PidTagStoreProvider on every object. Outlook 2002's MSPST32 lists it on folders and
         // messages, and Outlook 97's to 2000's only on the message store.
-        if let provider = storeProviderUid(store) {
-            builder.always(storeProvider) { provider }
-        }
+        builder.always(storeProvider) { pstProviderUid }
         // SPGET_TRUE.
         for id in [containerHierarchy, containerContents, folderAssociatedContent] {
             builder.never(id) { true }
@@ -303,9 +390,11 @@ internal enum CalculatedProperties {
         let folderType: FolderType = nid == NID.SpecialInternal.rootFolder ? .root : nid.type == .searchFolder ? .search : .generic
         builder.always(CalculatedProperties.folderType) { folderType.rawValue }
 
+        let wrongType = removeWrongTypes([displayName: stringTypes, contentCount: [0x0003], contentUnreadCount: [0x0003], subfolders: [0x000B]], &builder)
+
         // SPGET_CONTENT_COUNT and SPGET_UNREAD_COUNT: the stored count less PidTagPstHiddenCount
         // or PidTagPstHiddenUnread.
-        for (count, hidden) in [(contentCount, pstHiddenCount), (contentUnreadCount, pstHiddenUnread)] where properties.hasProperty(id: count) && properties.hasProperty(id: hidden) {
+        for (count, hidden) in [(contentCount, pstHiddenCount), (contentUnreadCount, pstHiddenUnread)] where !wrongType.contains(count) && properties.hasProperty(id: count) && properties.hasProperty(id: hidden) {
             builder.replace(count) {
                 guard let total = try properties.getProperty(id: count) as? Int32 else {
                     return try properties.getProperty(id: count)
@@ -332,21 +421,31 @@ internal enum CalculatedProperties {
         var builder = Builder(properties)
         addCommon(&builder, store: store, objectType: .message, nid: nid, parent: isEmbedded ? nil : store.parentOf(nid), hasEntryId: !isEmbedded)
         // As for a folder. Outlook 2002's MSPST32 doesn't list it on an embedded message.
-        if let provider = storeProviderUid(store) {
-            if isEmbedded {
-                builder.never(storeProvider) { provider }
-            } else {
-                builder.always(storeProvider) { provider }
-            }
+        if isEmbedded {
+            builder.never(storeProvider) { pstProviderUid }
+        } else {
+            builder.always(storeProvider) { pstProviderUid }
         }
         // SPGET_TRUE.
         for id in [messageRecipients, messageAttachments] {
             builder.never(id) { true }
         }
 
+        // Besides the required properties, MSPST32 reads PidTagSubject, the display recipients and the bodies with
+        // one type. Outlook 97's to 2002's give a body stored with another type as stored; Outlook 2003's gives
+        // it as MAPI_E_NOT_FOUND, as PstReader does. Outlook 2003's reads PidTagHtml stored as PtypString8, an
+        // older form of the property, as binary; PstReader gives it as stored, as the earlier versions do.
+        let wrongType = removeWrongTypes([
+            messageClass: stringTypes, subject: stringTypes, messageFlags: [0x0003], messageSize: [0x0003],
+            creationTime: [0x0040], lastModificationTime: [0x0040], searchKey: [0x0102],
+            displayBcc: stringTypes, displayCc: stringTypes, displayTo: stringTypes,
+            body: stringTypes, rtfCompressed: [0x0102], html: [0x0102, 0x001E],
+        ], &builder)
+        let has: (UInt16) -> Bool = { properties.hasProperty(id: $0) && !wrongType.contains($0) }
+
         // SPGET_SUBJECT, SPGET_SUBJECTPREFIX and SPGET_NORMALIZESUBJECT are all derived from
         // PidTagSubject.
-        if properties.hasProperty(id: subject) {
+        if has(subject) {
             // Split once, for all three.
             let split = Cached<SubjectParts?>()
             let parts: @Sendable () throws -> SubjectParts? = {
@@ -359,11 +458,15 @@ internal enum CalculatedProperties {
 
         // SPGET_DISPLAY: the stored value, or an empty string.
         for id in [displayBcc, displayCc, displayTo] {
-            builder.always(id) { "" }
+            if wrongType.contains(id) {
+                builder.replace(id) { "" }
+            } else {
+                builder.always(id) { "" }
+            }
         }
 
         // SPGET_HASATTACH: true if PidTagMessageFlags contains mfHasAttach.
-        if properties.hasProperty(id: messageFlags) {
+        if has(messageFlags) {
             builder.replace(hasAttachments) {
                 guard let flags = try properties.getProperty(id: messageFlags) as? Int32 else {
                     return nil
@@ -383,20 +486,15 @@ internal enum CalculatedProperties {
             }
         }
 
-        // SPGET_RTF_IN_SYNC: true only if there is an RTF body and PidTagRtfInSync says it's in sync.
-        // MS-PST lists it always; MSPST32 only when the message stores it.
-        let hasRtf = properties.hasProperty(id: rtfCompressed)
-        let inSync: @Sendable () throws -> Any? = {
-            guard hasRtf else {
-                return false
-            }
-
-            return try properties.getProperty(id: rtfInSync) as? Bool ?? false
-        }
-        if properties.hasProperty(id: rtfInSync) {
-            builder.replace(rtfInSync, inSync)
-        } else {
-            builder.never(rtfInSync, inSync)
+        // SPGET_RTF_IN_SYNC. MS-PST gives true only if there is an RTF body and a stored PidTagRtfInSync is true.
+        // Outlook 97's to 2002's MSPST32 give a stored value as it is, and list it only then. Outlook 2003's never
+        // stores it, lists it on every message, and gives true if the message has an RTF body, or has no body at
+        // all: no plain text and no HTML. PstReader gives a stored value as stored, and otherwise Outlook 2003's.
+        let hasRtf = has(rtfCompressed)
+        let hasHtml = has(html)
+        let hasBody = has(body)
+        if !properties.hasProperty(id: rtfInSync) {
+            builder.always(rtfInSync) { hasRtf || (!hasBody && !hasHtml) }
         }
 
         // SPGET_CONVERSATION_ID ([MS-PST] 5.4). Its List behavior is ALLOW, and it's never stored.
@@ -411,8 +509,6 @@ internal enum CalculatedProperties {
         builder.never(secureSubmitFlags) { Int32(0) }
 
         // SPGET_BB_PROPTAG: the tag of the best body, RTF (if in sync), then HTML, then plain text.
-        let hasHtml = properties.hasProperty(id: html)
-        let hasBody = properties.hasProperty(id: body)
         let bodyType: UInt32 = store.isUnicode ? 0x001F : 0x001E
         builder.never(pstBestBodyProptag) { () -> Any? in
             let tag: UInt32
@@ -444,6 +540,7 @@ internal enum CalculatedProperties {
         // SPGET_LONGNID
         builder.always(attachNumber) { Int32(bitPattern: nid.rawValue) }
         builder.never(secureSubmitFlags) { Int32(0) }
+        _ = removeWrongTypes([attachSize: [0x0003], attachMethod: [0x0003], renderingPosition: [0x0003]], &builder)
         // An embedded message's PidTagAttachDataObject is the message, read with getEmbeddedMessage,
         // not a value: as in MsgReader, reading it gives nil, rather than the bytes of its PC.
         if properties.hasProperty(id: attachData), (try? properties.getProperty(id: attachMethod)) as? Int32 == afEmbeddedMessage {

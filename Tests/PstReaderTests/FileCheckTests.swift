@@ -100,7 +100,7 @@ final class FileCheckTests: XCTestCase {
 
         let problems = try FileCheck(data: Data(recipients)).problems.filter { $0.kind == .missingColumn }
         XCTAssertEqual(problems.map(\.property), [0x0E0F], "\(problems)")
-        XCTAssertEqual("node 0x12D, property 0x3602: missingColumn ([MS-PST] 2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.5.3.1, 2.4.6.1.1)",
+        XCTAssertEqual("node 0x12D, property 0x3602: missingColumn ([MS-PST] 2.4.4.4.1, 2.4.4.5.1, 2.4.4.6.1, 2.4.8.6.2.1, 2.4.5.3.1, 2.4.6.1.1)",
                        FileCheck.Problem(.missingColumn, at: .node(NID(rawValue: 0x12D)), property: 0x3602).description)
     }
 
@@ -126,6 +126,34 @@ final class FileCheckTests: XCTestCase {
 
         let problems = try FileCheck(data: Data(bytes)).problems
         XCTAssertEqual(problems, [FileCheck.Problem(.notZero(field: "hidIndex", value: 0x60), at: .node(NID(rawValue: 0x12D)))])
+    }
+
+    /// MSPST32 ignores the deprecated hidIndex, so a table whose hidIndex isn't a valid HID, here with type 0x14,
+    /// is still read, and the check reports the field.
+    func testHidIndexOfAnyTypeIsIgnored() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let (ndb, table, block) = try rootHierarchyTable(bytes)
+        let tcInfo = try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes
+        try patchBlock(&bytes, ndb, block.bid, at: tcInfo.lowerBound + 18, [0xF4, 0x1F, 0, 0])
+
+        let root = try PstFile(data: Data(bytes)).getRootFolder()
+        XCTAssertNil(root.subfoldersError)
+        XCTAssertEqual(root.children.count, 4)
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems, [FileCheck.Problem(.notZero(field: "hidIndex", value: 0x1FF4), at: .node(NID(rawValue: 0x12D)))])
+    }
+
+    /// [MS-PST] 2.3.2: a PC's keys are unique. A binary search finds only one of two records with the same key,
+    /// so the other isn't read, but the check still reports it.
+    func testDuplicatePropertyIdIsReported() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let file = try PstFile(data: Data(bytes))
+        // PidTagValidFolderMask (0x35DF) is a PT_LONG, so its record holds the value, after its key and type.
+        let span = try XCTUnwrap(try XCTUnwrap(file.messageStore).properties.location(id: 0x35DF)?.spans.first)
+        try patchBlock(&bytes, file.nodeDatabase, span.bid, at: span.range.lowerBound - 4, [0xE0, 0x35])
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.duplicate(key: 0x35E0), at: .node(NID.SpecialInternal.messageStore))), "\(problems)")
     }
 
     /// [MS-PST] 2.3.4.3 and 2.3.4.4.1: each row index entry gives its own row, whose PidTagLtpRowId is the
@@ -168,6 +196,176 @@ final class FileCheckTests: XCTestCase {
 
         let problems = try FileCheck(data: Data(bytes)).problems
         XCTAssertEqual(problems, [FileCheck.Problem(.notZero(field: "nidParent", value: 0x122), at: .node(NID(rawValue: 0x21)))])
+    }
+
+    /// Outlook 97's, 2002's and 2003's MSPST32 read the message store's, root folder's and receive folder table's
+    /// data when they log on, but not their subnode BTrees, so a bidSub that names no block, or a data block, in
+    /// one of those nodes doesn't stop them. PstReader opens such a file too, and the check reports the bidSub.
+    func testBidSubOfANodeReadAtLogon() throws {
+        let original = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let dataBlock = try XCTUnwrap(try ndb.lookupNode(nid: NID(rawValue: 0x8042))).dataBid.rawValue
+        for nid: UInt64 in [0x21, 0x122, 0x62B] {
+            for bid: UInt32 in [0x9E, UInt32(dataBlock)] {
+                var bytes = original
+                let (pageOffset, entry) = try leafEntry(ndb, root: ndb.header.root.BREFNBT, ptype: .nodeBTree, key: nid)
+                // An ANSI NBTENTRY is nid, bidData, bidSub and nidParent, 4 bytes each.
+                try patchPage(&bytes, pageOffset: pageOffset, at: entry + 8, withUnsafeBytes(of: bid.littleEndian, Array.init))
+
+                XCTAssertNoThrow(try PstFile(data: Data(bytes)), "0x\(String(nid, radix: 16)) 0x\(String(bid, radix: 16))")
+                let problems = try FileCheck(data: Data(bytes)).problems
+                XCTAssertTrue(problems.contains { $0.location == .node(NID(rawValue: UInt32(nid))) }, "0x\(String(nid, radix: 16)) 0x\(String(bid, radix: 16)): \(problems)")
+            }
+        }
+    }
+
+    /// [MS-PST] 2.4.4.1.1, 2.4.5.1.1 and 2.4.6.2.1 give the required properties' types. MSPST32 gives one stored
+    /// with another type as MAPI_E_NOT_FOUND.
+    func testRequiredPropertyOfAnotherTypeIsReported() throws {
+        var bytes = [UInt8](try getData(name: "outlook2003_attachments"))
+        let file = try PstFile(data: Data(bytes))
+        XCTAssertEqual([], try FileCheck(data: Data(bytes)).problems)
+        let messages = try allFolders(try file.getRootFolder()).flatMap { try $0.getMessages() }
+        let message = try XCTUnwrap(messages.first { $0.nid.rawValue == 0x200024 }).getMessageDetails()
+        let attachment = try XCTUnwrap(message.attachments.first).getAttachmentDetails()
+        // A PC record is wPropId (2), wPropType (2) and dwValueHnid (4).
+        for (properties, id, type) in [(message.properties, UInt16(0x300B), UInt16(0x001E)), (attachment.properties, 0x3705, 0x000B)] {
+            let holder = try XCTUnwrap(try properties.location(id: id)?.holder)
+            try patchBlock(&bytes, file.nodeDatabase, holder.bid, at: holder.range.lowerBound + 2, [UInt8(type & 0xFF), UInt8(type >> 8)])
+        }
+
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertEqual(problems, [
+            FileCheck.Problem(.wrongPropertyType(expected: 0x0102, actual: 0x001E), at: .node(message.nid), property: 0x300B),
+            FileCheck.Problem(.wrongPropertyType(expected: 0x0003, actual: 0x000B), at: .subnode(attachment.nid, of: message.nid), property: 0x3705),
+            // The attachment table's row still has the stored integer.
+            FileCheck.Problem(.rowDiffers(inObject: "true", inRow: "1"), at: .subnode(NID.SpecialInternal.attachmentTable, of: message.nid), property: 0x3705, row: 0),
+        ])
+    }
+
+    private func allFolders(_ folder: PstFile.Folder) -> [PstFile.Folder] {
+        return [folder] + (folder.children + folder.searchFolders).flatMap(allFolders)
+    }
+
+    // Outlook 2003 writes a search folder, "Content.Filter" (NID 0x2223), with a search criteria object (0x2227)
+    // and an empty search contents table (0x2230). Its search management queue (0x1E1) holds one SUD, which adds
+    // that search folder.
+
+    /// [MS-PST] 2.4.8.6.4: a search criteria object is a PC, so its heap is checked.
+    func testSearchCriteriaObjectIsRead() throws {
+        var bytes = [UInt8](try getData(name: "outlook2003_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0x2227)))
+        // A heap's HNHDR is ibHnpm (2), bSig (1) and bClientSig (1).
+        try patchBlock(&bytes, ndb, node.dataBid, at: 3, [0x9D])
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.invalidBClientSig(bClientSig: 0x9D)), at: .node(NID(rawValue: 0x2227)))), "\(problems)")
+    }
+
+    /// [MS-PST] 2.4.8.6.1: a search folder's PC has the properties a folder's must have, with their types.
+    func testSearchFolderRequiredProperties() throws {
+        let original = [UInt8](try getData(name: "outlook2003_encryption_none"))
+        let searchFolder = NID(rawValue: 0x2223)
+        for (offset, new, problem) in [(0, [UInt8(0x0B), 0x36], FileCheck.Problem(.missingProperty, at: .node(searchFolder), property: 0x360A)),
+                                       (2, [0x02, 0x00], FileCheck.Problem(.wrongPropertyType(expected: 0x0003, actual: 0x0002), at: .node(searchFolder), property: 0x3602))] {
+            var bytes = original
+            let (ndb, context, block, records) = try pcRecords(bytes, of: searchFolder)
+            let id: UInt16 = problem.property == 0x360A ? 0x360A : 0x3602
+            try patchBlock(&bytes, ndb, block.bid, at: try record(id, in: context, at: records) + offset, new)
+            let problems = try FileCheck(data: Data(bytes)).problems
+            XCTAssertTrue(problems.contains(problem), "\(problems)")
+        }
+    }
+
+    /// [MS-PST] 2.4.8.1.1, 2.4.8.2.5, 2.4.8.3: the search management queue's SUDs. A SUD is wFlags (2 bytes),
+    /// wSUDType (2) and SUDData (16), and a SUD_SRCH_ADD's data starts with its search folder's NID. The queue
+    /// node's nidParent is the byte offset of its head.
+    func testSearchManagementQueue() throws {
+        let original = [UInt8](try getData(name: "outlook2003_encryption_none"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let queue = NID(rawValue: 0x1E1)
+        let node = try XCTUnwrap(try ndb.node(queue))
+        XCTAssertEqual([], try FileCheck(data: Data(original)).problems)
+
+        var bytes = original
+        try patchBlock(&bytes, ndb, node.dataBid, at: 4, [0x23, 0x81, 0x00, 0x00])
+        XCTAssertEqual(try FileCheck(data: Data(bytes)).problems, [FileCheck.Problem(.missingSearchObject(NID(rawValue: 0x8123)), at: .node(queue), row: 0)])
+
+        bytes = original
+        try patchBlock(&bytes, ndb, node.dataBid, at: 2, [0x00, 0x00])
+        XCTAssertEqual(try FileCheck(data: Data(bytes)).problems, [FileCheck.Problem(.invalidSudType(0), at: .node(queue), row: 0)])
+
+        // An ANSI NBTENTRY is nid, bidData, bidSub and nidParent, 4 bytes each. The queue holds one SUD, so its head
+        // can be 0 or 20.
+        for (head, valid) in [(UInt32(20), true), (7, false), (40, false)] {
+            bytes = original
+            let (pageOffset, entry) = try leafEntry(ndb, root: ndb.header.root.BREFNBT, ptype: .nodeBTree, key: 0x1E1)
+            try patchPage(&bytes, pageOffset: pageOffset, at: entry + 12, withUnsafeBytes(of: head.littleEndian, Array.init))
+            XCTAssertEqual(try FileCheck(data: Data(bytes)).problems, valid ? [] : [FileCheck.Problem(.invalidQueueHead(head: head, cbData: 20), at: .node(queue))], "\(head)")
+        }
+    }
+
+    /// [MS-PST] 2.2.2.7.7.4: a Unicode NBT entry's NID is a 4-byte NID extended to 8 bytes, so its top four bytes
+    /// are zero. Outlook leaves other values in the entry's dwPadding, which MS-PST says MUST be zero, so that
+    /// isn't reported.
+    func testNbtEntryNidIsExtendedWithZeros() throws {
+        let original = [UInt8](try getData(name: "outlook2003unicode_empty"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        XCTAssertEqual(ndb.type, .unicode)
+        let (pageOffset, entry) = try leafEntry(ndb, root: ndb.header.root.BREFNBT, ptype: .nodeBTree, key: 0x1E1)
+        // A Unicode NBTENTRY is nid (8 bytes), bidData (8), bidSub (8), nidParent (4) and dwPadding (4). A Unicode
+        // page's CRC covers its first 496 bytes and is at 500.
+        func patched(_ offset: Int, _ new: [UInt8]) -> Data {
+            var bytes = original
+            bytes.replaceSubrange(pageOffset + entry + offset ..< pageOffset + entry + offset + new.count, with: new)
+            let crc = CRC32.compute(bytes[pageOffset ..< pageOffset + 496])
+            bytes.replaceSubrange(pageOffset + 500 ..< pageOffset + 504, with: withUnsafeBytes(of: crc.littleEndian, Array.init))
+            return Data(bytes)
+        }
+        let problems = try FileCheck(data: patched(4, [0x4B])).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.notZero(field: "NBTENTRY.dwNidExtended", value: 0x4B), at: .page(offset: UInt64(pageOffset)))), "\(problems)")
+        XCTAssertEqual([], try FileCheck(data: patched(28, [0x02])).problems)
+    }
+
+    /// [MS-PST] 2.4.4.4.1 and 2.4.8.6.2.1 give the types of a table's required columns. In an ANSI file a string
+    /// column is PtypString8.
+    func testRequiredColumnsHaveTheirTypes() throws {
+        let original = [UInt8](try getData(name: "outlook2003_encryption_none"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        // An ANSI TCINFO's column descriptions start 22 bytes in, 8 bytes each, with the tag's type then its ID.
+        func column(_ nid: UInt32, _ tag: UInt32) throws -> (bid: BID, offset: Int) {
+            let table = try TableContext(ndb, nid: NID(rawValue: nid))
+            let index = try XCTUnwrap(table.tcInfo.rgTCOLDESC.firstIndex { UInt32($0.tag.id) << 16 | UInt32($0.tag.rawType) == tag })
+            let node = try XCTUnwrap(try ndb.node(NID(rawValue: nid)))
+            return (node.dataBid, try table.heap.range(of: try XCTUnwrap(table.heap.userRoot)).bytes.lowerBound + 22 + 8 * index)
+        }
+
+        var bytes = original
+        var place = try column(0x60D, 0x3001001E)
+        try patchBlock(&bytes, ndb, place.bid, at: place.offset, [0x48, 0x00])
+        var problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.wrongColumnType(expected: 0x001E, actual: 0x0048), at: .node(NID(rawValue: 0x60D)), property: 0x3001)), "\(problems)")
+
+        bytes = original
+        place = try column(0x610, 0x67F10003)
+        try patchBlock(&bytes, ndb, place.bid, at: place.offset + 2, [0xF0, 0x67])
+        problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.missingColumn, at: .node(NID(rawValue: 0x610)), property: 0x67F1)), "\(problems)")
+    }
+
+    /// [MS-PST] 2.4.4.3: a contents table row's subject is the message's. A message whose PidTagSubject is
+    /// stored as another property has none.
+    func testRowWithAValueItsObjectLacks() throws {
+        var bytes = [UInt8](try getData(name: "outlook2003_deleted"))
+        let message = NID(rawValue: 0x200024)
+        let (ndb, context, block, records) = try pcRecords(bytes, of: message)
+        try patchBlock(&bytes, ndb, block.bid, at: try record(0x0037, in: context, at: records), [0x46, 0x00])
+        let folder = try XCTUnwrap(try XCTUnwrap(try ndb.node(message)).parentNid)
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains {
+            guard case let .rowDiffers(inObject, _) = $0.kind else { return false }
+            return inObject == "nil" && $0.location == .node(NID(type: .contentsTable, nid: folder)) && $0.property == 0x0037
+        }, "\(problems)")
     }
 
     /// [MS-PST] 2.2.2.6: MSPST32 sets dwReserved1 and dwReserved2 while it has a file open and clears them when it

@@ -64,7 +64,7 @@ public struct NBTENTRY: CustomDebugStringConvertible, Sendable {
         }
         s += "- bidData: \(bidData)\n"
         s += "- bidSub: \(bidSub)\n"
-        s += "- nidParent: \(bidData)\n"
+        s += "- nidParent: \(nidParent)\n"
         if type.isUnicode {
             s += "- dwPadding: \(dwPadding!.hexString)\n"
         }

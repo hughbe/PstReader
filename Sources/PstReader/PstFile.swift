@@ -114,14 +114,50 @@ public final class PstFile: Sendable {
 
         // Outlook's MSPST32 reads the message store and the receive folder table (NID 0x62B, [MS-PST] 2.4.1) when
         // it logs on, so it rejects a file in which either is damaged: not only their blocks, but also their
-        // heaps, BTHs, table headers and values. It also checks the root folder's blocks.
+        // heaps, BTHs, table headers and values. It reads the receive folder table's rows in row matrix order,
+        // without its row index. It also checks the root folder's data blocks. It doesn't read the three nodes'
+        // subnode BTrees unless it needs a value in a subnode.
         if !options.contains(.skipIntegrityChecks) && !options.contains(.recover) {
             for nid in [NID.SpecialInternal.messageStore, NID.SpecialInternal.rootFolder, PstFile.receiveFolderTableNid] {
                 try nodeDatabase.checkBlocks(nid: nid)
             }
-            _ = try PropertyContext.read(nodeDatabase, nid: NID.SpecialInternal.messageStore).properties.getAllProperties()
-            for row in try TableContext(nodeDatabase, nid: PstFile.receiveFolderTableNid).rows() {
+            let store = try PropertyContext.read(nodeDatabase, nid: NID.SpecialInternal.messageStore).properties
+            _ = try store.getAllProperties()
+            let table = try TableContext.inMatrixOrder(nodeDatabase, nid: PstFile.receiveFolderTableNid)
+            for row in try table.rows() {
                 _ = try row.properties.getAllProperties()
+            }
+
+            // MSPST32 refuses a PST whose message store doesn't store PidTagPstPassword as a PtypInteger32, with
+            // MAPI_E_LOGON_FAILED, and one whose receive folder table doesn't have these columns, with these types,
+            // with MAPI_E_EXTENDED_ERROR. Other columns, such as PidTagLtpRowId, may have any type.
+            if !nodeDatabase.isOst {
+                if store.storedType(id: PstPropertyId.tagPstPassword.rawValue) != 0x0003 {
+                    throw PstReadError.missingProperty(property: .tagPstPassword)
+                }
+                let messageClass: UInt32 = nodeDatabase.type == .ansi ? 0x001A001E : 0x001A001F
+                let tags = Set(table.tcInfo.rgTCOLDESC.map { UInt32($0.tag.id) << 16 | UInt32($0.tag.rawType) })
+                for tag in [messageClass, 0x66050003] where !tags.contains(tag) {
+                    throw PstReadError.missingColumn(nid: PstFile.receiveFolderTableNid.rawValue, tag: tag)
+                }
+            }
+
+            // Outlook 2003's MSPST32 reads the Name-to-ID-Map as it logs on ([MS-PST] 2.4.7). It refuses a file whose
+            // map doesn't store PidTagNameidBucketCount as a PtypInteger32 from 1 to 0x1000, or its GUID, entry and
+            // string streams as PtypBinary values it can read. It doesn't read the hash buckets.
+            let names = try PropertyContext.read(nodeDatabase, nid: NamedPropertyMap.nid).properties
+            if names.storedType(id: PstPropertyId.tagNameidBucketCount.rawValue) != 0x0003 {
+                throw PstReadError.missingProperty(property: .tagNameidBucketCount)
+            }
+            let bucketCount = try names.getProperty(id: PstPropertyId.tagNameidBucketCount.rawValue) as? Int32
+            guard let count = bucketCount, NamedPropertyMap.bucketCounts.contains(count) else {
+                throw PstReadError.invalidNamedProperty(.invalidBucketCount(bucketCount))
+            }
+            for id in [PstPropertyId.tagNameidStreamGuid, .tagNameidStreamEntry, .tagNameidStreamString] {
+                guard names.storedType(id: id.rawValue) == 0x0102 else {
+                    throw PstReadError.missingProperty(property: id)
+                }
+                _ = try names.getProperty(id: id.rawValue)
             }
         }
 

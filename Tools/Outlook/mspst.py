@@ -1,6 +1,7 @@
 """An Outlook version's own Personal Folders provider, MSPST32.DLL from its CD, run headless under WindowsHarness, so
 PSTs can be made by the program that defined the format. VERSION picks the version: "97" (MSPST32.DLL 5.0.1457.3),
-"98" (5.5.2175.1), "2000" (5.5.2817.0) or "2002" (10.0.2623), as WindowsHarness's messaging module lists them.
+"98" (5.5.2175.1), "2000" (5.5.2817.0), "2002" (10.0.2623) or "2003" (11.0.5604), as WindowsHarness's messaging module
+lists them. With UNICODE, Outlook 2003's provider makes a Unicode PST (the MSUPST MS service) rather than an ANSI one.
 
 WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
 which has it installed. It needs the version's CD image, which it finds as WindowsHarness's messaging module says.
@@ -18,6 +19,9 @@ from windowsharness import filesystem, messaging, ole32, realmapi as rm  # noqa:
 
 # The Outlook version whose MSPST32 runs.
 VERSION = "97"
+# Whether Store makes a Unicode file, through Outlook 2003's "MSUPST MS" service, rather than an ANSI one through
+# "MSPST MS". Earlier versions have only the ANSI service.
+UNICODE = False
 
 PST = "C:\\WINDOWS\\SAMPLE.PST"
 MSG = "C:\\WINDOWS\\SAMPLE.MSG"
@@ -27,9 +31,22 @@ MSG_LIMIT: Optional[int] = 0
 last_msgs: Dict[int, tuple] = {}
 last_folders: Optional[Dict[str, object]] = None  # what MSPST32 reports about the store and its folders
 
+PR_FOLDER_TYPE, FOLDER_SEARCH = 0x36010003, 2
+
 # MSPST's service properties (MFCMAPI's mspst.h).
 PR_PST_ENCRYPTION, PR_PST_PW_SZ_OLD, PR_PST_PW_SZ_NEW = 0x67020003, 0x6703001E, 0x6704001E
 NO_ENCRYPTION, COMPRESSIBLE_ENCRYPTION, HIGH_ENCRYPTION = 0x80000000, 0x40000000, 0x20000000
+# The flag in PR_PST_ENCRYPTION that makes Outlook 2003's MSPST32 create a Unicode file. MAPISVC.INF's [MSUPST MSP]
+# section sets PR_PST_ENCRYPTION to it, and that is the only difference between the Unicode and ANSI services, so a
+# configuration that sets PR_PST_ENCRYPTION without it makes an ANSI file even through MSUPST MS.
+UNICODE_FORMAT = 0x10000000
+# The flag that asks for text as PT_UNICODE (GetProps, GetRecipientTable, GetContentsTable and so on), which the
+# dumps of a Unicode file use, so MSPST32 gives the text as stored rather than converted to the code page.
+MAPI_UNICODE = 0x80000000
+
+
+def text_flags() -> int:
+    return MAPI_UNICODE if UNICODE else 0
 
 # IMAPIProp, IMessage, IMAPIFolder and IStream vtable slots.
 GET_LAST_ERROR, SAVE_CHANGES, GET_PROPS, OPEN_PROPERTY, SET_PROPS, GET_IDS_FROM_NAMES = 3, 4, 5, 7, 8, 13
@@ -113,17 +130,30 @@ class Store:
         if data is not None:
             emu.files[PST] = bytearray(data)
         with self.services() as services:
-            check("CreateMsgService", rm.vcall(emu, services, rm.SERVICEADMIN_CREATE, rm._text(emu, "MSPST MS"),
+            service = "MSUPST MS" if UNICODE else "MSPST MS"
+            check("CreateMsgService", rm.vcall(emu, services, rm.SERVICEADMIN_CREATE, rm._text(emu, service),
                                                rm._text(emu, "Personal Folders"), 0, 0))
             out = emu.alloc(4)
             check("GetMsgServiceTable", rm.vcall(emu, services, rm.SERVICEADMIN_GET_TABLE, 0, out))
             self.uid = next(r[rm.PR_SERVICE_UID] for r in rm.all_rows(emu, emu.u32(out)))
             config = {rm.PR_PST_PATH: PST, rm.PR_DISPLAY_NAME: "Personal Folders"}
             if encryption is not None:
-                config[PR_PST_ENCRYPTION] = encryption
+                config[PR_PST_ENCRYPTION] = encryption | (UNICODE_FORMAT if UNICODE else 0)
             self.configure(services, config)
         self.session = rm.logon(emu, "Sample")
         self.store = rm.default_store(emu, self.session)
+        # The folders and messages handed out, which close() releases before the store.
+        self.held: List[int] = []
+
+    def keep(self, obj: int) -> int:
+        """Holds an object opened from the store until close(), which releases it."""
+        self.held.append(obj)
+        return obj
+
+    def release(self, obj: int) -> None:
+        """Releases an object that keep() holds, before close()."""
+        self.held.remove(obj)
+        rm.vcall(self.emu, obj, rm.UNKNOWN_RELEASE)
 
     def services(self):
         """The profile's IMsgServiceAdmin, made with the profile the first time, released on leaving the block."""
@@ -244,17 +274,21 @@ class Store:
     # Objects
 
     def ipm_subtree(self) -> int:
-        return rm.ipm_subtree(self.emu, self.store)
+        return self.keep(rm.ipm_subtree(self.emu, self.store))
 
     def folder(self, name: str) -> int:
         """A folder at the top of the IPM subtree, by name (Inbox, Outbox, Sent Items, Deleted Items)."""
-        return rm.folders_by_name(self.emu, self.store)[name]
+        folders = rm.folders_by_name(self.emu, self.store)
+        for other, folder in folders.items():
+            if other != name:
+                rm.vcall(self.emu, folder, rm.UNKNOWN_RELEASE)
+        return self.keep(folders[name])
 
     def create_folder(self, parent: int, name: str, props: Optional[Dict[int, object]] = None) -> int:
         out = self.emu.alloc(4)
         check("CreateFolder", rm.vcall(self.emu, parent, CREATE_FOLDER, FOLDER_GENERIC, rm._text(self.emu, name), 0,
                                        0, 0, out))
-        folder = self.emu.u32(out)
+        folder = self.keep(self.emu.u32(out))
         self.set_props(folder, {0x3613001E: "IPF.Note", **(props or {})})
         self.save(folder)
         return folder
@@ -265,7 +299,7 @@ class Store:
         {"props": {...}, "streams": {...}} or {"props": {...}, "message": {<create_message's arguments>}}."""
         out = self.emu.alloc(4)
         check("CreateMessage", rm.vcall(self.emu, folder, CREATE_MESSAGE, 0, 0, out))
-        message = self.emu.u32(out)
+        message = self.keep(self.emu.u32(out))
         self.fill(message, props, recipients, attachments, streams)
         if save:
             self.save(message)
@@ -296,7 +330,9 @@ class Store:
                 self.fill(embedded, inner.get("props", {}), inner.get("recipients", ()), inner.get("attachments", ()),
                           inner.get("streams"))
                 self.save(embedded)
+                rm.vcall(emu, embedded, rm.UNKNOWN_RELEASE)
             self.save(attach)
+            rm.vcall(emu, attach, rm.UNKNOWN_RELEASE)
 
     def entry_id(self, obj: int) -> bytes:
         return rm.get_prop(self.emu, obj, PR_ENTRYID)
@@ -384,13 +420,21 @@ class Store:
                 return {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
             return data.hex()
 
-        def unicode(data: bytes):
-            # The string up to its NUL. The bytes after it are whatever is in memory there.
-            end = next((i for i in range(0, len(data) - 1, 2) if data[i:i + 2] == b"\0\0"), len(data))
-            return data[:end].decode("utf-16-le", "surrogatepass")
+        def wide(address: int) -> bytes:
+            # The UTF-16 string at the address, up to its NUL.
+            data = b""
+            while True:
+                chunk = emu.read(address + len(data), 4096)
+                end = next((i for i in range(0, len(chunk), 2) if chunk[i:i + 2] == b"\0\0"), None)
+                if end is not None:
+                    return data + chunk[:end]
+                data += chunk
 
         def text(data: bytes):
             return small(data) if len(data) > DUMP_LIMIT else ansi(data)
+
+        def unicode_text(data: bytes):
+            return small(data) if len(data) > DUMP_LIMIT else data.decode("utf-16-le", "surrogatepass")
 
         for i in range(count):
             at = p_props + 16 * i
@@ -399,10 +443,11 @@ class Store:
             lo, hi = struct.unpack("<II", raw)
             if kind == 0x000A:
                 if lo == MAPI_E_NOT_ENOUGH_MEMORY and obj is not None:
-                    for real in (0x001E, 0x0102):
+                    for real in (0x001F if UNICODE else 0x001E, 0x0102):
                         data = self.read_stream(obj, (tag & 0xFFFF0000) | real)
                         if data is not None:
-                            values[f"{(tag & 0xFFFF0000) | real:08X}"] = text(data) if real == 0x001E else small(data)
+                            read = {0x001E: text, 0x001F: unicode_text}.get(real, small)
+                            values[f"{(tag & 0xFFFF0000) | real:08X}"] = read(data)
                             break
                     else:
                         values[f"{tag:08X}"] = {"error": f"{lo:08X}"}
@@ -424,7 +469,7 @@ class Store:
             elif kind == 0x001E:
                 value = text(emu.cstr(lo))
             elif kind == 0x001F:
-                value = emu.wstr(lo) if hasattr(emu, "wstr") else unicode(emu.read(lo, 2 * 4096))
+                value = unicode_text(wide(lo))
             elif kind == 0x0048:
                 value = emu.read(lo, 16).hex()
             elif kind == 0x0102:
@@ -435,6 +480,8 @@ class Store:
                     value = [small(emu.read(emu.u32(hi + 8 * j + 4), emu.u32(hi + 8 * j))) for j in range(lo)]
                 elif one == 0x001E:
                     value = [ansi(emu.cstr(emu.u32(hi + 4 * j))) for j in range(lo)]
+                elif one == 0x001F:
+                    value = [unicode_text(wide(emu.u32(hi + 4 * j))) for j in range(lo)]
                 elif one == 0x0048:
                     value = [emu.read(hi + 16 * j, 16).hex() for j in range(lo)]
                 elif one in MULTIPLE:
@@ -451,7 +498,7 @@ class Store:
         """IMAPIProp::GetProps with no tag array: every property the object lists, as the provider reports it."""
         emu = self.emu
         count, out = emu.alloc(4), emu.alloc(4)
-        hr = rm.vcall(emu, obj, GET_PROPS, 0, 0, count, out)
+        hr = rm.vcall(emu, obj, GET_PROPS, 0, text_flags(), count, out)
         check("GetProps", hr & ~0x00040380 if hr == 0x00040380 else hr)  # MAPI_W_ERRORS_RETURNED is a warning
         return self.read_values(emu.u32(out), emu.u32(count), obj)
 
@@ -469,11 +516,11 @@ class Store:
         emu = self.emu
         out = emu.alloc(4)
         result = {"properties": self.all_props(message)}
-        check("GetRecipientTable", rm.vcall(emu, message, GET_RECIPIENT_TABLE, 0, out))
+        check("GetRecipientTable", rm.vcall(emu, message, GET_RECIPIENT_TABLE, text_flags(), out))
         table = emu.u32(out)
         result["recipients"] = self.table_rows(table)
         rm.vcall(emu, table, rm.UNKNOWN_RELEASE)
-        check("GetAttachmentTable", rm.vcall(emu, message, GET_ATTACHMENT_TABLE, 0, out))
+        check("GetAttachmentTable", rm.vcall(emu, message, GET_ATTACHMENT_TABLE, text_flags(), out))
         table = emu.u32(out)
         attachments = []
         for row in self.table_rows(table):
@@ -527,6 +574,8 @@ class Store:
         def walk(folder: int) -> None:
             props = self.all_props(folder)
             folders[f"{struct.unpack('<I', bytes.fromhex(props[f'{PR_ENTRYID:08X}'])[-4:])[0]:08X}"] = props
+            if props.get(f"{PR_FOLDER_TYPE:08X}") == FOLDER_SEARCH:
+                return  # a search folder has no subfolders, and no hierarchy table (MAPI_E_NO_SUPPORT)
             for row in rm.subfolders(emu, folder):
                 child = rm.open_entry(emu, self.store, row[PR_ENTRYID])
                 walk(child)
@@ -535,6 +584,7 @@ class Store:
         out, kind = emu.alloc(4), emu.alloc(4)
         check("OpenEntry(root)", rm.vcall(emu, self.store, rm.STORE_OPEN_ENTRY, 0, 0, 0, rm.MAPI_BEST_ACCESS, kind, out))
         walk(emu.u32(out))
+        rm.vcall(emu, emu.u32(out), rm.UNKNOWN_RELEASE)
         return {"store": self.all_props(self.store), "folders": dict(sorted(folders.items()))}
 
     def dump_all(self) -> Dict[str, object]:
@@ -561,7 +611,7 @@ class Store:
 
         def table(obj: int, method: int, flags: int = 0) -> List[Dict[str, object]]:
             out = emu.alloc(4)
-            check("table", rm.vcall(emu, obj, method, flags, out))
+            check("table", rm.vcall(emu, obj, method, flags | text_flags(), out))
             result = self.table_rows(emu.u32(out))
             rm.vcall(emu, emu.u32(out), rm.UNKNOWN_RELEASE)
             return result
@@ -627,13 +677,18 @@ class Store:
         return {"store": self.all_props(self.store), "objects": objects, "errors": errors}
 
     def messages(self, folder: Optional[int] = None):
-        """Every message in the IPM subtree, depth first, as (entry ID, opened message)."""
+        """Every message in the IPM subtree, depth first, as (entry ID, opened message). The caller releases each
+        message."""
         emu = self.emu
         folder = folder or self.ipm_subtree()
         for row in rm.contents(emu, folder):
             yield row[PR_ENTRYID], rm.open_entry(emu, self.store, row[PR_ENTRYID])
         for row in rm.subfolders(emu, folder):
-            yield from self.messages(rm.open_entry(emu, self.store, row[PR_ENTRYID]))
+            child = rm.open_entry(emu, self.store, row[PR_ENTRYID])
+            try:
+                yield from self.messages(child)
+            finally:
+                rm.vcall(emu, child, rm.UNKNOWN_RELEASE)
 
     def msg_files(self, limit: Optional[int] = None) -> Dict[int, tuple]:
         """Each message in the IPM subtree (the first `limit`), by its NID (the last four bytes of its entry ID), as
@@ -657,6 +712,13 @@ class Store:
         global last_msgs, last_folders
         last_msgs = self.msg_files(MSG_LIMIT) if MSG_LIMIT != 0 else {}
         last_folders = self.dump_folders() if MSG_LIMIT != 0 else None
+        # Every object opened from the store, then the store, is released first, as a client releases them before it
+        # logs off. Outlook 2003's MSPST32 closes a store that is still held when MAPI shuts down without clearing
+        # dwReserved1 and dwReserved2.
+        for obj in reversed(self.held):
+            rm.vcall(self.emu, obj, rm.UNKNOWN_RELEASE)
+        self.held = []
+        rm.vcall(self.emu, self.store, rm.UNKNOWN_RELEASE)
         rm.logoff(self.emu, self.session)
         if password is not None:
             with self.services() as services:
