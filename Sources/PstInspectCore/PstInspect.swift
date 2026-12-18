@@ -1037,7 +1037,7 @@ struct Inspector {
                 }
                 return .object([
                     ("rowId", Self.hex(row.nid)),
-                    ("rowIndex", .uint(UInt64(row.rowIndex.dwRowIndex))),
+                    ("position", .uint(UInt64(row.position))),
                     ("cells", .object(cells)),
                 ])
             })),

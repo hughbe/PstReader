@@ -93,11 +93,11 @@ final class NDBStructureTests: XCTestCase {
             XCTAssertGreaterThan(typeResults.internalBlocks, 0, "\(type): no block has the i bit set")
         }
 
-        // 15 of them written by Outlook 97, 14 each by Outlook 98 and 2000 and 15 each by Outlook 2002 and 2003
+        // 15 of them written by Outlook 97, 14 each by Outlook 98 and 2000 and 15 each by Outlook 2002, 2003 and 2007
         // (OutlookTests), and each version's zero_row_size, whose block CRCs are all right. 15 of the Unicode files
-        // were written by Outlook 2003, with its Unicode zero_row_size.
-        XCTAssertEqual(86, files[.ansi])
-        XCTAssertEqual(63, files[.unicode])
+        // were written by Outlook 2003 and 15 by Outlook 2007, each with its Unicode zero_row_size.
+        XCTAssertEqual(102, files[.ansi])
+        XCTAssertEqual(79, files[.unicode])
     }
 
     private func walk(file: UnsafeRawBufferPointer, name: String, type: PstFileType, bref: BREF, ptype: PageType, blocks: inout [BBTENTRY], results: inout Results) throws {

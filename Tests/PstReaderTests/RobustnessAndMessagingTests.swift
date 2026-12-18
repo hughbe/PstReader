@@ -248,6 +248,27 @@ final class RobustnessAndMessagingTests: XCTestCase {
         XCTAssertEqual(0, try empty.getMessages().count)
     }
 
+    /// Outlook 2007's MSPST32 adds a search folder, All Messages (0x723), to every file, with an 0xAC contents table.
+    /// Each column with variable-size values keeps them in a subnode whose heap has the signature 0xA5, and a value
+    /// too large for that heap is in a subnode of that subnode: the 3,302-byte PidTagDisplayTo of three of
+    /// outlook2007_deleted_details's messages.
+    func testOutlook2007AllMessagesFolder() throws {
+        for version in ["2007", "2007unicode"] {
+            let pst = try PstFile(data: try getData(name: "outlook\(version)_deleted_details"))
+            let folder = try pst.getFolder(nid: NID(rawValue: 0x723))
+            XCTAssertTrue(folder.isSearchFolder, version)
+            XCTAssertEqual("All Messages", folder.displayName, version)
+            let messages = try folder.getMessages()
+            XCTAssertEqual(4, messages.count, version)
+            for message in messages {
+                let details = try message.getMessageDetails()
+                XCTAssertEqual(details.subject, message.subject, version)
+                XCTAssertEqual(details.displayTo, message.displayTo, version)
+            }
+            XCTAssertEqual([3302, 3302, 3302], messages.compactMap(\.displayTo).map(\.count).filter { $0 > 255 }, version)
+        }
+    }
+
     /// [MS-PST] 2.5.3 SPGET_MSGSTATUS: PidTagMessageStatus comes from the contents table, so the
     /// detailed message must keep it.
     func testMessageStatusSurvivesGetMessageDetails() throws {

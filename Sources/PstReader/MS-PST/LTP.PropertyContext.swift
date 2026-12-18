@@ -178,7 +178,7 @@ public struct PropertyContext: LTPContext, Sendable {
             if let size = record.wPropType.sizeInRecord {
                 return ValueLocation(storage: .inRecord, holder: holder, spans: holder.map { [$0.narrowed(from: 4, count: size)] } ?? [])
             }
-            if record.wPropType == .objectOrEmbeddedTable, record.dwValueHnid.rawValue != 0, let nid = try objectNid(id: id) {
+            if record.wPropType == .objectOrEmbeddedTable, !record.dwValueHnid.isEmpty, let nid = try objectNid(id: id) {
                 return try ndb.subnodeLocation(nid, in: subNodeTree, holder: holder)
             }
             return try heapOnNode.location(of: record.dwValueHnid, subnodes: subNodeTree, holder: holder)
@@ -197,7 +197,7 @@ public struct PropertyContext: LTPContext, Sendable {
             guard let property = record(id: id), property.wPropType == .objectOrEmbeddedTable else {
                 return nil
             }
-            if property.dwValueHnid.rawValue == 0 {
+            if property.dwValueHnid.isEmpty {
                 return nil
             }
 
@@ -217,7 +217,7 @@ public struct PropertyContext: LTPContext, Sendable {
 
             if property.wPropType == .objectOrEmbeddedTable {
                 // As readValue reads a PtypObject value.
-                guard property.dwValueHnid.rawValue != 0, let nid = try objectNid(id: id) else {
+                guard !property.dwValueHnid.isEmpty, let nid = try objectNid(id: id) else {
                     return false
                 }
                 if nid.rawValue == 0 {
@@ -237,6 +237,9 @@ public struct PropertyContext: LTPContext, Sendable {
             }
 
             let hnid = property.dwValueHnid
+            if hnid.isEmpty {
+                return true
+            }
             if hnid.hidType == .hid {
                 // A zero-length value is stored as a zero HID; the property still exists.
                 if try hnid.hid.isEmpty {
@@ -287,7 +290,7 @@ public struct PropertyContext: LTPContext, Sendable {
         /// PtypInteger64 (8 bytes), then the number of items in the MV property is 64 / 8 = 8 items. The size
         /// of the heap or node data MUST be an integer multiple of the data type size.
         func readMultiValuedPropertiesWithFixedSizeBaseType<T>(size: Int = MemoryLayout<T>.size, readFunc: (inout DataStream) throws -> T) throws -> [T]? {
-            if property.dwValueHnid.rawValue == 0 {
+            if property.dwValueHnid.isEmpty {
                 return []
             }
             
@@ -315,7 +318,7 @@ public struct PropertyContext: LTPContext, Sendable {
         /// the data layout is more complex. The following is the data format of a multi-valued property with
         /// variable-size base type.
         func readMultiValuedPropertiesWithVariableSizeBaseType<T>(readFunc: (inout DataStream, Int) throws-> T) throws -> [T]? {
-            if property.dwValueHnid.rawValue == 0 {
+            if property.dwValueHnid.isEmpty {
                 return []
             }
 
@@ -339,13 +342,13 @@ public struct PropertyContext: LTPContext, Sendable {
         case .floating32:
             return Float(bitPattern: property.dwValueHnid.rawValue)
         case .floating64:
-            if property.dwValueHnid.rawValue == 0 {
+            if property.dwValueHnid.isEmpty {
                 return 0.0
             }
             
             return try readData { (dataStream, count) in try dataStream.readDouble() }
         case .currency:
-            if property.dwValueHnid.rawValue == 0 {
+            if property.dwValueHnid.isEmpty {
                 return 0.0
             }
             
@@ -366,7 +369,7 @@ public struct PropertyContext: LTPContext, Sendable {
             /// [MS-PST] 2.3.3.5 PtypObject Properties
             /// When a property of type PtypObject is stored in a PC, the dwValueHnid value described in section 2.3.3.3
             /// points to a heap allocation that contains a structure that defines the size and location of the object data.
-            if property.dwValueHnid.rawValue == 0 {
+            if property.dwValueHnid.isEmpty {
                 return nil
             }
             
@@ -389,13 +392,13 @@ public struct PropertyContext: LTPContext, Sendable {
         case .integer64:
             return try readData { (dataStream, count) in try dataStream.read(endianess: .littleEndian) as Int64 }
         case .string8:
-            if property.dwValueHnid.rawValue == 0 {
+            if property.dwValueHnid.isEmpty {
                 return ""
             }
             
             return try readData { LTP.decodeString8(try $0.readBytes(count: $1), codePage: codePage) }
         case .string:
-            if property.dwValueHnid.rawValue == 0 {
+            if property.dwValueHnid.isEmpty {
                 return ""
             }
 
@@ -424,7 +427,7 @@ public struct PropertyContext: LTPContext, Sendable {
             return try readData { (dataStream, count) in try RuleAction(dataStream: &dataStream, standard: true) }
         case .binary:
             // A zero-length value is stored as a zero HID; the property still exists.
-            if property.dwValueHnid.hidType == .hid, try property.dwValueHnid.hid.isEmpty {
+            if try property.dwValueHnid.isEmpty || property.dwValueHnid.hidType == .hid && property.dwValueHnid.hid.isEmpty {
                 return Data()
             }
 

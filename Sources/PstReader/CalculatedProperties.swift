@@ -487,14 +487,30 @@ internal enum CalculatedProperties {
         }
 
         // SPGET_RTF_IN_SYNC. MS-PST gives true only if there is an RTF body and a stored PidTagRtfInSync is true.
-        // Outlook 97's to 2002's MSPST32 give a stored value as it is, and list it only then. Outlook 2003's never
-        // stores it, lists it on every message, and gives true if the message has an RTF body, or has no body at
-        // all: no plain text and no HTML. PstReader gives a stored value as stored, and otherwise Outlook 2003's.
+        // Outlook 97's to 2002's MSPST32 give a stored value as it is, and list it only then. Outlook 2003's and
+        // 2007's never store it and list it on every message. Outlook 2003's ignores a stored value and gives true
+        // if the message has an RTF body, or has no body at all: no plain text and no HTML. Outlook 2007's gives a
+        // stored value as stored, and otherwise Outlook 2003's value. When the RTF body can't be read, Outlook
+        // 2003's still gives true, and Outlook 2007's gives the RTF body's error, whether the value is stored or
+        // not. PstReader gives Outlook 2007's.
         let hasRtf = has(rtfCompressed)
         let hasHtml = has(html)
         let hasBody = has(body)
-        if !properties.hasProperty(id: rtfInSync) {
-            builder.always(rtfInSync) { hasRtf || (!hasBody && !hasHtml) }
+        if properties.hasProperty(id: rtfInSync) {
+            if hasRtf {
+                builder.replace(rtfInSync) {
+                    _ = try properties.getProperty(id: rtfCompressed)
+                    return try properties.getProperty(id: rtfInSync)
+                }
+            }
+        } else {
+            builder.always(rtfInSync) {
+                if hasRtf {
+                    _ = try properties.getProperty(id: rtfCompressed)
+                    return true
+                }
+                return !hasBody && !hasHtml
+            }
         }
 
         // SPGET_CONVERSATION_ID ([MS-PST] 5.4). Its List behavior is ALLOW, and it's never stored.
@@ -512,7 +528,7 @@ internal enum CalculatedProperties {
         let bodyType: UInt32 = store.isUnicode ? 0x001F : 0x001E
         builder.never(pstBestBodyProptag) { () -> Any? in
             let tag: UInt32
-            if hasRtf, try properties.getProperty(id: rtfInSync) as? Bool == true {
+            if hasRtf, (try? properties.getProperty(id: rtfInSync)) as? Bool == true {
                 tag = UInt32(rtfCompressed) << 16 | 0x0102
             } else if hasHtml {
                 tag = UInt32(html) << 16 | 0x0102

@@ -143,7 +143,7 @@ final class LayeredAPITests: XCTestCase {
         XCTAssertTrue(table.columns.contains { $0.tag.id == 0x3001 })
 
         let rows = try table.rows()
-        XCTAssertEqual(table.rowIndex.count, rows.count)
+        XCTAssertEqual(try table.rowIndex().count, rows.count)
         XCTAssertTrue(rows.allSatisfy(\.hasLtpRowId))
         let top = try XCTUnwrap(try pst.getRootFolder().children.first { $0.displayName == "Top of Personal Folders" })
         XCTAssertEqual(Set(top.children.map(\.nid.rawValue)), Set(rows.map(\.nid.rawValue)))

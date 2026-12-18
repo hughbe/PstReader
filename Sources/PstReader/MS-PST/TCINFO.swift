@@ -98,7 +98,8 @@ public struct TCINFO: CustomDebugStringConvertible, Sendable {
     /// 24     | 4    | NID of the subnode holding the column definitions
     /// 28     | 12   | unknown
     /// Each column definition is 16 bytes: the property tag (4), ibData (2), cbData (2), iBit (2), 2 unknown
-    /// bytes, and the NID of a subnode whose heap holds the column's variable-size values, or zero.
+    /// bytes, and the NID of a subnode whose heap holds the column's variable-size values, or zero. A value too
+    /// large for that heap is in a subnode of that subnode, as Outlook 2007 writes a long PidTagDisplayTo.
     /// - Parameter columnDefinitions: reads the data of a subnode of the table's node.
     init(acDataStream dataStream: inout DataStream, type: PstFileType, columnDefinitions: (NID) throws -> [UInt8]) throws {
         let bTypeRaw: UInt8 = try dataStream.read()

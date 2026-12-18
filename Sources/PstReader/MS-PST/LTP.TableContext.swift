@@ -42,8 +42,9 @@ public struct TableContext: LTPContext, Sendable {
     /// The table's TCINFO: its columns, and where its row index and row matrix are.
     public let tcInfo: TCINFO
     let heapOnNode: HN
-    /// The row index's BTH, or nil for a table read in row matrix order (`inMatrixOrder`).
-    let bTreeOnHeap: BTreeOnHeap<TCROWID>?
+    /// The sizes of the row index's keys and records.
+    let rowIndexCbKey: UInt8
+    let rowIndexCbEnt: UInt8
     let subNodeTree: BTree<Node>?
 
     /// The table's columns ([MS-PST] 2.3.4.2).
@@ -54,9 +55,14 @@ public struct TableContext: LTPContext, Sendable {
     public var heap: Heap {
         return heapOnNode
     }
-    /// The row index ([MS-PST] 2.3.4.3): each row's ID and its position in the row matrix, in ascending order of ID.
-    public var rowIndex: [TCROWID] {
-        return bTreeOnHeap?.bthList ?? []
+    /// Reads the row index ([MS-PST] 2.3.4.3): each row's ID and its position in the row matrix, in ascending order
+    /// of ID. The table's rows don't come from it: `rows()` gives each row of the row matrix, in order.
+    public func rowIndex() throws -> [TCROWID] {
+        guard !tcInfo.hidRowIndex.isEmpty else {
+            return []
+        }
+        return try BTreeOnHeap<TCROWID>(heapOnNode: heapOnNode, hid: tcInfo.hidRowIndex, type: ndb.type,
+                                        sizes: (cbKey: rowIndexCbKey, cbEnt: rowIndexCbEnt)).bthList
     }
     /// The node's subnode BTree, which holds a large row matrix and values too large for the heap.
     public var subnodes: SubnodeTree? {
@@ -67,18 +73,33 @@ public struct TableContext: LTPContext, Sendable {
     public init(_ nodeDatabase: NodeDatabase, nid: NID, in subnodes: SubnodeTree? = nil) throws {
         if let subnodes = subnodes {
             try self.init(ndb: nodeDatabase, nid: nid, subNodeTree: subnodes.tree)
+        } else if nid.type == .unknown {
+            guard let node = try nodeDatabase.lookupNode(nid: nid) else {
+                throw PstReadError.noSuchNode(nid: nid.rawValue)
+            }
+            try self.init(ndb: nodeDatabase, subNodeTree: try nodeDatabase.readSubNodeBTree(bid: node.subDataBid),
+                          heapOnNode: try HN(ndb: nodeDatabase, dataBid: node.dataBid), dataBid: node.dataBid,
+                          allowsWideRowIndex: true)
         } else {
             try self.init(ndb: nodeDatabase, nid: nid)
         }
     }
-    /// The heaps that columns of an 0xAC table keep their variable-size values in, by subnode NID.
-    let valueHeaps: [UInt32: HN]
+    /// Where the columns of an 0xAC table keep their variable-size values, by subnode NID: each column's subnode is a
+    /// heap, and a value too large for it is in a subnode of that subnode, so in its own subnode tree.
+    struct ColumnValues: Sendable {
+        let heap: HN
+        let subNodeTree: BTree<Node>?
+    }
+
+    let valueHeaps: [UInt32: ColumnValues]
     
     init(ndb: NDB, subNodeTree: BTree<Node>?, dataBid: BID) throws {
         try self.init(ndb: ndb, subNodeTree: subNodeTree, heapOnNode: try HN(ndb: ndb, dataBid: dataBid), dataBid: dataBid)
     }
 
-    init(ndb: NDB, subNodeTree: BTree<Node>?, heapOnNode: HN, dataBid: BID, readsRowIndex: Bool = true) throws {
+    /// `allowsWideRowIndex` accepts a row index with 4-byte dwRowIndex values in an ANSI file, for a table in a node
+    /// whose NID type MS-PST doesn't define.
+    init(ndb: NDB, subNodeTree: BTree<Node>?, heapOnNode: HN, dataBid: BID, allowsWideRowIndex: Bool = false) throws {
         self.subNodeTree = subNodeTree
         self.ndb = ndb
 
@@ -104,10 +125,12 @@ public struct TableContext: LTPContext, Sendable {
             let tcInfo = try TCINFO(acDataStream: &dataStream, type: ndb.type) { nid in
                 return Array(try ndb.readData(dataBid: try subNode(nid).dataBid))
             }
-            var valueHeaps: [UInt32: HN] = [:]
+            var valueHeaps: [UInt32: ColumnValues] = [:]
             // In order, so a damaged file always reports the same error.
             for nid in Set(tcInfo.rgTCOLDESC.compactMap { $0.valuesNid?.rawValue }).sorted() {
-                valueHeaps[nid] = try HN(ndb: ndb, dataBid: try subNode(NID(rawValue: nid)).dataBid)
+                let node = try subNode(NID(rawValue: nid))
+                valueHeaps[nid] = ColumnValues(heap: try HN(ndb: ndb, dataBid: node.dataBid),
+                                               subNodeTree: try ndb.readSubNodeBTree(bid: node.subDataBid))
             }
 
             self.tcInfo = tcInfo
@@ -126,29 +149,36 @@ public struct TableContext: LTPContext, Sendable {
         /// the primary key because of its uniqueness within a PST.
         /// The following is the layout of the BTH data record used in the RowIndex.
         // 0xAC tables, which later Outlooks write, have 4-byte dwRowIndex values even in ANSI files
-        // (aspose_Outlook.pst). Reading the first 2 bytes of each still gives the row's index.
-        let rowIndexSizes = firstBlock.bClientSig! == .ac ? (cbKey: UInt8(4), cbEnt: UInt8(4)) : TCROWID.sizes(type: ndb.type)
-        if readsRowIndex {
-            self.bTreeOnHeap = try BTreeOnHeap<TCROWID>(heapOnNode: heapOnNode, hid: tcInfo.hidRowIndex, type: ndb.type, sizes: rowIndexSizes)
-        } else {
-            // Outlook 2003's MSPST32 checks the row index's bType, cbKey and cbEnt then, but not its bIdxLevels or
-            // hidRoot, and reads no header when hidRowIndex is 0.
-            if !tcInfo.hidRowIndex.isEmpty {
-                var header = try heapOnNode.getDataStream(hid: tcInfo.hidRowIndex)
-                let bType: UInt8 = try header.read()
-                let cbKey: UInt8 = try header.read()
-                let cbEnt: UInt8 = try header.read()
-                if bType != ClientSignature.bth.rawValue {
-                    try ndb.recover(.invalidBtype(btype: bType), by: .ignored)
-                }
-                if cbKey != rowIndexSizes.cbKey {
-                    try ndb.recover(.invalidCbKey(cbKey: cbKey), by: .usedRequiredSize)
-                }
-                if cbEnt != rowIndexSizes.cbEnt {
-                    try ndb.recover(.invalidCbEnt(cbEnt: cbEnt), by: .usedRequiredSize)
-                }
+        // (aspose_Outlook.pst). So do the 0x7C tables Outlook 2007 writes in nodes 0x6D7 and 0x6F8, whose NID types
+        // MS-PST doesn't define, whose row index headers give a cbEnt of 4. No version of MSPST32 opens a folder's
+        // table with them. Reading the first 2 bytes of each still gives the row's index.
+        var rowIndexCbEnt: UInt8?
+        if allowsWideRowIndex, ndb.type == .ansi, !tcInfo.hidRowIndex.isEmpty,
+           var header = try? heapOnNode.getDataStream(hid: tcInfo.hidRowIndex),
+           (try? header.read() as UInt8) != nil, (try? header.read() as UInt8) != nil {
+            rowIndexCbEnt = try? header.read() as UInt8
+        }
+        let rowIndexSizes = firstBlock.bClientSig! == .ac || rowIndexCbEnt == 4
+            ? (cbKey: UInt8(4), cbEnt: UInt8(4)) : TCROWID.sizes(type: ndb.type)
+        self.rowIndexCbKey = rowIndexSizes.cbKey
+        self.rowIndexCbEnt = rowIndexSizes.cbEnt
+        // The rows are read from the row matrix, as Outlook 2007's MSPST32 reads them. It checks the row index's
+        // bType, cbKey and cbEnt when it opens the table, but not its bIdxLevels, hidRoot or records, and reads no
+        // header when hidRowIndex is 0.
+        if !tcInfo.hidRowIndex.isEmpty {
+            var header = try heapOnNode.getDataStream(hid: tcInfo.hidRowIndex)
+            let bType: UInt8 = try header.read()
+            let cbKey: UInt8 = try header.read()
+            let cbEnt: UInt8 = try header.read()
+            if bType != ClientSignature.bth.rawValue {
+                try ndb.recover(.invalidBtype(btype: bType), by: .ignored)
             }
-            self.bTreeOnHeap = nil
+            if cbKey != rowIndexSizes.cbKey {
+                try ndb.recover(.invalidCbKey(cbKey: cbKey), by: .usedRequiredSize)
+            }
+            if cbEnt != rowIndexSizes.cbEnt {
+                try ndb.recover(.invalidCbEnt(cbEnt: cbEnt), by: .usedRequiredSize)
+            }
         }
 
         // MSPST32 refuses to open a table with no columns, or whose row matrix can't be found, even when the
@@ -163,21 +193,19 @@ public struct TableContext: LTPContext, Sendable {
         }
     }
 
-    /// The receive folder table (NID 0x62B, [MS-PST] 2.4.1) as MSPST32 reads it when it logs on, whose rows are
-    /// each row in the row matrix, in order. Outlook 97's, 2002's and 2003's MSPST32 open a file whose receive
-    /// folder table's row index has a damaged hidRoot or damaged records, so they don't use the row index then.
-    static func inMatrixOrder(_ ndb: NDB, nid: NID) throws -> TableContext {
+    /// The receive folder table (NID 0x62B, [MS-PST] 2.4.1) as MSPST32 reads it when it logs on: the subnode BTree
+    /// is read only when the row matrix is in a subnode.
+    static func receiveFolderTable(_ ndb: NDB, nid: NID) throws -> TableContext {
         guard let node = try ndb.lookupNode(nid: nid) else {
             throw PstReadError.noSuchNode(nid: nid.rawValue)
         }
         let heap = try HN(ndb: ndb, dataBid: node.dataBid)
-        let unread = try TableContext(ndb: ndb, subNodeTree: nil, heapOnNode: heap, dataBid: node.dataBid, readsRowIndex: false)
-        // The subnode BTree is read only when the row matrix is in a subnode.
+        let unread = try TableContext(ndb: ndb, subNodeTree: nil, heapOnNode: heap, dataBid: node.dataBid)
         guard unread.tcInfo.hnidRows.hidType != .hid, unread.tcInfo.hnidRows.nid.rawValue != 0 else {
             return unread
         }
         let subNodeTree = try ndb.readSubNodeBTree(bid: node.subDataBid)
-        return try TableContext(ndb: ndb, subNodeTree: subNodeTree, heapOnNode: heap, dataBid: node.dataBid, readsRowIndex: false)
+        return try TableContext(ndb: ndb, subNodeTree: subNodeTree, heapOnNode: heap, dataBid: node.dataBid)
     }
 
     /// Reads the table's rows.
@@ -228,8 +256,20 @@ public struct TableContext: LTPContext, Sendable {
             // The row matrix is the subnode's data at bidData; any bidSub it has holds nothing
             // the matrix needs.
             
-            let dataBlocks = try ndb.readBlocksWithSources(dataBid: subNode.dataBid).map { block, bytes in
+            var dataBlocks = try ndb.readBlocksWithSources(dataBid: subNode.dataBid).map { block, bytes in
                 RowDataBlock(buffer: bytes, source: block.map { ByteSpan(block: $0, range: 0 ..< bytes.count) })
+            }
+            // Where lcbTotal says there's more data than the blocks hold, MSPST32 reads the rest as more rows of the
+            // last block. Those bytes are zeros here, so their rows have no cells, and no PidTagLtpRowId.
+            while dataBlocks.count > 1, let last = dataBlocks.last, last.source == nil {
+                dataBlocks.removeLast()
+                let previous = dataBlocks.removeLast()
+                dataBlocks.append(RowDataBlock(buffer: previous.buffer + last.buffer, source: previous.source))
+            }
+            // MSPST32 refuses a table whose last row matrix block doesn't hold a whole number of rows.
+            let rowSize = Int(tcInfo.rgib.bm)
+            if rowSize > 0, let last = dataBlocks.last, last.count % rowSize != 0 {
+                try ndb.recover(.invalidRowMatrixRemainder(size: last.count, rowSize: rowSize), by: .readWhatFits)
             }
             return try readTableData(dataBlocks: dataBlocks)
         } else {
@@ -240,8 +280,10 @@ public struct TableContext: LTPContext, Sendable {
     func readValue(column: TCOLDESC, blockDataStream: inout DataStream, rowOffset: Int, codePage: UInt32?) throws -> Any? {
         try blockDataStream.seek(to: rowOffset + Int(column.ibData))
         func readData<T>(hnid: HNID, readFunc: (inout DataStream, Int) throws -> T) throws -> T? {
-            let heap = column.valuesNid.flatMap { valueHeaps[$0.rawValue] } ?? heapOnNode
-            return try heap.getBytes(subNodeTree: subNodeTree, hnid: hnid, readFunc: readFunc)
+            if let values = column.valuesNid.flatMap({ valueHeaps[$0.rawValue] }) {
+                return try values.heap.getBytes(subNodeTree: values.subNodeTree, hnid: hnid, readFunc: readFunc)
+            }
+            return try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: hnid, readFunc: readFunc)
         }
         
         /// [MS-PST] 2.3.4.4.2 Variable-sized Data
@@ -268,7 +310,7 @@ public struct TableContext: LTPContext, Sendable {
         /// This contrasts with the PC in that the TC stores 8-byte values inline (in rgdwData), whereas a PC
         /// would use an HNID for any data that exceeds 4-bytes in size.
         func readMultiValuedPropertiesWithFixedSizeBaseType<T>(hnid: HNID, size: Int = MemoryLayout<T>.size, readFunc: (inout DataStream) throws -> T) throws -> [T]? {
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return []
             }
             
@@ -286,7 +328,7 @@ public struct TableContext: LTPContext, Sendable {
         }
         
         func readMultiValuedPropertiesWithVariableSizeBaseType<T>(hnid: HNID, readFunc: (inout DataStream, Int) throws -> T) throws -> [T]? {
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return []
             }
             
@@ -357,7 +399,7 @@ public struct TableContext: LTPContext, Sendable {
             }
 
             let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return nil
             }
 
@@ -384,7 +426,7 @@ public struct TableContext: LTPContext, Sendable {
             }
             
             let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return ""
             }
             
@@ -395,7 +437,7 @@ public struct TableContext: LTPContext, Sendable {
             }
 
             let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return ""
             }
 
@@ -412,7 +454,7 @@ public struct TableContext: LTPContext, Sendable {
             }
             
             let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return nil
             }
 
@@ -423,7 +465,7 @@ public struct TableContext: LTPContext, Sendable {
             }
             
             let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return nil
             }
 
@@ -437,7 +479,7 @@ public struct TableContext: LTPContext, Sendable {
             }
             
             let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return nil
             }
 
@@ -448,7 +490,7 @@ public struct TableContext: LTPContext, Sendable {
             }
             
             let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return nil
             }
 
@@ -461,7 +503,7 @@ public struct TableContext: LTPContext, Sendable {
             }
             
             let hnid = try HNID(dataStream: &blockDataStream, type: ndb.type)
-            if hnid.rawValue == 0 {
+            if hnid.isEmpty {
                 return Data()
             }
             
@@ -564,28 +606,18 @@ public struct TableContext: LTPContext, Sendable {
             throw PstReadError.invalidRgib(b4: tcInfo.rgib.b4, b2: tcInfo.rgib.b2, b1: tcInfo.rgib.b1, bm: tcInfo.rgib.bm)
         }
         
-        // [MS-PST] 2.3.4.4: rows don't span blocks, so each block but the last holds rowsPerBlock rows (and is
-        // padded to the block's size), and the last holds the rest. MSPST32 refuses a table whose row matrix
-        // doesn't have the blocks its row count needs.
+        // [MS-PST] 2.3.4.4: rows don't span blocks, so each block but the last holds rowsPerBlock rows and is padded
+        // to the block's size, and the last holds the rest. The table's rows are each whole row in the row matrix,
+        // in ascending order of PidTagLtpRowId, as Outlook 2007's MSPST32 gives them, so a row index entry that is
+        // missing, repeated or past the end changes nothing. Outlook 97 to 2003 find each row through the row index
+        // instead, in the order of its keys.
         let rowSize = Int(tcInfo.rgib.bm)
-        // Without the row index, each whole row in the matrix is a row.
-        let index = bTreeOnHeap?.bthList ?? (0 ..< dataBlocks.reduce(0) { $0 + $1.count / rowSize }).map {
-            TCROWID(dwRowID: NID(rawValue: 0), dwRowIndex: UInt32($0))
-        }
-        let rowCount = index.count
         let blockCapacity = Int(ndb.type.blockSize) - Int(ndb.type.blockTrailerSize)
-        let expectedBlocks = max(1, (rowCount + Int(rowsPerBlock) - 1) / Int(rowsPerBlock))
-        let lastRows = rowCount - (expectedBlocks - 1) * Int(rowsPerBlock)
-        let blocksFit = dataBlocks.count == expectedBlocks && dataBlocks.enumerated().allSatisfy { index, block in
-            let needed = index == expectedBlocks - 1 ? lastRows * rowSize : Int(rowsPerBlock) * rowSize
-            return block.count >= needed && block.count <= blockCapacity
-        }
-        guard blocksFit else {
-            throw PstReadError.invalidRowMatrixSize(expected: rowCount * rowSize, actual: dataBlocks.reduce(0) { $0 + $1.count })
-        }
-        // Each block but the last is a whole block, padded after its last row.
         for (index, block) in dataBlocks.enumerated().dropLast() where block.count != blockCapacity {
             try ndb.recover(.rowMatrixBlockNotFull(block: index, size: block.count), by: .ignored)
+        }
+        let positions = dataBlocks.indices.flatMap { block in
+            (0 ..< dataBlocks[block].count / rowSize).map { (block: block, offset: dataBlocks[block].offset + $0 * rowSize) }
         }
 
         // [MS-PST] 2.3.4.4.1: iBit counts from the most significant bit of each CEB byte.
@@ -593,23 +625,15 @@ public struct TableContext: LTPContext, Sendable {
             return buffer[cebOffset + Int(column.iBit) / 8] & (0x01 << (7 - (Int(column.iBit) % 8))) != 0
         }
 
-        let codePageColumn = tcInfo.rgTCOLDESC.first(where: { $0.tag.id == LTP.messageCodepagePropertyId && $0.tag.type == .integer32 })
+        let findable = findableColumns
+        let codePageColumn = findable.first(where: { $0.tag.id == LTP.messageCodepagePropertyId && $0.tag.type == .integer32 })
         let blocks = dataBlocks.map { DataStream($0.buffer) }
         let sources = dataBlocks.map(\.source)
         var entries: [Rows.Entry] = []
-        entries.reserveCapacity(index.count)
-        for index in index {
-            let blockNum = Int(index.dwRowIndex / rowsPerBlock)
-            if blockNum >= dataBlocks.count {
-                throw PstReadError.invalidBlockNum(blockNum: blockNum)
-            }
-            
+        entries.reserveCapacity(positions.count)
+        for (blockNum, rowOffset) in positions {
             let dataBlock = dataBlocks[blockNum]
-            let rowOffset = dataBlock.offset + Int(index.dwRowIndex % rowsPerBlock) * Int(tcInfo.rgib.bm)
             let readPosition = rowOffset + Int(tcInfo.rgib.b1)
-            if readPosition > dataBlock.offset + dataBlock.count {
-                throw PstReadError.invalidRowOffset(rowOffset: rowOffset)
-            }
             if readPosition + rgCEBSize > dataBlock.buffer.count {
                 // Reading the CEB fails as reading past the block does.
                 var blockDataStream = blocks[blockNum]
@@ -631,9 +655,8 @@ public struct TableContext: LTPContext, Sendable {
             // As with a dictionary built column by column, the last column with an ID that exists in the row
             // gives the ID's value.
             var columns: [TCOLDESC] = []
-            columns.reserveCapacity(columnOrder.count)
-            for position in columnOrder.indices {
-                let column = tcInfo.rgTCOLDESC[columnOrder[position]]
+            columns.reserveCapacity(findable.count)
+            for column in findable {
                 guard exists(column, in: dataBlock.buffer, at: readPosition) else {
                     continue
                 }
@@ -651,28 +674,84 @@ public struct TableContext: LTPContext, Sendable {
                 rowID = (try readValue(column: column, blockDataStream: &blockDataStream, rowOffset: rowOffset, codePage: nil) as? Int32).map { NID(rawValue: UInt32(bitPattern: $0)) }
             }
 
-            entries.append(Rows.Entry(nid: rowID ?? index.dwRowID, hasRowID: rowID != nil, rowIndex: index, block: blockNum, rowOffset: rowOffset, codePage: codePage, columns: columns))
+            entries.append(Rows.Entry(nid: rowID ?? NID(rawValue: 0), hasRowID: rowID != nil, position: entries.count, block: blockNum, rowOffset: rowOffset, codePage: codePage, columns: columns))
         }
-        
+
+        // A row without a PidTagLtpRowId is named by the dwRowID of the row index entry that gives it, if the row
+        // index can be read.
+        if entries.contains(where: { !$0.hasRowID }) {
+            var ids: [UInt32: NID] = [:]
+            for entry in (try? rowIndex()) ?? [] where ids[entry.dwRowIndex] == nil {
+                ids[entry.dwRowIndex] = entry.dwRowID
+            }
+            entries = entries.map { entry in
+                guard !entry.hasRowID, let nid = ids[UInt32(entry.position)] else {
+                    return entry
+                }
+                return Rows.Entry(nid: nid, hasRowID: false, position: entry.position, block: entry.block, rowOffset: entry.rowOffset, codePage: entry.codePage, columns: entry.columns)
+            }
+        }
+        // Rows without a PidTagLtpRowId come last, in row matrix order.
+        entries.sort { left, right in
+            if left.hasRowID != right.hasRowID {
+                return left.hasRowID
+            }
+            if left.hasRowID, left.nid.rawValue != right.nid.rawValue {
+                return left.nid.rawValue < right.nid.rawValue
+            }
+            return left.position < right.position
+        }
+
         return Rows(table: self, blocks: blocks, sources: sources, entries: entries)
     }
 
-    /// The columns' indexes, in ascending order of property ID and, for the same ID, in their own order.
-    private var columnOrder: [Int] {
-        return tcInfo.rgTCOLDESC.indices.sorted {
-            let left = tcInfo.rgTCOLDESC[$0].tag.id
-            let right = tcInfo.rgTCOLDESC[$1].tag.id
-            return left != right ? left < right : $0 < $1
+    /// The columns whose values are read, in ascending order of property ID and, for the same ID, in their own
+    /// order. Outlook's MSPST32, from 97 to 2007, finds a column with a binary search on its whole tag, which assumes
+    /// the columns are in ascending order of tag ([MS-PST] 2.3.4.1). When they aren't, the search can miss a column,
+    /// and MSPST32 then gives no value for it in any row; Outlook 2007's adds the column to the table again, with
+    /// each row's value taken from its object. So a column the search doesn't find is left out, unless the file is
+    /// read with `.recover`. Of several columns with the same tag, the search finds one.
+    private var findableColumns: [TCOLDESC] {
+        let all = tcInfo.rgTCOLDESC
+        var indexes = Array(all.indices)
+        if !ndb.recovers {
+            func tag(_ column: TCOLDESC) -> UInt32 {
+                return UInt32(column.tag.id) << 16 | UInt32(column.tag.rawType)
+            }
+            func find(_ wanted: UInt32) -> Int? {
+                var low = 0, high = all.count - 1
+                while low <= high {
+                    let middle = (low + high) >> 1
+                    let found = tag(all[middle])
+                    if found == wanted {
+                        return middle
+                    }
+                    if wanted < found {
+                        high = middle - 1
+                    } else {
+                        low = middle + 1
+                    }
+                }
+                return nil
+            }
+            indexes = Set(all.compactMap { find(tag($0)) }).sorted()
         }
+        return indexes.sorted {
+            let left = all[$0].tag.id
+            let right = all[$1].tag.id
+            return left != right ? left < right : $0 < $1
+        }.map { all[$0] }
     }
 
-    /// A table's rows. A row's values are decoded when they're read.
+    /// A table's rows, in ascending order of PidTagLtpRowId, with any without one last. A row's values are decoded
+    /// when they're read.
     public struct Rows: RandomAccessCollection, Sendable {
         struct Entry {
-            /// The row's PidTagLtpRowId, or the row index's dwRowID for a row without one.
+            /// The row's PidTagLtpRowId, or for a row without one, the dwRowID of the row index entry that gives it.
             let nid: NID
             let hasRowID: Bool
-            let rowIndex: TCROWID
+            /// The row's place in the row matrix.
+            let position: Int
             let block: Int
             let rowOffset: Int
             let codePage: UInt32?
@@ -703,7 +782,7 @@ public struct TableContext: LTPContext, Sendable {
 
         public subscript(position: Int) -> TableRow {
             let entry = entries[position]
-            return TableRow(nid: entry.nid, rowIndex: entry.rowIndex, hasLtpRowId: entry.hasRowID, properties: PropertiesReader(source: RowValues(table: table, stream: blocks[entry.block], source: entry.block < sources.count ? sources[entry.block] : nil, entry: entry)))
+            return TableRow(nid: entry.nid, position: entry.position, hasLtpRowId: entry.hasRowID, properties: PropertiesReader(source: RowValues(table: table, stream: blocks[entry.block], source: entry.block < sources.count ? sources[entry.block] : nil, entry: entry)))
         }
     }
 
@@ -770,23 +849,25 @@ public struct TableContext: LTPContext, Sendable {
             var stream = self.stream
             try stream.seek(to: entry.rowOffset + Int(column.ibData))
             let hnid = try HNID(dataStream: &stream, type: table.ndb.type)
-            let heap = column.valuesNid.flatMap { table.valueHeaps[$0.rawValue] } ?? table.heapOnNode
+            let values = column.valuesNid.flatMap { table.valueHeaps[$0.rawValue] }
+            let heap = values?.heap ?? table.heapOnNode
+            let subnodes = values == nil ? table.subNodeTree : values?.subNodeTree
             if column.tag.type == .objectOrEmbeddedTable, hnid.rawValue != 0, hnid.hidType == .hid {
                 var objectStream = try heap.getDataStream(hid: try hnid.hid)
                 let nid = try NID(dataStream: &objectStream)
-                return try table.ndb.subnodeLocation(nid, in: table.subNodeTree, holder: cell)
+                return try table.ndb.subnodeLocation(nid, in: subnodes, holder: cell)
             }
-            return try heap.location(of: hnid, subnodes: table.subNodeTree, holder: cell)
+            return try heap.location(of: hnid, subnodes: subnodes, holder: cell)
         }
     }
     
     /// One row of a table.
     public struct TableRow: Sendable {
         /// The object the row is for: its PidTagLtpRowId, which for an object's row is its NID, or for a row without
-        /// one, the row index's dwRowID.
+        /// one, the dwRowID of the row index entry that gives the row, or 0 if none does.
         public var nid: NID
-        /// The row's entry in the row index: its dwRowID, and its position in the row matrix.
-        public var rowIndex: TCROWID
+        /// The row's place in the row matrix.
+        public var position: Int
         /// Whether the row has a PidTagLtpRowId cell ([MS-PST] 2.3.4.1).
         public var hasLtpRowId: Bool
         /// The row's cells. Each is decoded when it's read.

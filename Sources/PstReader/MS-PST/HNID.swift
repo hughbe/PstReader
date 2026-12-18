@@ -41,6 +41,13 @@ public struct HNID: Sendable {
     public var nid: NID {
         return NID(rawValue: (UInt32(wValue2) << 16) | UInt32(wValue1))
     }
+
+    /// Whether the HNID names no data, so its value is empty. MS-PST 2.3.3.2 gives this meaning only to HID 0, but
+    /// Outlook's MSPST32, from 97 to 2007, reads any HNID below 0x20, whose index is 0, as an empty value, whatever
+    /// its type.
+    public var isEmpty: Bool {
+        return rawValue < 0x20
+    }
     
     init(dataStream: inout DataStream, type: PstFileType) throws {
         let wValue1: UInt16 = try dataStream.read(endianess: .littleEndian)
