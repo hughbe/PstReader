@@ -1,22 +1,23 @@
 """An Outlook version's Inbox Repair Tool, SCANPST.EXE from its CD, run headless under WindowsHarness, and a comparison
 of what it finds in damaged files with what PstReader finds. --outlook picks the version: 97 (5.0.1457.3, the default),
-98, 2000 or 2002 (all three 5.5.2174.0, the same program), or 2003 (11.0.5510, a new program).
+98, 2000 or 2002 (all three 5.5.2174.0, the same program), 2003 (11.0.5510, a new program) or 2007 (12.0.4518.1014).
 
-SCANPST.EXE has its own PST code: it doesn't use MSPST32. Outlook 2003's keeps it in two DLLs, SCNPST32.DLL for ANSI
-files and SCNPST64.DLL for Unicode files, which use Outlook 2003's MAPI, so it runs on a machine with that installed
-(messaging.emulator). It is driven as a user would: the file's path is entered,
+SCANPST.EXE has its own PST code: it doesn't use MSPST32. Outlook 2003's and 2007's keep it in two DLLs, SCNPST32.DLL
+for ANSI files and SCNPST64.DLL for Unicode files, which use the same version's MAPI, so it runs on a machine with that
+installed (messaging.emulator). It is driven as a user would: the file's path is entered,
 Start is pressed, the report is read, and Repair is pressed if asked for. It writes a log (TEST.LOG) beside the file.
 
-    scanpst.py [--outlook 97|98|2000|2002|2003] scan <file.pst> [--repair <out.pst>]
+    scanpst.py [--outlook 97|98|2000|2002|2003|2007] scan <file.pst> [--repair <out.pst>]
         Scans one file and prints the report and log. With --repair, repairs it too, without a backup, and saves the
         result.
 
-    scanpst.py [--outlook 97|98|2000|2002|2003] compare <pstinspect> <seeds> <records> [--per-seed N]
+    scanpst.py [--outlook 97|98|2000|2002|2003|2007] compare <pstinspect> <seeds> <records> [--per-seed N]
         Makes N damaged copies of each .pst in <seeds>, each with one byte of a block or B-tree page changed and its
         CRC recomputed, so that only the structure's own rules can find the change. Runs SCANPST.EXE and pstinspect
         (check, folders, folders --recover) on each, and writes what each found to <records>/<name>.json. Each seed
         is scanned first as it is, and a copy counts as having errors only if SCANPST.EXE logs something the seed's
-        own scan doesn't: Outlook 2003's program finds errors in every file Outlook 2003's MSPST32 writes. The copies
+        own scan doesn't: Outlook 2003's program finds errors in every file Outlook 2003's MSPST32 writes, and Outlook
+        2007's in every file Outlook 97 to 2003 write. The copies
         aren't kept: the same seed file and index make the same copy again (`copy`). Records already written are
         kept, so a stopped run carries on.
 
@@ -76,11 +77,11 @@ def _control(windows, ident):
 def scan(pst: bytes, repair: bool = False, exe: bytes = None, budget: int = 2_000_000_000) -> dict:
     """Scans a PST as a user would, and repairs it if asked and the scan found anything. Returns the report, the log,
     any message boxes, the counts the report gives, and the file afterwards."""
-    if VERSION == "2003":
-        # Its DLLs use MAPI, so it runs on a machine with Outlook 2003's installed, which holds the program. The
-        # DLLs it imports are loaded before it starts, and its imports from them link to them.
+    if VERSION in ("2003", "2007"):
+        # Its DLLs use MAPI, so it runs on a machine with the version's Outlook installed, which holds the program.
+        # The DLLs it imports are loaded before it starts, and its imports from them link to them.
         emu = messaging.emulator(VERSION)
-        for name in ("MSVCRT.DLL", "SCNPST32.DLL", "SCNPST64.DLL"):
+        for name in (*messaging.RUNTIME[VERSION], "SCNPST32.DLL", "SCNPST64.DLL"):
             if not emu.module_named(name) and not load_library_now(emu, name, messaging.path(VERSION, name)):
                 raise EmuError("dllmain", f"{name}'s DllMain failed", 0)
     else:
@@ -211,8 +212,10 @@ def copies(pstinspect: str, seed: str):
 
 def _count(tree):
     """The folders and messages in pstinspect's folder tree. Search folders count as folders, as SCANPST.EXE counts
-    them, but their messages are in other folders."""
-    folders, messages = 1 + len(tree.get("searchFolders") or []), tree.get("messages") or 0
+    them, but their messages are in other folders. Outlook 2007's tool doesn't count the All Messages search folder
+    (NID 0x723) that Outlook 2007 adds to every file, so it isn't counted."""
+    searches = [s for s in tree.get("searchFolders") or [] if s.get("nid") != "0x723"]
+    folders, messages = 1 + len(searches), tree.get("messages") or 0
     for sub in tree.get("subfolders", []):
         f, m = _count(sub)
         folders += f

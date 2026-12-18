@@ -47,8 +47,6 @@ public enum PstReadError: Error, Hashable, Sendable {
     /// Memory for a value of this many bytes couldn't be allocated.
     case outOfMemory(count: Int)
     
-    case invalidBlockNum(blockNum: Int)
-    case invalidRowOffset(rowOffset: Int)
     case invalidPropertySize(expected: UInt8, actual: UInt8)
     
     /// A property is missing, or stored with a type other than the one Outlook's MSPST32 requires, such as the
@@ -58,6 +56,9 @@ public enum PstReadError: Error, Hashable, Sendable {
     /// A table doesn't have a column Outlook's MSPST32 requires, with the type it requires: the receive folder
     /// table's PidTagMessageClass, as the file's string type, and its column `0x66050003`.
     case missingColumn(nid: UInt32, tag: UInt32)
+    /// A table's row has no value in a column Outlook's MSPST32 requires a value in: each row of the receive folder
+    /// table must have a PidTagMessageClass, which may be empty. `row` is the row's place in the row matrix.
+    case missingCell(nid: UInt32, row: Int, tag: UInt32)
     /// A named property's name can't be read from the Name-to-ID-Map ([MS-PST] 2.4.7).
     case invalidNamedProperty(NamedPropertyProblem)
     
@@ -85,8 +86,6 @@ public enum PstReadError: Error, Hashable, Sendable {
     /// [MS-PST] 2.3.4.1: a table has no columns, though every table has at least PidTagLtpRowId and
     /// PidTagLtpRowVer.
     case invalidColumnCount(cCols: Int)
-    /// [MS-PST] 2.3.4.4: a table's row matrix isn't the size its rows need.
-    case invalidRowMatrixSize(expected: Int, actual: Int)
     /// [MS-PST] 2.3.4.4: "Each block except the last one MUST have a size of 8192 bytes", so a row matrix's
     /// blocks but its last are padded after their last row. Block `block` of this one has `size` bytes of data.
     /// Outlook 97's MSPST32 refuses the table. With `.recover`, its rows are read.
@@ -95,9 +94,9 @@ public enum PstReadError: Error, Hashable, Sendable {
     /// records; this one has `size` bytes, which isn't. Outlook 97's MSPST32 refuses a store whose receive folder
     /// table has one. With `.recover`, the whole records are read.
     case invalidBthAllocation(size: Int, recordSize: Int)
-    /// [MS-PST] 2.3.4.4: a row matrix held in a heap allocation is an array of rows, so its size is a whole
-    /// number of rows. MSPST32 refuses a store whose receive folder table has one that isn't. With `.recover`,
-    /// the whole rows are read.
+    /// [MS-PST] 2.3.4.4: a row matrix is an array of rows, so a row matrix held in a heap allocation, and the last
+    /// block of one held in a subnode, are a whole number of rows. MSPST32 can't read a table whose row matrix
+    /// isn't, and refuses a store whose receive folder table has one. With `.recover`, the whole rows are read.
     case invalidRowMatrixRemainder(size: Int, rowSize: Int)
     /// [MS-PST] 2.2.2.8.3.2: an XXBLOCK's entries are XBLOCKs, but this one names a data block. Outlook 97's
     /// MSPST32 can't read the data. With `.recover`, the block's data is read as it is.

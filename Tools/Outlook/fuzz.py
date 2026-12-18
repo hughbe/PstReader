@@ -1,7 +1,7 @@
 """Damages PSTs inside their structures and compares how an Outlook version's MSPST32, PstReader and FileCheck take
 each damaged copy.
 
-    python3 -I fuzz.py OUT COPIES [--outlook 97|98|2000|2002|2003] [--samples VERSION] [--seed N] [--jobs N] [--batch N]
+    python3 -I fuzz.py OUT COPIES [--outlook 97|98|2000|2002|2003|2007] [--samples VERSION] [--seed N] [--jobs N] [--batch N]
                        [--only REGION]
     python3 -I fuzz.py --report OUT
     python3 -I fuzz.py --recheck OUT
@@ -179,9 +179,13 @@ def mspst_child(emu, path, timeout):
 
 
 def crash_site(emu, detail):
-    """The module and offset in its image of the first address in a crash's message, such as MSPST32.DLL+0x40980."""
+    """The module and offset in its image of the first address in a crash's message, such as MSPST32.DLL+0x40980.
+    A process that a compiler's stack buffer check ended, with Outlook 2003's ERROR_STACK_BUFFER_OVERRUN or Outlook
+    2007's STATUS_STACK_BUFFER_OVERRUN, is named for the check, since it ends where no code is."""
+    if f"TerminateProcess({0x502})" in detail or f"TerminateProcess({0xC0000409})" in detail:
+        return "stack buffer check"
     match = re.search(r"0x([0-9A-Fa-f]{6,8})", detail)
-    if not match:
+    if not match or emu is None:
         return None
     address = int(match.group(1), 16)
     for module in emu.modules.values():
@@ -293,8 +297,19 @@ def campaign(args):
     with open(os.path.join(args.out, "campaign.json"), "w") as f:
         json.dump({"outlook": args.outlook, "seed": args.seed, "copies": args.copies,
                    "seeds": [s.path for s in usable]}, f, indent=1)
-    log = open(os.path.join(args.out, "log.jsonl"), "a")
-    done, start = 0, time.time()
+    # A campaign that stopped carries on after the last copy in its log. The copies already logged are made again,
+    # and not run, so that the random sequence continues where it stopped.
+    log_path = os.path.join(args.out, "log.jsonl")
+    logged = [json.loads(line) for line in open(log_path)] if os.path.exists(log_path) else []
+    for row in logged:
+        seed = rng.choice(usable)
+        _, edits = seed.mutate(rng, args.only)
+        if seed.path != row["seed"] or json.loads(json.dumps(edits)) != row["edits"]:
+            sys.exit(f"{row['copy']} isn't the copy this seed makes, so the campaign can't carry on")
+    if logged:
+        print(f"carrying on after the {len(logged)} copies in the log", flush=True)
+    log = open(log_path, "a")
+    done, start = len(logged), time.time()
     while done < args.copies:
         batch = []
         for i in range(min(args.batch, args.copies - done)):
@@ -344,7 +359,7 @@ def campaign(args):
         log.flush()
         with open(index_path, "w") as f:
             json.dump(index, f, indent=1)
-        print(f"{done} copies, {done / (time.time() - start):.1f} a second, {len(index)} kinds of difference",
+        print(f"{done} copies, {(done - len(logged)) / (time.time() - start):.1f} a second, {len(index)} kinds of difference",
               flush=True)
 
 
@@ -399,8 +414,13 @@ def report(out):
         these = [r for r in rows if r["mspst"] == change]
         if these:
             print(f"| {change} | {len(these):,} | {sum(1 for r in these if r['problems']):,} |")
-    sites = collections.Counter((r.get("mspst_detail") or {}).get("at") or "?" for r in rows
-                                if r["mspst"] in ("Crashed", "Hung"))
+    def site(row):
+        detail = row.get("mspst_detail") or {}
+        if "TerminateProcess" in (detail.get("detail") or ""):
+            return crash_site(None, detail["detail"]) or "?"
+        return detail.get("at") or "?"
+
+    sites = collections.Counter(site(r) for r in rows if r["mspst"] in ("Crashed", "Hung"))
     if sites:
         print("\nWhere MSPST32 crashed:")
         for site, count in sites.most_common():
@@ -416,8 +436,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out")
     parser.add_argument("copies", type=int, nargs="?")
-    parser.add_argument("--outlook", default="97", choices=("97", "98", "2000", "2002", "2003"))
-    parser.add_argument("--samples", choices=("97", "98", "2000", "2002", "2003", "2003unicode"),
+    parser.add_argument("--outlook", default="97", choices=("97", "98", "2000", "2002", "2003", "2007"))
+    parser.add_argument("--samples", choices=("97", "98", "2000", "2002", "2003", "2003unicode", "2007", "2007unicode"),
                         help="damage these samples instead of the version's own")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=8)

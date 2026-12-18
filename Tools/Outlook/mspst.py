@@ -1,7 +1,8 @@
 """An Outlook version's own Personal Folders provider, MSPST32.DLL from its CD, run headless under WindowsHarness, so
 PSTs can be made by the program that defined the format. VERSION picks the version: "97" (MSPST32.DLL 5.0.1457.3),
-"98" (5.5.2175.1), "2000" (5.5.2817.0), "2002" (10.0.2623) or "2003" (11.0.5604), as WindowsHarness's messaging module
-lists them. With UNICODE, Outlook 2003's provider makes a Unicode PST (the MSUPST MS service) rather than an ANSI one.
+"98" (5.5.2175.1), "2000" (5.5.2817.0), "2002" (10.0.2623), "2003" (11.0.5604) or "2007" (12.0.4518.1014), as
+WindowsHarness's messaging module lists them. With UNICODE, Outlook 2003's or 2007's provider makes a Unicode PST (the
+MSUPST MS service) rather than an ANSI one.
 
 WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
 which has it installed. It needs the version's CD image, which it finds as WindowsHarness's messaging module says.
@@ -15,12 +16,12 @@ from typing import Dict, List, Optional
 HARNESS = os.environ.get("HARNESS", os.path.join(os.path.dirname(__file__), "..", "..", "..", "WindowsHarness"))
 sys.path.insert(0, os.path.abspath(HARNESS))
 
-from windowsharness import filesystem, messaging, ole32, realmapi as rm  # noqa: E402
+from windowsharness import filesystem, messaging, ole32, realmapi as rm, user32  # noqa: E402
 
 # The Outlook version whose MSPST32 runs.
 VERSION = "97"
-# Whether Store makes a Unicode file, through Outlook 2003's "MSUPST MS" service, rather than an ANSI one through
-# "MSPST MS". Earlier versions have only the ANSI service.
+# Whether Store makes a Unicode file, through Outlook 2003's and 2007's "MSUPST MS" service, rather than an ANSI one
+# through "MSPST MS". Earlier versions have only the ANSI service.
 UNICODE = False
 
 PST = "C:\\WINDOWS\\SAMPLE.PST"
@@ -434,7 +435,11 @@ class Store:
             return small(data) if len(data) > DUMP_LIMIT else ansi(data)
 
         def unicode_text(data: bytes):
-            return small(data) if len(data) > DUMP_LIMIT else data.decode("utf-16-le", "surrogatepass")
+            # A stream can end part way through a UTF-16 code unit, as when a data tree's lcbTotal is odd: that last
+            # byte is given as U+FFFD.
+            if len(data) > DUMP_LIMIT:
+                return small(data)
+            return data[:len(data) & ~1].decode("utf-16-le", "surrogatepass") + ("\ufffd" if len(data) & 1 else "")
 
         for i in range(count):
             at = p_props + 16 * i
@@ -602,6 +607,9 @@ class Store:
         def failed(e: rm.MapiError) -> Dict[str, str]:
             return {"hresult": f"{e.hr:08X}"}
 
+        # The root folder's hierarchy table's rows, with every column, as MSPST32 gives them.
+        root_hierarchy: List[Dict[str, object]] = []
+
         def rows(what: str, key: str, call) -> List[Dict[str, object]]:
             try:
                 return call()
@@ -657,7 +665,10 @@ class Store:
                     entry_id = bytes.fromhex(row.get(f"{PR_ENTRYID:08X}", ""))
                     if entry_id:
                         message(nid(entry_id), entry_id)
-            for row in rows("hierarchy", key, lambda: table(obj, rm.CONTAINER_GET_HIERARCHY_TABLE)):
+            hierarchy = rows("hierarchy", key, lambda: table(obj, rm.CONTAINER_GET_HIERARCHY_TABLE))
+            if depth == 0:
+                root_hierarchy.extend(hierarchy)
+            for row in hierarchy:
                 entry_id = bytes.fromhex(row.get(f"{PR_ENTRYID:08X}", ""))
                 if not entry_id:
                     continue
@@ -674,7 +685,8 @@ class Store:
         root = emu.u32(out)
         root_props = self.all_props(root)
         folder(nid(bytes.fromhex(root_props[f"{PR_ENTRYID:08X}"])), root, 0)
-        return {"store": self.all_props(self.store), "objects": objects, "errors": errors}
+        return {"store": self.all_props(self.store), "objects": objects, "errors": errors,
+                "root_hierarchy": root_hierarchy}
 
     def messages(self, folder: Optional[int] = None):
         """Every message in the IPM subtree, depth first, as (entry ID, opened message). The caller releases each
@@ -710,6 +722,11 @@ class Store:
         First, unless MSG_LIMIT is 0, each message (the first MSG_LIMIT) is also saved as a .msg file, into
         last_msgs, so that MsgReader can read the same messages."""
         global last_msgs, last_folders
+        if VERSION == "2007":
+            # Outlook 2007's MSPST32 queues its search folder work, such as adding each message to All Messages, and
+            # does it in OLMAPI32's idle routines, which run from the client's message loop. Outlook runs one, so the
+            # queue is empty in its files. Ten minutes of the machine's time is enough for 600 messages.
+            user32.pump(self.emu, 600)
         last_msgs = self.msg_files(MSG_LIMIT) if MSG_LIMIT != 0 else {}
         last_folders = self.dump_folders() if MSG_LIMIT != 0 else None
         # Every object opened from the store, then the store, is released first, as a client releases them before it

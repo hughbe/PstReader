@@ -1,11 +1,11 @@
 """Make PstReader's Outlook samples: one PST per feature, each written by an Outlook version's MSPST32.DLL itself
 (mspst.py).
 
-    python3 -I generate.py [--outlook 97|98|2000|2002|2003] [--unicode] [recipe ...]
+    python3 -I generate.py [--outlook 97|98|2000|2002|2003|2007] [--unicode] [recipe ...]
 
 Writes Tests/PstReaderTests/Resources/outlook<version>/outlook<version>_<recipe>.pst and outlook<version>_manifest.json, which records
-how each was made. Outlook 97 is the default. With --unicode, which only Outlook 2003 has, the files are Unicode PSTs,
-and <version> is 2003unicode. The same recipe always makes the same bytes. The tests (OutlookTests.swift)
+how each was made. Outlook 97 is the default. With --unicode, which Outlook 2003 and 2007 have, the files are Unicode
+PSTs, and <version> is 2003unicode or 2007unicode. The same recipe always makes the same bytes. The tests (OutlookTests.swift)
 check PstReader reads back what each recipe wrote.
 
 MSPST32's own view of each message, and of the message store and its folders, is written to mapi/, for
@@ -35,7 +35,9 @@ WRITERS = {"97": "MSPST32.DLL 5.0.1457.3 (Outlook 97), in WindowsHarness",
            "2000": "MSPST32.DLL 5.5.2817.0 (Outlook 2000), in WindowsHarness",
            "2002": "MSPST32.DLL 10.0.2623 (Outlook 2002), in WindowsHarness",
            "2003": "MSPST32.DLL 11.0.5604 (Outlook 2003), in WindowsHarness",
-           "2003unicode": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness"}
+           "2003unicode": "MSPST32.DLL 11.0.5604 (Outlook 2003), a Unicode file, in WindowsHarness",
+           "2007": "MSPST32.DLL 12.0.4518.1014 (Outlook 2007), in WindowsHarness",
+           "2007unicode": "MSPST32.DLL 12.0.4518.1014 (Outlook 2007), a Unicode file, in WindowsHarness"}
 
 # Property tags.
 MESSAGE_CLASS, SUBJECT, BODY, IMPORTANCE = 0x001A001E, 0x0037001E, 0x1000001E, 0x00170003
@@ -330,8 +332,9 @@ RECIPES = {
 
 
 # Recipes made only for some versions. huge_attachment's 17 MB file has the same blocks and nodes under Outlook 97 and
-# 98, so only Outlook 97's is kept. Only Outlook 2002's and 2003's MSPST32 accept unicode_values's values.
-ONLY_FOR = {"huge_attachment": ("97",), "unicode_values": ("2002", "2003", "2003unicode")}
+# 98, so only Outlook 97's is kept. Only Outlook 2002's, 2003's and 2007's MSPST32 accept unicode_values's values.
+ONLY_FOR = {"huge_attachment": ("97",),
+            "unicode_values": ("2002", "2003", "2003unicode", "2007", "2007unicode")}
 
 
 # The most messages a recipe saves as .msg files: many_messages's are alike, and huge_attachment's is 17 MB.
@@ -413,8 +416,8 @@ def version(args):
 
 if __name__ == "__main__":
     mspst.VERSION, mspst.UNICODE, recipes = version(sys.argv[1:])
-    if mspst.UNICODE and mspst.VERSION != "2003":
-        sys.exit("--unicode needs --outlook 2003: earlier versions write only ANSI files")
+    if mspst.UNICODE and mspst.VERSION not in ("2003", "2007"):
+        sys.exit("--unicode needs --outlook 2003 or 2007: earlier versions write only ANSI files")
     PREFIX = "outlook" + mspst.VERSION + ("unicode" if mspst.UNICODE else "")
     OUT = os.path.join(RESOURCES, PREFIX)
     main(recipes)

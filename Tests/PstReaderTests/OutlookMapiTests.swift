@@ -28,24 +28,28 @@ final class OutlookMapiTests: XCTestCase {
     /// Properties MSPST32 lists that PstReader doesn't, by object kind.
     static let onlyMspst32: [Kind: Set<UInt16>] = [
         // PidTagAccess, PidTagAccessLevel, PidTagStoreSupportMask and Outlook 2003's PidTagStoreUnicodeMask describe
-        // what the open session may do, not the file. PidTagStoreEntryId and the store's PidTagEntryId hold the path
-        // MSPST32 opened the file from: PstReader gives them only if the message store's PC stores its EntryID
-        // ([MS-PST] 2.5.3.1.1 SPGET_STOREEID).
+        // what the open session may do, not the file. Outlook 2007's MSPST32 lists the two masks on attachments too.
+        // PidTagStoreEntryId and the store's PidTagEntryId hold the path MSPST32 opened the file from: PstReader gives
+        // them only if the message store's PC stores its EntryID ([MS-PST] 2.5.3.1.1 SPGET_STOREEID).
         .store: [0x0FF7, 0x0FFB, 0x0FFF, 0x340D, 0x340F],
         .folder: [0x0FF4, 0x0FF7, 0x0FFB, 0x340D, 0x340F],
         .message: [0x0FF4, 0x0FF7, 0x0FFB, 0x340D, 0x340F],
-        .attachment: [0x0FF7, 0x0FFB],
+        .attachment: [0x0FF7, 0x0FFB, 0x340D, 0x340F],
         .recipient: [],
     ]
 
     /// Stored properties MSPST32 hides that PstReader lists, as it lists every stored property: the store's
-    /// PidTagPstPassword (0x67FF) and PidTagPstLrNoRestrictions (0x6633, which Outlook 2003 writes), and a
-    /// message's properties in the provider's own range (0x6600 to 0x67FF).
+    /// PidTagPstPassword (0x67FF), PidTagPstLrNoRestrictions (0x6633, which Outlook 2003 writes) and
+    /// PidTagLatestPstEnsure (0x66FA, which Outlook 2007 writes), a folder's or message's properties in the provider's
+    /// own range (0x6600 to 0x67FF), such as the PidTagPstHiddenCount and PidTagPstHiddenUnread that Outlook 2007
+    /// writes on folders, and the replication properties that Outlook 2007 writes on messages (PidTagReplItemid,
+    /// PidTagReplChangenum and PidTagReplVersionHistory).
     static func isStoredOnlyInPstReader(_ kind: Kind, _ id: UInt16, _ properties: PropertiesReader) -> Bool {
         let hidden: Bool
         switch kind {
-        case .store: hidden = id == 0x6633 || id == 0x67FF
-        case .message: hidden = (0x6600...0x67FF).contains(id)
+        case .store: hidden = [0x6633, 0x66FA, 0x67FF].contains(id)
+        case .folder: hidden = (0x6600...0x67FF).contains(id)
+        case .message: hidden = (0x6600...0x67FF).contains(id) || [0x0E30, 0x0E33, 0x0E34].contains(id)
         default: return false
         }
         return hidden && !properties.isCalculated(id: id) && properties.propertyIds.contains(id)
@@ -64,10 +68,11 @@ final class OutlookMapiTests: XCTestCase {
     }
 
     /// A property whose value PstReader deliberately calculates differently from MSPST32.
-    static func differsOnPurpose(_ kind: Kind, _ id: UInt16) -> Bool {
+    static func differsOnPurpose(_ version: String, _ kind: Kind, _ id: UInt16) -> Bool {
         // PidTagStoreState: MS-PST gives STORE_HAS_SEARCHES when the file has a search activity list, which every
-        // file Outlook 97 and 98 write has; MSPST32 gives 0.
-        return kind == .store && id == 0x340E
+        // file Outlook writes has. Outlook 97's to 2003's MSPST32 give 0, and Outlook 2007's, which adds the All
+        // Messages search folder to every file, gives STORE_HAS_SEARCHES.
+        return kind == .store && id == 0x340E && !version.hasPrefix("2007")
     }
 
     private var failures: [String] = []
@@ -113,7 +118,8 @@ final class OutlookMapiTests: XCTestCase {
                 for message in try folder.getMessages() {
                     messages[message.nid.rawValue] = message
                 }
-                // Outlook 2003's MSPST32 makes a search folder, Content.Filter, under the root.
+                // Outlook 2003's MSPST32 makes a search folder, Content.Filter, under the root, and Outlook 2007's
+                // makes another, All Messages.
                 for child in folder.children + folder.searchFolders {
                     try walk(child)
                 }
@@ -251,6 +257,79 @@ final class OutlookMapiTests: XCTestCase {
                                                                               outlook2003: true), options: .sortedKeys)
             XCTAssertEqual(expected, actual, "outlook2003\(recipe)")
         }
+
+        // Outlook 2007 numbers folders differently as well, so they're compared by display name, and an empty comment
+        // counts as none. Of what it reads, PidTagStoreSupportMask adds STORE_ITEMPROC, STORE_PUSHER_OK,
+        // STORE_FULLTEXT_QUERY_OK and STORE_FILTER_SEARCH_OK (0x06A00000), and attachments list it. The store lists
+        // PidTagReplVersionHistory and PidTagReplFlags, and its PidTagStoreState is STORE_HAS_SEARCHES. There's a
+        // search folder, All Messages, under Search Root. Top of Personal Folders and Search Root have no comment, where
+        // Outlook 2003's are empty, and one message in deleted_details has a PidTagMessageSize 48 bytes more.
+        let searchFeatures = 0x06A0_0000
+        func byName(_ value: Any) -> Any {
+            guard var object = value as? [String: Any], let folders = object["folders"] as? [String: Any] else {
+                return value
+            }
+            var named: [String: Any] = [:]
+            for (nid, folder) in folders {
+                guard var properties = folder as? [String: Any] else {
+                    continue
+                }
+                for tag in ["3004001E", "3004001F"] where properties[tag] as? String == "" {
+                    properties[tag] = nil
+                }
+                named[(properties["3001001E"] ?? properties["3001001F"]) as? String ?? nid] = properties
+            }
+            object["folders"] = named
+            return object
+        }
+        func asOutlook2003(_ value: Any, key: String = "") -> Any {
+            if let array = value as? [Any] {
+                return array.map { asOutlook2003($0, key: key) }
+            }
+            guard var object = value as? [String: Any] else {
+                return value
+            }
+            if let mask = object["340D0003"] as? Int {
+                XCTAssertEqual(searchFeatures, mask & searchFeatures)
+                object["340D0003"] = key == "attachments" ? nil : mask & ~searchFeatures
+            }
+            if key == "attachments", var properties = object["properties"] as? [String: Any] {
+                XCTAssertNotNil(properties.removeValue(forKey: "340D0003"))
+                object["properties"] = properties
+            }
+            if key == "store" {
+                XCTAssertEqual(0x0100_0000, object["340E0003"] as? Int)
+                object["340E0003"] = 0
+                XCTAssertNotNil(object.removeValue(forKey: "0E340102"))
+                XCTAssertNotNil(object.removeValue(forKey: "0E380003"))
+            }
+            if key == "folders" {
+                XCTAssertNotNil(object.removeValue(forKey: "All Messages"))
+                if var searchRoot = object["Search Root"] as? [String: Any] {
+                    XCTAssertEqual(true, searchRoot["360A000B"] as? Bool)
+                    searchRoot["360A000B"] = false
+                    object["Search Root"] = searchRoot
+                }
+            }
+            return Dictionary(uniqueKeysWithValues: object.map { ($0.key, asOutlook2003($0.value, key: $0.key)) })
+        }
+        for prefix in ["outlook2003_", "outlook2003unicode_"] {
+            let names2003 = try views().filter { $0.key.hasPrefix(prefix) }.values.joined().sorted()
+            XCTAssertEqual(43, names2003.count, prefix)
+            for name in names2003 {
+                let name2007 = name.replacingOccurrences(of: "outlook2003", with: "outlook2007")
+                var reading = try json(name2007)
+                if name.hasSuffix("_deleted_details.002000E4.mspst32"), var properties = reading["properties"] as? [String: Any] {
+                    properties["0E080003"] = (properties["0E080003"] as? Int ?? 0) - 48
+                    reading["properties"] = properties
+                }
+                let expected = try JSONSerialization.data(withJSONObject: byName(comparable(try json(name), outlook2003: true)),
+                                                          options: .sortedKeys)
+                let actual = try JSONSerialization.data(withJSONObject: asOutlook2003(byName(comparable(reading, outlook2003: true))),
+                                                        options: .sortedKeys)
+                XCTAssertEqual(expected, actual, name2007)
+            }
+        }
     }
 
     private func compareMessage(_ where: String, _ view: [String: Any], _ message: PstFile.Message) throws {
@@ -309,7 +388,7 @@ final class OutlookMapiTests: XCTestCase {
                 }
                 continue
             }
-            if !same(type, value, found) && !Self.differsOnPurpose(kind, id) {
+            if !same(type, value, found) && !Self.differsOnPurpose(version, kind, id) {
                 failures.append("\(label): MSPST32 \(value), PstReader \(String(describing: found ?? nil))")
             }
         }

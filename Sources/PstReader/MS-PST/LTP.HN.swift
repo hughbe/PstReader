@@ -193,6 +193,10 @@ public struct Heap: Sendable {
     }
     
     func getBytes<T>(subNodeTree: BTree<Node>?, hnid: HNID, readFunc: (_ dataStream: inout DataStream, _ count: Int) throws -> T) throws -> T? {
+        if hnid.isEmpty {
+            return nil
+        }
+
         // [MS-PST] 2.3.3.2: an HNID whose NID type is NID_TYPE_HID is a HID; otherwise it is the
         // NID of a subnode.
         if hnid.wValue1 & 0x1F == NIDType.hid.rawValue {

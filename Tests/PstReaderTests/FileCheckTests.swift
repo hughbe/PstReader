@@ -72,6 +72,38 @@ final class FileCheckTests: XCTestCase {
         return (ndb, table, block)
     }
 
+    /// sample2.pst has a heap at NID 0xC01 whose client signature, 0x9C, MS-PST reserves. Outlook 2007's MSPST32 reads
+    /// it as it logs on, and refuses the file (MAPI_E_FAILONEPROVIDER) when its hidUserRoot names no allocation or
+    /// isn't an HID. FileCheck checks such a heap's structure, whatever its client signature ([MS-PST] 2.3.1).
+    func testHeapOfAReservedTypeWhoseUserRootIsInvalid() throws {
+        // The file is encoded with NDB_CRYPT_PERMUTE: 0x41 0xE8 is 0xE00, and 0xBC 0x88 is 0x1FF4.
+        for (bytes01, expected) in [([0x41, 0xE8], PstReadError.invalidHid(hidBlockIndex: 0, hidIndex: 112)),
+                                    ([0xBC, 0x88], PstReadError.invalidHidType(hidType: 20))] as [([UInt8], PstReadError)] {
+            var bytes = [UInt8](try getData(name: "sample2"))
+            bytes[20420] = bytes01[0]
+            bytes[20421] = bytes01[1]
+            XCTAssertEqual(try FileCheck(data: Data(bytes)).problems.filter { $0.location == .node(NID(rawValue: 0xC01)) }.map(\.kind),
+                           [.invalid(expected)])
+        }
+        XCTAssertFalse(try FileCheck(data: try getData(name: "sample2")).problems.contains { $0.location == .node(NID(rawValue: 0xC01)) })
+    }
+
+    /// Outlook 2007 writes three tables in nodes whose NID types MS-PST doesn't define: 0x6B6, 0x6D7 and 0x6F8 (types
+    /// 0x16, 0x17 and 0x18). Its MSPST32 reads them as it logs on, and crashes on or refuses a file in which one is
+    /// damaged. FileCheck reads such a node as the context its heap's client signature names. In an ANSI file, the
+    /// row indexes of 0x6D7 and 0x6F8 have 4-byte dwRowIndex values, which isn't a problem.
+    func testTableInANodeOfAnUndefinedType() throws {
+        XCTAssertFalse(try FileCheck(data: try getData(name: "outlook2007_named_properties")).problems.contains {
+            [0x6B6, 0x6D7, 0x6F8].map { FileCheck.Location.node(NID(rawValue: $0)) }.contains($0.location)
+        })
+        // Node 0x6D7's TCINFO, in an unencoded block, with rgib[TCI_bm] set to 0 and the block's CRC.
+        var bytes = [UInt8](try getData(name: "outlook2007_named_properties"))
+        bytes[24156] = 0x00
+        bytes.replaceSubrange(24316 ..< 24320, with: [0xDE, 0x9B, 0xC7, 0x5B])
+        XCTAssertEqual(try FileCheck(data: Data(bytes)).problems.filter { $0.location == .node(NID(rawValue: 0x6D7)) }.map(\.kind),
+                       [.invalid(.invalidRgib(b4: 40, b2: 40, b1: 40, bm: 0))])
+    }
+
     /// [MS-PST] 2.4.4.4.1, 2.4.5.3.1: a table has the columns its kind of table requires. Outlook 97's Inbox
     /// Repair Tool reports a missing one too. Here a column is renamed, keeping the columns in order: the root
     /// hierarchy table's PidTagContentCount (0x3602) and a message's own recipient table's PidTagResponsibility
@@ -161,11 +193,11 @@ final class FileCheckTests: XCTestCase {
     func testRowIndexGivingOneRowTwice() throws {
         var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
         let (ndb, table, block) = try rootHierarchyTable(bytes)
-        XCTAssertGreaterThanOrEqual(table.rowIndex.count, 2)
+        XCTAssertGreaterThanOrEqual(try table.rowIndex().count, 2)
         // The row index's BTH header is at hidRowIndex, and its records, 6 bytes each in an ANSI file, at hidRoot.
         var header = DataStream(try table.heap.data(table.tcInfo.hidRowIndex))
         let records = try table.heap.range(of: try BTHHEADER(dataStream: &header, type: ndb.type).hidRoot).bytes
-        let first = table.rowIndex[0].dwRowIndex
+        let first = try table.rowIndex()[0].dwRowIndex
         try patchBlock(&bytes, ndb, block.bid, at: records.lowerBound + 6 + 4, [UInt8(first & 0xFF), UInt8(first >> 8)])
 
         let problems = try FileCheck(data: Data(bytes)).problems
@@ -699,10 +731,10 @@ final class FileCheckTests: XCTestCase {
         try patchBlock(&bytes, ndb, block.bid, at: ceb, [bytes[Int(block.offset) + ceb] & 0x7F])
 
         let problems = try FileCheck(data: Data(bytes)).problems
-        let rowId = table.rowIndex[0].dwRowID.rawValue
+        let rowId = try table.rowIndex()[0].dwRowID.rawValue
         XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.missingRowID(dwRowID: rowId)), at: .node(NID(rawValue: 0x12D)), row: 0)), "\(problems)")
         let subfolders = try PstFile(data: Data(bytes)).getRootFolder().children.map(\.nid.rawValue)
-        XCTAssertEqual(subfolders.count, table.rowIndex.count - 1)
+        XCTAssertEqual(subfolders.count, try table.rowIndex().count - 1)
         XCTAssertFalse(subfolders.contains(rowId))
     }
 
@@ -714,7 +746,7 @@ final class FileCheckTests: XCTestCase {
         // The folder hierarchy table template has no rows.
         let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0x60D)))
         let table = try TableContext(ndb, nid: node.nid)
-        XCTAssertEqual(table.rowIndex.count, 0)
+        XCTAssertEqual(try table.rowIndex().count, 0)
         // BTHHEADER is bType, cbKey, cbEnt, then bIdxLevels.
         let header = try table.heap.range(of: table.tcInfo.hidRowIndex).bytes
         try patchBlock(&bytes, ndb, node.dataBid, at: header.lowerBound + 3, [1])
@@ -747,7 +779,7 @@ final class FileCheckTests: XCTestCase {
 
         var recovering = DataStream(Data(bytes))
         let recoveringDatabase = try NodeDatabase(dataStream: &recovering, recovers: true)
-        _ = try TableContext(recoveringDatabase, nid: NID(rawValue: 0x12D))
+        _ = try TableContext(recoveringDatabase, nid: NID(rawValue: 0x12D)).rowIndex()
         XCTAssertFalse(recoveringDatabase.problems.isEmpty)
     }
 

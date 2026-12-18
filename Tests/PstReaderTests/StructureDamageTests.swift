@@ -92,20 +92,25 @@ final class StructureDamageTests: XCTestCase {
     }
 
     /// outlook97_many_messages.pst's Inbox has 600 rows of 60 bytes, in an XBLOCK at 31424 that lists five blocks:
-    /// four of 136 rows, padded to 8,180 bytes, and one of 56 rows. With lcbTotal 1,000 bytes too big, the row
-    /// matrix has a sixth block, and MSPST32 refuses the table (MAPI_E_CORRUPT_STORE).
-    func testRowMatrixOfTheWrongSizeIsAnError() throws {
+    /// four of 136 rows, padded to 8,180 bytes, and one of 56 rows. MSPST32 reads the bytes lcbTotal adds as more of
+    /// the last block. With lcbTotal 1,000 bytes too big, the last block ends in part of a row, and every version
+    /// refuses the table (MAPI_E_CORRUPT_STORE). With it 1,020 bytes too big, the 17 rows of zeros have no
+    /// PidTagLtpRowId, and every version gives the 600 messages (versions.py's row_matrix_lcb_total_part_row and
+    /// row_matrix_lcb_total_whole_rows).
+    func testRowMatrixWhoseLcbTotalIsTooBig() throws {
+        func inbox(lcbTotal: UInt32) throws -> PstFile.Folder {
+            return try folder(nid: 0x8082, in: try damaged("outlook97_many_messages") { bytes in
+                for i in 0..<4 { bytes[31424 + 4 + i] = UInt8(truncatingIfNeeded: lcbTotal >> (8 * i)) }
+            })
+        }
         let intact = try folder(nid: 0x8082, in: try PstFile(data: try getData(name: "outlook97_many_messages")))
         XCTAssertEqual(600, try intact.getMessages().count)
 
-        let inbox = try folder(nid: 0x8082, in: try damaged("outlook97_many_messages") { bytes in
-            let lcbTotal = UInt32(36080 + 1000)
-            for i in 0..<4 { bytes[31424 + 4 + i] = UInt8(truncatingIfNeeded: lcbTotal >> (8 * i)) }
-        })
-        assertError(try inbox.getMessages()) {
-            if case .invalidRowMatrixSize = $0 { return true }
+        assertError(try inbox(lcbTotal: 36080 + 1000).getMessages()) {
+            if case .invalidRowMatrixRemainder(size: 3360 + 1000, rowSize: 60) = $0 { return true }
             return false
         }
+        XCTAssertEqual(600, try inbox(lcbTotal: 36080 + 1020).getMessages().count)
     }
 
     /// [MS-PST] 2.3.4.4: "Each block except the last one MUST have a size of 8192 bytes". The Inbox's first
@@ -401,6 +406,28 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertNoThrow(try PstFile(data: try retyped(2, 0x0001)))
     }
 
+    /// Every version's MSPST32, from Outlook 97 to 2007, refuses a file whose receive folder table has a row without
+    /// a PidTagMessageClass cell, with MAPI_E_NOT_FOUND as it logs on. It reads a row without its other cells.
+    func testReceiveFolderRowWithoutMessageClassIsRefused() throws {
+        // Outlook 2007's receive folder table is in an unencoded block at 40960, whose first row's cell existence
+        // block is at 41074, with a bit for each of its four columns: 0xF0. Each change comes with the block's CRC.
+        func changed(_ ceb: UInt8, crc: [UInt8]) throws -> Data {
+            var bytes = [UInt8](try getData(name: "outlook2007_deleted"))
+            bytes[41074] = ceb
+            bytes.replaceSubrange(41212 ..< 41216, with: crc)
+            return Data(bytes)
+        }
+        // Without the bit for PidTagMessageClass (iBit 3).
+        let data = try changed(0xE0, crc: [0xB3, 0xF4, 0xE5, 0x4A])
+        XCTAssertThrowsError(try PstFile(data: data)) {
+            XCTAssertEqual(.missingCell(nid: 0x62B, row: 0, tag: 0x001A001E), $0 as? PstReadError)
+        }
+        XCTAssertNoThrow(try PstFile(data: data, options: .recover))
+        XCTAssertTrue(try FileCheck(data: data).problems.contains {
+            $0.location == .node(NID(rawValue: 0x62B)) && $0.kind == .invalid(.missingCell(nid: 0x62B, row: 0, tag: 0x001A001E))
+        })
+    }
+
     /// Outlook 97's to 2003's MSPST32 refuse a PST whose message store doesn't store PidTagPstPassword as a
     /// PtypInteger32, with MAPI_E_LOGON_FAILED. MS-PST doesn't require the property.
     func testStoreWithoutPasswordIsRefused() throws {
@@ -564,6 +591,119 @@ final class StructureDamageTests: XCTestCase {
         XCTAssertNotNil(message.subjectText)
     }
 
+    /// With the message's body stored as PidTagRtfCompressed in a subnode whose data block isn't in the file, Outlook
+    /// 2007's MSPST32 gives PidTagRtfInSync, which it works out from the RTF body, as the RTF body's error. Outlook
+    /// 2003's gives true. PstReader gives Outlook 2007's, and the best body is the RTF body that can't be read.
+    func testRtfInSyncIsAnErrorWhenTheRtfBodyCannotBeRead() throws {
+        let message = try inboxMessage(try damaged("outlook97_value_sizes") { bytes in
+            bytes[31868] = 0x09
+            bytes[31868 + 1] = 0x10
+            bytes[31868 + 2] = 0x02
+            bytes[31868 + 3] = 0x01
+            bytes[24840] = 0x64
+            bytes[24840 + 1] = 0x02
+        })
+        for id: UInt16 in [0x1009, 0x0E1F] {
+            assertError(try message.properties.getProperty(id: id)) {
+                if case .noSuchBlock(bid: 0x264) = $0 { return true }
+                return false
+            }
+        }
+        XCTAssertTrue(message.properties.propertyIds.contains(0x0E1F))
+        XCTAssertEqual(0x1009_0102, try message.properties.getProperty(id: 0x661D) as? Int32)
+        XCTAssertNil(message.propertiesError)
+    }
+
+    /// The Enron sample's message stores PidTagRtfInSync, true, with RTF and HTML bodies. Outlook 2007's MSPST32 gives
+    /// a stored value as stored, and Outlook 2003's ignores it and gives true. With the RTF body's data block not in
+    /// the file, Outlook 2007's gives the RTF body's error, as it does for a value it works out. PstReader gives
+    /// Outlook 2007's.
+    func testStoredRtfInSyncIsAnErrorWhenTheRtfBodyCannotBeRead() throws {
+        // The file is encoded with NDB_CRYPT_PERMUTE: 0x41 is false.
+        let outOfSync = try inboxMessage(try damaged("sample") { $0[51063] = 0x41 })
+        XCTAssertEqual(false, try outOfSync.properties.getProperty(id: 0x0E1F) as? Bool)
+        XCTAssertNotNil(try outOfSync.properties.getProperty(id: 0x1009) as? Data)
+
+        let message = try inboxMessage(try damaged("sample") { $0[24929] = 0x05 })
+        for id: UInt16 in [0x1009, 0x0E1F] {
+            assertError(try message.properties.getProperty(id: id)) {
+                if case .noSuchBlock(bid: 0x5B8) = $0 { return true }
+                return false
+            }
+        }
+        XCTAssertTrue(message.properties.propertyIds.contains(0x0E1F))
+        XCTAssertNil(message.propertiesError)
+    }
+
+    /// With a column of the Enron sample's root folder hierarchy table (NID 0x12D) given an iBit of 0x80, past the end
+    /// of each row's cell existence block, Outlook 97 to 2002 read the file, Outlook 2003 refuses it
+    /// (MAPI_E_EXTENDED_ERROR) and Outlook 2007's MAPI crashes (OutlookVersions.md). PstReader reports the table in the
+    /// root folder's subfoldersError, and FileCheck reports the column.
+    func testColumnBitPastTheCellExistenceBlock() throws {
+        // The file is encoded with NDB_CRYPT_PERMUTE: 0xE2 is 0x80.
+        var bytes = [UInt8](try getData(name: "sample"))
+        bytes[24433] = 0xE2
+        let root = try PstFile(data: Data(bytes), options: .skipIntegrityChecks).getRootFolder()
+        XCTAssertTrue(root.children.isEmpty)
+        XCTAssertEqual(.invalidCEBBit(iBit: 0x80), root.subfoldersError as? PstReadError)
+        XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains {
+            $0.location == .node(NID(rawValue: 0x12D)) && $0.kind == .invalidColumn(.invalidBit(iBit: 0x80))
+        })
+    }
+
+    /// With the search gatherer descriptor's (NID 0x2A1) data block not in the BBT, Outlook 2007's MSPST32 crashes
+    /// (OutlookBugs.md), and the other versions read the file. PstReader reads it, and FileCheck reports the node.
+    func testSearchGathererDescriptorWhoseBlockIsMissing() throws {
+        var bytes = [UInt8](try getData(name: "outlook2007_empty"))
+        bytes[29349] = 0x02
+        let file = try PstFile(data: Data(bytes), options: .skipIntegrityChecks)
+        let root = try file.getRootFolder()
+        XCTAssertEqual(4, root.children.count)
+        XCTAssertEqual(4, try XCTUnwrap(root.children.first { $0.nid.rawValue == 0x8022 }).children.count)
+        XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains {
+            $0.location == .node(NID(rawValue: 0x2A1)) && $0.kind == .missingBlock(BID(rawValue: 0x2BC, type: .ansi))
+        })
+    }
+
+    /// With the BTH header of the property context of the search folder under the root folder (NID 0x2223) giving a
+    /// cbEnt of 0x7F, Outlook 2007's MSPST32 crashes, Outlook 2003's refuses the file and Outlook 2002's MAPI crashes
+    /// (OutlookBugs.md). Outlook 97 to 2000 read the file. PstReader reads it, gives the folder's properties as an
+    /// error, and FileCheck reports the node.
+    func testSearchFolderPropertyContextThatCannotBeRead() throws {
+        var bytes = [UInt8](try getData(name: "outlook2007_named_properties"))
+        bytes[31758] = 0x7F
+        let file = try PstFile(data: Data(bytes), options: .skipIntegrityChecks)
+        let search = try XCTUnwrap(try file.getRootFolder().searchFolders.first { $0.nid.rawValue == 0x2223 })
+        XCTAssertNotNil(search.propertiesError)
+        let root = try file.getRootFolder()
+        XCTAssertEqual(4, root.children.count)
+        XCTAssertEqual(4, try XCTUnwrap(root.children.first { $0.nid.rawValue == 0x8022 }).children.count)
+        XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains {
+            $0.location == .node(NID(rawValue: 0x2223)) && $0.kind == .invalid(.invalidCbEnt(cbEnt: 0x7F))
+        })
+    }
+
+    /// With Deleted Items' comment (0x3004) stored by an HNID below 0x20 but not 0, MS-PST makes the HNID a subnode's
+    /// NID, which can't exist. Outlook 97's to 2007's MSPST32 give an empty comment, as for HID 0, and so does
+    /// PstReader, and FileCheck reports the HNID. An HNID of 0x21 names a subnode the folder doesn't have.
+    func testHnidBelow0x20IsAnEmptyValue() throws {
+        for hnid: UInt8 in [0x01, 0x02, 0x1F] {
+            let file = try damaged { $0[25408 + 32] = hnid }
+            let deletedItems = try folder(nid: 0x8042, in: file)
+            XCTAssertEqual("", try deletedItems.properties.getProperty(id: 0x3004) as? String, "\(hnid)")
+            XCTAssertNil(deletedItems.propertiesError)
+        }
+        var bytes = [UInt8](try getData(name: "outlook97_attachments"))
+        bytes[25408 + 32] = 0x01
+        XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains { $0.kind == .emptyValueHnid(1) && $0.property == 0x3004 })
+
+        let deletedItems = try folder(nid: 0x8042, in: try damaged { $0[25408 + 32] = 0x21 })
+        assertError(try deletedItems.properties.getProperty(id: 0x3004)) {
+            if case .noSuchNode(nid: 0x21) = $0 { return true }
+            return false
+        }
+    }
+
     /// With Deleted Items' comment (0x3004), "Deleted Items folder", retyped PT_UNICODE (0x001F) in an ANSI file,
     /// Outlook 97's to 2000's MSPST32 read its 20 bytes as 10 UTF-16 characters, and Outlook 2002's reports the
     /// property as not found (OutlookVersions.md). PstReader reads it as Outlook 97 to 2000 do.
@@ -655,8 +795,9 @@ final class StructureDamageTests: XCTestCase {
     }
 
     /// A Unicode row index record is dwRowID (4 bytes) then dwRowIndex (4). With the root folder's hierarchy table's
-    /// first record naming row 0x707D2F33, Outlook 2003's MSPST32 reads past an array of rows and crashes
-    /// (OutlookBugs.md). PstReader opens the file, and says why the root folder's subfolders can't be read.
+    /// first record naming a row far past the row matrix, Outlook 2003's MSPST32 reads past an array of rows and
+    /// crashes (OutlookBugs.md). Outlook 2007's reads the rows from the row matrix, and so does PstReader, which reads
+    /// every subfolder. FileCheck reports the record.
     func testRowIndexRecordPastTheRowMatrix() throws {
         var bytes = [UInt8](try getData(name: "outlook2003unicode_empty"))
         let ndb = try PstFile(data: Data(bytes)).nodeDatabase
@@ -666,16 +807,130 @@ final class StructureDamageTests: XCTestCase {
         let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0x12D)))
         try patchUnicodeBlock(&bytes, ndb, node.dataBid, at: records.lowerBound + 4, [0x33, 0x2F, 0x7D, 0x70])
 
-        let pst = try PstFile(data: Data(bytes))
-        let root = try pst.getRootFolder()
-        XCTAssertTrue(root.children.isEmpty)
-        guard case .invalidBlockNum? = root.subfoldersError as? PstReadError else {
-            return XCTFail("\(String(describing: root.subfoldersError))")
-        }
-        XCTAssertTrue(try FileCheck(data: Data(bytes)).problems.contains { $0.location == .node(NID(rawValue: 0x12D)) })
+        let intact = try PstFile(data: try getData(name: "outlook2003unicode_empty")).getRootFolder()
+        let root = try PstFile(data: Data(bytes)).getRootFolder()
+        XCTAssertNil(root.subfoldersError)
+        XCTAssertEqual(root.children.map(\.nid), intact.children.map(\.nid))
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains { problem in
+            guard case .rowPastMatrix = problem.kind else { return false }
+            return problem.location == .node(NID(rawValue: 0x12D)) && problem.row == 0
+        }, "\(problems)")
     }
 
     // MARK: - Where Outlook versions differ (OutlookVersions.md)
+
+    /// Every version's MSPST32, from Outlook 97 to 2007, finds a table's column with a binary search on its whole tag,
+    /// and gives no value for a column the search misses. Outlook 2007's root folder hierarchy table (NID 0x12D) has
+    /// 13 columns, and the search compares a tag with the seventh first. PstReader reads only the columns the search
+    /// finds, unless it's recovering.
+    func testColumnTheBinarySearchMissesHasNoValue() throws {
+        // The TCINFO is in an unencoded block whose CRC is at 43388. The sixth column, PidTagContentCount
+        // (0x36020003), has its ID at 42708, and the seventh, PidTagContentUnreadCount (0x36030003), at 42716.
+        func renamed(_ offset: Int, to id: UInt8, crc: [UInt8]) throws -> Data {
+            var bytes = [UInt8](try getData(name: "outlook2007_named_properties"))
+            bytes.replaceSubrange(offset ..< offset + 2, with: [id, 0x00])
+            bytes.replaceSubrange(43388 ..< 43392, with: crc)
+            return Data(bytes)
+        }
+        func rows(_ data: Data, options: PstFile.ReadingOptions = []) throws -> [TableContext.TableRow] {
+            return try TableContext(PstFile(data: data, options: options).nodeDatabase, nid: NID(rawValue: 0x12D)).getRows()
+        }
+
+        // PidTagContentCount renamed 0x00010003: the search misses it. Outlook 97, 2003 and 2007 give
+        // MAPI_E_NOT_FOUND for it in every row.
+        let missed = try renamed(42708, to: 0x01, crc: [0x11, 0x7C, 0x93, 0x6E])
+        XCTAssertEqual(5, try rows(missed).count)
+        XCTAssertFalse(try rows(missed).contains { $0.properties.hasProperty(id: 0x0001) })
+        XCTAssertTrue(try rows(missed).allSatisfy { $0.properties.hasProperty(id: 0x3001) })
+        XCTAssertTrue(try rows(missed, options: .recover).allSatisfy { $0.properties.hasProperty(id: 0x0001) })
+
+        // PidTagContentUnreadCount renamed 0x00020003: the search finds it, but then misses PidTagDisplayName,
+        // the fifth column, as Outlook 97's does.
+        let found = try renamed(42716, to: 0x02, crc: [0xB0, 0xB6, 0x61, 0x2F])
+        XCTAssertTrue(try rows(found).allSatisfy { $0.properties.hasProperty(id: 0x0002) })
+        XCTAssertFalse(try rows(found).contains { $0.properties.hasProperty(id: 0x3001) })
+        XCTAssertTrue(try rows(found).allSatisfy { $0.properties.hasProperty(id: 0x67F2) })
+        // The folders are still listed, with the names their own properties give.
+        XCTAssertTrue(try PstFile(data: found).getRootFolder().children.contains { $0.displayName == "Top of Personal Folders" })
+    }
+
+    /// Outlook 2007's MSPST32 gives a table's rows from its row matrix, sorted by PidTagLtpRowId, and reads only the
+    /// row index's header, and so does PstReader. Outlook 97 to 2003 find each row through the row index, so with two entries
+    /// giving the first row they list it twice and lose another, and with a hidRoot that names no heap item they
+    /// can't read the table (versions.py's row_index_entry_to_another_row and row_index_hidroot_missing). Outlook
+    /// 2007's root folder hierarchy table (NID 0x12D) has five rows.
+    func testRowsComeFromTheRowMatrix() throws {
+        let original = [UInt8](try getData(name: "outlook2007_named_properties"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let nid = NID(rawValue: 0x12D)
+        let table = try TableContext(ndb, nid: nid)
+        let node = try XCTUnwrap(try ndb.node(nid))
+        let header = try table.heap.range(of: table.tcInfo.hidRowIndex).bytes
+        var headerStream = DataStream(try table.heap.data(table.tcInfo.hidRowIndex))
+        let records = try table.heap.range(of: try BTHHEADER(dataStream: &headerStream, type: .ansi).hidRoot).bytes
+        let index = try table.rowIndex()
+        XCTAssertEqual(5, index.count)
+        func names(_ bytes: [UInt8]) throws -> [String?] {
+            return try TableContext(PstFile(data: Data(bytes)).nodeDatabase, nid: nid).getRows().map {
+                try $0.properties.getProperty(id: 0x3001) as? String
+            }
+        }
+        let intact = try names(original)
+        XCTAssertEqual(5, intact.count)
+        let subfolders = try PstFile(data: Data(original)).getRootFolder().children.map(\.nid)
+
+        // An ANSI row index record is dwRowID (4 bytes) then dwRowIndex (2). The second record gives the first's row.
+        var reused = original
+        let first = index[0].dwRowIndex
+        try patchAnsiBlock(&reused, ndb, node.dataBid, at: records.lowerBound + 6 + 4, [UInt8(first & 0xFF), UInt8(first >> 8)])
+        XCTAssertEqual(intact, try names(reused))
+        XCTAssertEqual(subfolders, try PstFile(data: Data(reused)).getRootFolder().children.map(\.nid))
+        let problems = try FileCheck(data: Data(reused)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.rowReused(dwRowIndex: first), at: .node(nid), row: 1)), "\(problems)")
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.rowNotIndexed, at: .node(nid), row: Int(index[1].dwRowIndex))), "\(problems)")
+
+        // BTHHEADER is bType, cbKey, cbEnt, bIdxLevels, then hidRoot.
+        var unreadable = original
+        try patchAnsiBlock(&unreadable, ndb, node.dataBid, at: header.lowerBound + 4, [0xE0, 0x7F, 0x00, 0x00])
+        XCTAssertEqual(intact, try names(unreadable))
+        XCTAssertEqual(subfolders, try PstFile(data: Data(unreadable)).getRootFolder().children.map(\.nid))
+        XCTAssertTrue(try FileCheck(data: Data(unreadable)).problems.contains { $0.location == .node(nid) })
+    }
+
+    /// Outlook 97's deleted sample's Inbox has six messages, whose rows are in the row matrix in the order 0x200024,
+    /// 0x200144, 0x200064, 0x200124, 0x2000A4, 0x2000E4. Every version gives them in ascending order of NID. With the
+    /// second row's PidTagLtpRowId changed to 0x200014, Outlook 97's MSPST32 still gives the rows in the row index's
+    /// order, so that row last, and Outlook 2007's sorts the rows by PidTagLtpRowId, so that row first. PstReader
+    /// gives them as Outlook 2007 does.
+    func testRowsAreInRowIdOrder() throws {
+        let original = [UInt8](try getData(name: "outlook97_deleted"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let nid = NID(rawValue: 0x808E)
+        let table = try TableContext(ndb, nid: nid)
+        func ids(_ bytes: [UInt8]) throws -> [UInt32] {
+            return try TableContext(PstFile(data: Data(bytes)).nodeDatabase, nid: nid).getRows().map(\.nid.rawValue)
+        }
+        XCTAssertEqual([0x200024, 0x200064, 0x2000A4, 0x2000E4, 0x200124, 0x200144], try ids(original))
+        XCTAssertEqual([0, 2, 4, 5, 3, 1], try table.getRows().map(\.position))
+
+        // The rows are 60 bytes, and PidTagLtpRowId is at ibData 0.
+        let matrix = try table.heap.range(of: try table.tcInfo.hnidRows.hid).bytes
+        var changed = original
+        try patchAnsiBlock(&changed, ndb, try XCTUnwrap(try ndb.node(nid)).dataBid, at: matrix.lowerBound + 60, [0x14, 0x00, 0x20, 0x00])
+        XCTAssertEqual([0x200014, 0x200024, 0x200064, 0x2000A4, 0x2000E4, 0x200124], try ids(changed))
+    }
+
+    private func patchAnsiBlock(_ bytes: inout [UInt8], _ ndb: NodeDatabase, _ bid: BID, at offset: Int, _ new: [UInt8]) throws {
+        let block = try XCTUnwrap(try ndb.block(bid))
+        let start = Int(block.offset)
+        bytes.replaceSubrange(start + offset ..< start + offset + new.count, with: new)
+        // [MS-PST] 2.2.2.8.1: an ANSI block is padded to a multiple of 64 bytes, with its 12-byte trailer (cb, wSig,
+        // bid, dwCRC) at the end.
+        let crc = CRC32.compute(bytes[start ..< start + block.size])
+        let end = start + (block.size + 12 + 63) / 64 * 64
+        bytes.replaceSubrange(end - 4 ..< end, with: withUnsafeBytes(of: crc.littleEndian, Array.init))
+    }
 
     /// The NBT leaf page at 21504 has the search activity list's (NID 0x201) entry 112 bytes in, with no data block.
     /// Given one that isn't in the BBT (0x1000), Outlook 97's and 98's MSPST32 refuse the file when they log on

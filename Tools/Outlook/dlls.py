@@ -1,11 +1,12 @@
-"""Checks what OutlookVersions.md says about the differences between Outlook 97's, 98's, 2000's, 2002's and 2003's
-MSPST32.DLL as files: how each was built, the functions it exports and imports, and strings and property tags in it.
+"""Checks what OutlookVersions.md says about the differences between Outlook 97's, 98's, 2000's, 2002's, 2003's and
+2007's MSPST32.DLL as files: how each was built, the functions it exports and imports, and strings and property tags in
+it.
 
     ../../../WindowsHarness/.venv/bin/python -I dlls.py
 
 It prints each version's build, and for each later version the imports it adds and drops, and the strings and property
 tags it adds and drops, of those listed in STRINGS and TAGS. It exits with 1 if any of these differs from what's below. The DLLs come from each
-version's CD image, as WindowsHarness's messaging module finds and checks them, so it needs all five images.
+version's CD image, as WindowsHarness's messaging module finds and checks them, so it needs all six images.
 """
 import datetime
 import os
@@ -17,7 +18,7 @@ sys.path.insert(0, HARNESS)
 import pefile  # noqa: E402
 from windowsharness import messaging  # noqa: E402
 
-VERSIONS = ("97", "98", "2000", "2002", "2003")
+VERSIONS = ("97", "98", "2000", "2002", "2003", "2007")
 
 # Each version's file version, link date (the PE header's TimeDateStamp, UTC), linker version and SizeOfCode.
 BUILDS = {
@@ -26,19 +27,25 @@ BUILDS = {
     "2000": ("5.5.2817.0", "1999-03-13", "5.0", 522752),
     "2002": ("10.0.2623", "2001-02-24", "6.20", 458752),
     "2003": ("11.0.5604", "2003-08-06", "7.10", 670208),
+    "2007": ("12.0.4518.1014", "2006-10-27", "8.0", 1020416),
 }
 
 EXPORTS = ["ABProviderInit", "HrAddFavs", "MSProviderInit", "NDBGetFileInfo", "OSTServiceEntry", "PABServiceEntry",
            "PSTServiceEntry", "ScGetPABImporter"]
 # What a version exports besides EXPORTS: Outlook 2002's DLL exports its entry point. Outlook 2003's exports its entry
 # point under another name, the Unicode Personal Folders service's entry point, the service entry point for Outlook's
-# cached Exchange mode (NSTServiceEntry), and two more functions for Outlook itself.
+# cached Exchange mode (NSTServiceEntry), and two more functions for Outlook itself. Outlook 2007's adds a function
+# that stops its search indexing.
 EXPORTS_ADDED = {"2002": ["DLLEntryPoint"],
                  "2003": ["DllMain", "NSTServiceEntry", "OTONNotifyNewMail", "PSTCrashRecovery",
-                          "PSTServiceEntry_Unicode"]}
+                          "PSTServiceEntry_Unicode"],
+                 "2007": ["DllMain", "NSTServiceEntry", "OTONNotifyNewMail", "PSTCrashRecovery",
+                          "PSTServiceEntry_Unicode", "ShutdownSearchIndexer"]}
 
 # The imports each version adds and drops, compared with the version before. MAPI's functions are imported by ordinal,
-# from MAPI32.DLL until Outlook 98 and from MSMAPI32.DLL since; they're compared as if both were MAPI32.DLL.
+# from MAPI32.DLL until Outlook 98, from MSMAPI32.DLL in Outlook 2000 to 2003 and from OLMAPI32.DLL in Outlook 2007;
+# they're compared as if all three were MAPI32.DLL. Outlook 2007's C run-time library, MSVCR80.DLL, is compared as if it
+# were MSVCRT.DLL.
 IMPORTS = {
     "98": ({"ADVAPI32.DLL!RegCloseKey", "ADVAPI32.DLL!RegCreateKeyExA", "ADVAPI32.DLL!RegOpenKeyExA",
             "ADVAPI32.DLL!RegQueryValueExA", "KERNEL32.DLL!CreateDirectoryA", "KERNEL32.DLL!GetModuleFileNameA",
@@ -127,6 +134,64 @@ IMPORTS = {
               "MSVCRT.DLL!strrchr", "USER32.DLL!CharNextA", "USER32.DLL!CreateDialogParamA",
               "USER32.DLL!DialogBoxParamA", "USER32.DLL!GetWindowTextA", "USER32.DLL!IsChild", "USER32.DLL!MessageBoxA",
               "USER32.DLL!SetWindowTextA", "USER32.DLL!WinHelpA", "USER32.DLL!wsprintfA"}),
+    # Outlook 2007's MSPST32 has its own threads, critical sections and throttling, through OLMAPI32's thread and
+    # throttle managers, where Outlook 2003's used MSMAPI32's critical sections (DDCS_*). It writes the event log,
+    # asks the Service Control Manager about Windows Search, and waits for the user to be idle (GetLastInputInfo).
+    # The C run-time library is Visual C++ 2005's, with its secure functions (*_s).
+    "2007": ({"ADVAPI32.DLL!CloseServiceHandle", "ADVAPI32.DLL!ConvertSidToStringSidW",
+              "ADVAPI32.DLL!DeregisterEventSource", "ADVAPI32.DLL!OpenSCManagerA", "ADVAPI32.DLL!OpenServiceW",
+              "ADVAPI32.DLL!QueryServiceConfigW", "ADVAPI32.DLL!RegCreateKeyExW", "ADVAPI32.DLL!RegDeleteValueW",
+              "ADVAPI32.DLL!RegSetValueExW", "ADVAPI32.DLL!RegisterEventSourceA", "ADVAPI32.DLL!ReportEventW",
+              "KERNEL32.DLL!Beep", "KERNEL32.DLL!CompareStringW", "KERNEL32.DLL!CreateEventW",
+              "KERNEL32.DLL!CreateFileMappingW", "KERNEL32.DLL!CreateMutexW", "KERNEL32.DLL!CreateProcessA",
+              "KERNEL32.DLL!CreateThread", "KERNEL32.DLL!DebugBreak", "KERNEL32.DLL!DeleteCriticalSection",
+              "KERNEL32.DLL!EnterCriticalSection", "KERNEL32.DLL!FileTimeToSystemTime",
+              "KERNEL32.DLL!GetFileAttributesA", "KERNEL32.DLL!GetFileSize", "KERNEL32.DLL!GetLocalTime",
+              "KERNEL32.DLL!GetModuleFileNameA", "KERNEL32.DLL!GetOverlappedResult", "KERNEL32.DLL!GetProcessHeap",
+              "KERNEL32.DLL!GetProcessTimes", "KERNEL32.DLL!GetTempFileNameA", "KERNEL32.DLL!GetTempPathA",
+              "KERNEL32.DLL!GetTempPathW", "KERNEL32.DLL!GlobalFlags", "KERNEL32.DLL!HeapAlloc",
+              "KERNEL32.DLL!HeapFree", "KERNEL32.DLL!InitializeCriticalSection",
+              "KERNEL32.DLL!InitializeCriticalSectionAndSpinCount", "KERNEL32.DLL!IsBadStringPtrW",
+              "KERNEL32.DLL!IsDebuggerPresent", "KERNEL32.DLL!LeaveCriticalSection", "KERNEL32.DLL!MoveFileW",
+              "KERNEL32.DLL!OpenThread", "KERNEL32.DLL!PulseEvent", "KERNEL32.DLL!ResetEvent",
+              "KERNEL32.DLL!SetFileAttributesW", "KERNEL32.DLL!TryEnterCriticalSection", "KERNEL32.DLL!VirtualProtect",
+              "KERNEL32.DLL!WaitForMultipleObjects", "KERNEL32.DLL!WaitForSingleObjectEx", "KERNEL32.DLL!lstrcmpW",
+              "MAPI32.DLL!347", "MAPI32.DLL!CreateVirtualStream@4", "MAPI32.DLL!EnterThrottleSupplier@4",
+              "MAPI32.DLL!EtwTraceErrorTag@8", "MAPI32.DLL!EtwTraceMessage", "MAPI32.DLL!FIsOutlookExe@0",
+              "MAPI32.DLL!GetDefCachedModeDownloadDelegatePIM@4", "MAPI32.DLL!GetDefCachedModeDownloadPubFoldFavs@4",
+              "MAPI32.DLL!GetDelegateCheckPrivateItemAccessInterval@4", "MAPI32.DLL!GetThrottleSupplier@4",
+              "MAPI32.DLL!HrConvertString8ToUnicodeEx@32", "MAPI32.DLL!HrConvertUnicodeToString8Ex@32",
+              "MAPI32.DLL!HrCopyUnicodeEx@28", "MAPI32.DLL!HrCreateNewWrappedObjectEx@48",
+              "MAPI32.DLL!HrCreateShutdownObj@4", "MAPI32.DLL!HrCreateThrottleManager@12",
+              "MAPI32.DLL!HrCreateThrottleMutex@16", "MAPI32.DLL!HrCreateThrottleQueue@16",
+              "MAPI32.DLL!HrOlkCreateMsoCycleManager@4", "MAPI32.DLL!HrOpenOfflineObj@20",
+              "MAPI32.DLL!HrRunFnOnThreadEx@24", "MAPI32.DLL!HrRunFnOnThreadWait@16", "MAPI32.DLL!HrVersionCompare@8",
+              "MAPI32.DLL!LeaveThrottleSupplier@4", "MAPI32.DLL!MAPIReallocateBuffer@12",
+              "MAPI32.DLL!REFTRACK_AddRefEx@16", "MAPI32.DLL!REFTRACK_CreateRefTrackRoot@8",
+              "MAPI32.DLL!ReadRegDWordValueAndPolicy@24", "MAPI32.DLL!ShowCountedBucketedString@24",
+              "MAPI32.DLL!UnwrapObjectAll@8", "MSVCRT.DLL!??2@YAPAXI@Z", "MSVCRT.DLL!??3@YAXPAX@Z",
+              "MSVCRT.DLL!?_type_info_dtor_internal_method@type_info@@QAEXXZ", "MSVCRT.DLL!?terminate@@YAXXZ",
+              "MSVCRT.DLL!__CppXcptFilter", "MSVCRT.DLL!__clean_type_info_names_internal", "MSVCRT.DLL!_amsg_exit",
+              "MSVCRT.DLL!_crt_debugger_hook", "MSVCRT.DLL!_decode_pointer", "MSVCRT.DLL!_encode_pointer",
+              "MSVCRT.DLL!_encoded_null", "MSVCRT.DLL!_except_handler4_common", "MSVCRT.DLL!_initterm_e",
+              "MSVCRT.DLL!_lock", "MSVCRT.DLL!_malloc_crt", "MSVCRT.DLL!_strlwr_s", "MSVCRT.DLL!_unlock",
+              "MSVCRT.DLL!_waccess", "MSVCRT.DLL!_wcslwr_s", "MSVCRT.DLL!_wfopen_s", "MSVCRT.DLL!_wstrdate_s",
+              "MSVCRT.DLL!_wstrtime_s", "MSVCRT.DLL!exit", "MSVCRT.DLL!fclose", "MSVCRT.DLL!fopen_s",
+              "MSVCRT.DLL!fwprintf", "MSVCRT.DLL!fwprintf_s", "MSVCRT.DLL!iswalnum", "MSVCRT.DLL!memcpy",
+              "MSVCRT.DLL!memset", "MSVCRT.DLL!strncmp", "MSVCRT.DLL!strrchr", "MSVCRT.DLL!strstr",
+              "MSVCRT.DLL!vsprintf_s", "MSVCRT.DLL!vswprintf_s", "MSVCRT.DLL!wcscpy_s", "MSVCRT.DLL!wcsncmp",
+              "MSVCRT.DLL!wcstoul", "USER32.DLL!GetAsyncKeyState", "USER32.DLL!GetLastInputInfo",
+              "USER32.DLL!MessageBoxA", "USER32.DLL!MsgWaitForMultipleObjects",
+              "USER32.DLL!MsgWaitForMultipleObjectsEx"},
+             {"KERNEL32.DLL!DeleteFileA", "KERNEL32.DLL!InterlockedDecrement", "KERNEL32.DLL!InterlockedIncrement",
+              "MAPI32.DLL!62", "MAPI32.DLL!65", "MAPI32.DLL!68", "MAPI32.DLL!DDCS_Enter@4", "MAPI32.DLL!DDCS_Init@12",
+              "MAPI32.DLL!DDCS_Leave@4", "MAPI32.DLL!DDCS_TryEnter@4", "MAPI32.DLL!DDCS_Uninit@4",
+              "MAPI32.DLL!DDLUnwrapObject@8", "MAPI32.DLL!HrCreateNewWrappedObject@28",
+              "MAPI32.DLL!HrCreateNewWrappedObjectEx@44", "MAPI32.DLL!HrCreateThreadManager@8",
+              "MAPI32.DLL!HrRunFnOnThreadAsync@16", "MAPI32.DLL!REFTRACK_AddRef@8", "MAPI32.DLL!ShowBucketedString@8",
+              "MSVCRT.DLL!_XcptFilter", "MSVCRT.DLL!_except_handler3", "MSVCRT.DLL!_wcslwr", "MSVCRT.DLL!wcscmp",
+              "MSVCRT.DLL!wcslen", "OLE32.DLL!CoCreateGuid", "OLE32.DLL!CoCreateInstance",
+              "OLE32.DLL!CreateStreamOnHGlobal"}),
 }
 
 # Strings, as ANSI or UTF-16 (resources), and the versions that have them.
@@ -146,48 +211,61 @@ STRINGS = {
     "\\fswiss\\fcharset%lu Arial;": ("97", "98", "2000"),
     "Ctl3dRegister": ("97", "98"),
     "ctl3d32": ("97", "98"),
-    "GetUserDefaultStoragePath": ("2000", "2002", "2003"),
+    "GetUserDefaultStoragePath": ("2000", "2002", "2003", "2007"),
     "msmapi32.dll": ("2000", "2002", "2003"),
-    "PSTDisconnectDelay": ("2000", "2002", "2003"),
+    "PSTDisconnectDelay": ("2000", "2002", "2003", "2007"),
     "Software\\Microsoft\\Office\\8.0\\Outlook\\PST": ("2000", "2002"),
     "Software\\Microsoft\\Office\\9.0\\Outlook\\PST": ("2000", "2002"),
     "&Allow upgrade to large tables.": ("98", "2000"),
     "Software\\Microsoft\\Office\\10.0\\Outlook\\PST": ("2002",),
     "Software\\Policies\\Microsoft\\Office\\10.0\\Outlook": ("2002",),
     "EnableUnicode": ("2002",),
-    "ForcePSTPath": ("2002", "2003"),
-    "WarnFileSize": ("2002", "2003"),
-    "PSTNullFreeOnClose": ("2002", "2003"),
+    "ForcePSTPath": ("2002", "2003", "2007"),
+    "WarnFileSize": ("2002", "2003", "2007"),
+    "PSTNullFreeOnClose": ("2002", "2003", "2007"),
     "&Unicode": ("2002",),
     "Your Outlook Personal Folder File will be converted to a new format the next time you start Outlook.": ("2002",),
-    "mso.dll": ("2002", "2003"),
+    "mso.dll": ("2002", "2003", "2007"),
     "Software\\Microsoft\\Office\\11.0\\Outlook\\PST": ("2003",),
     "Software\\Policies\\Microsoft\\Office\\11.0\\Outlook": ("2003",),
-    "NewPSTFormat": ("2003",),
-    "PSTDisconnectDisable": ("2003",),
-    "MaxFileSize": ("2003",),
-    "MaxLargeFileSize": ("2003",),
-    "WarnLargeFileSize": ("2003",),
+    "NewPSTFormat": ("2003", "2007"),
+    "PSTDisconnectDisable": ("2003", "2007"),
+    "MaxFileSize": ("2003", "2007"),
+    "MaxLargeFileSize": ("2003", "2007"),
+    "WarnLargeFileSize": ("2003", "2007"),
+    "Software\\Microsoft\\Office\\12.0\\Outlook\\PST": ("2007",),
+    "Software\\Policies\\Microsoft\\Office\\12.0\\Outlook": ("2007",),
+    "olmapi32.dll": ("2007",),
+    "Windows Search": ("2007",),
 }
 
 # Property tags in the code (the .text section, as 4 little-endian bytes), and the versions that have them.
 TAGS = {
     0x0E070002: ("97",),
-    0x66120002: ("98", "2000", "2002", "2003"),
+    0x66120002: ("98", "2000", "2002", "2003", "2007"),
     0x661E000B: ("98", "2000"),
-    0x661F0014: ("98", "2000", "2002", "2003"),
-    0x66200003: ("98", "2000", "2002", "2003"),
-    0x66250102: ("98", "2000", "2002", "2003"),
-    0x7C040102: ("98", "2000", "2002", "2003"),
-    0x66260102: ("2000", "2002", "2003"),
-    0x7C070102: ("2000", "2002", "2003"),
+    0x661F0014: ("98", "2000", "2002", "2003", "2007"),
+    0x66200003: ("98", "2000", "2002", "2003", "2007"),
+    0x66250102: ("98", "2000", "2002", "2003", "2007"),
+    0x7C040102: ("98", "2000", "2002", "2003", "2007"),
+    0x66260102: ("2000", "2002", "2003", "2007"),
+    0x7C070102: ("2000", "2002", "2003", "2007"),
     # PidTagStoreSupportMask, which Outlook 97 to 2000 have only outside their code.
-    0x340D0003: ("2002", "2003"),
+    0x340D0003: ("2002", "2003", "2007"),
     # PidTagStoreUnicodeMask, PidTagPstLrNoRestrictions and PidTagPstConfigurationFlags.
-    0x340F0003: ("2003",),
-    0x6633000B: ("2003",),
-    0x67700003: ("2003",),
+    0x340F0003: ("2003", "2007"),
+    0x6633000B: ("2003", "2007"),
+    0x67700003: ("2003", "2007"),
+    # PidTagPstHiddenCount, PidTagPstHiddenUnread and PidTagLatestPstEnsure, which Outlook 2007's MSPST32 writes and
+    # hides.
+    0x66350003: ("2007",),
+    0x66360003: ("2007",),
+    0x66FA0003: ("2007",),
 }
+
+
+# The DLLs whose imports are compared under another DLL's name (IMPORTS).
+RENAMED = {"MSMAPI32.DLL": "MAPI32.DLL", "OLMAPI32.DLL": "MAPI32.DLL", "MSVCR80.DLL": "MSVCRT.DLL"}
 
 
 def describe(data):
@@ -203,9 +281,10 @@ def describe(data):
     exports = sorted(e.name.decode() for e in pe.DIRECTORY_ENTRY_EXPORT.symbols)
     imports = set()
     for module in pe.DIRECTORY_ENTRY_IMPORT:
-        dll = module.dll.decode().upper().replace("MSMAPI32.DLL", "MAPI32.DLL")
+        dll = RENAMED.get(module.dll.decode().upper(), module.dll.decode().upper())
         imports |= {f"{dll}!{i.name.decode() if i.name else i.ordinal}" for i in module.imports}
-    mapi = sorted({m.dll.decode().upper() for m in pe.DIRECTORY_ENTRY_IMPORT} & {"MAPI32.DLL", "MSMAPI32.DLL"})
+    mapi = sorted({m.dll.decode().upper() for m in pe.DIRECTORY_ENTRY_IMPORT} & {"MAPI32.DLL", "MSMAPI32.DLL",
+                                                                                 "OLMAPI32.DLL"})
     strings = {s for s in STRINGS if s.encode("latin-1") in data or s.encode("utf-16-le") in data}
     code = next(section.get_data() for section in pe.sections if section.Name.rstrip(b"\0") == b".text")
     tags = {tag for tag in TAGS if struct.pack("<I", tag) in code}

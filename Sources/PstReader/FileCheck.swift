@@ -189,12 +189,16 @@ public struct FileCheck: Sendable {
         case unstoredPropertyType(UInt16)
         /// A property's value is in a heap allocation that isn't the size of its type ([MS-PST] 2.3.3.3).
         case wrongValueSize(expected: Int, actual: Int)
+        /// A PC record's `dwValueHnid` is below `0x20` but isn't 0, so it's the NID of a subnode that can't exist
+        /// ([MS-PST] 2.3.3.2). Outlook's MSPST32 reads it as an empty value, as it reads HID 0, and so does PstReader.
+        case emptyValueHnid(UInt32)
         /// A table's column description breaks a rule of [MS-PST] 2.3.4.1, 2.3.4.2 or 2.3.4.4.1.
         case invalidColumn(ColumnProblem)
         /// The space a table's rows give their Cell Existence Block, `rgib[TCI_bm] − rgib[TCI_1b]`, isn't
         /// `CEIL(cCols / 8)` ([MS-PST] 2.3.4.4.1).
         case wrongCebSize(stored: Int, expected: Int)
-        /// A row's `PidTagLtpRowId` isn't the `dwRowID` its row index entry gives it ([MS-PST] 2.3.4.4.1).
+        /// A row's `PidTagLtpRowId` isn't the `dwRowID` its row index entry gives it ([MS-PST] 2.3.4.4.1). The
+        /// problem's `row` is the entry's place in the row index.
         case rowIdDiffers(inIndex: UInt32, inRow: UInt32)
         /// A search node's data isn't a whole number of its items: 20-byte SUDs in the Search Management Queue or a
         /// Search Update Queue ([MS-PST] 2.4.8.3), or 4-byte NIDs in the Search Activity List, Search Domain Object
@@ -210,8 +214,15 @@ public struct FileCheck: Sendable {
         /// A SUD that adds or changes a search folder names one that isn't in the NBT, and no later SUD of its queue
         /// deletes it ([MS-PST] 2.4.8.2.5). The problem's `row` is the SUD's place in its queue.
         case missingSearchObject(NID)
-        /// Two row index entries give the same row of the row matrix ([MS-PST] 2.3.4.3).
+        /// Two row index entries give the same row of the row matrix ([MS-PST] 2.3.4.3). The problem's `row` is the
+        /// second entry's place in the row index.
         case rowReused(dwRowIndex: UInt32)
+        /// A row index entry gives a row past the end of the row matrix ([MS-PST] 2.3.4.3). The problem's `row` is
+        /// the entry's place in the row index.
+        case rowPastMatrix(dwRowIndex: UInt32)
+        /// A row of the row matrix has no row index entry ([MS-PST] 2.3.4.3). PstReader and Outlook 2007's MSPST32
+        /// read the row; Outlook 97 to 2003 don't.
+        case rowNotIndexed
     }
 
     /// What's wrong with a map page's trailer ([MS-PST] 2.2.2.7.1).
@@ -257,7 +268,8 @@ public struct FileCheck: Sendable {
         public let location: Location
         /// The property or table column it's in, if it's in one.
         public let property: UInt16?
-        /// The table row it's in, by its place in the row index, if it's in one.
+        /// The table row it's in, by its place in the row matrix, or for a problem with a row index entry, the entry's
+        /// place in the row index.
         public let row: Int?
 
         public init(_ kind: Kind, at location: Location, property: UInt16? = nil, row: Int? = nil) {
@@ -371,6 +383,8 @@ public struct FileCheck: Sendable {
                 return "2.3.1.1"
             case .wrongValueSize:
                 return "2.3.3.3"
+            case .emptyValueHnid:
+                return "2.3.3.2"
             case let .invalidColumn(problem):
                 switch problem {
                 case .notSorted:
@@ -384,7 +398,7 @@ public struct FileCheck: Sendable {
                 }
             case .wrongCebSize, .rowIdDiffers:
                 return "2.3.4.4.1"
-            case .rowReused:
+            case .rowReused, .rowPastMatrix, .rowNotIndexed:
                 return "2.3.4.3"
             }
         }
@@ -944,6 +958,8 @@ private final class Checker {
     enum ContextKind {
         case propertyContext
         case tableContext
+        /// A heap whose client signature MS-PST reserves ([MS-PST] 2.3.1.2), such as Outlook 2007's at NID 0xC01.
+        case heap(BID)
         case none
     }
 
@@ -959,9 +975,18 @@ private final class Checker {
         case .internal where nid.rawValue == NID.SpecialInternal.messageStore.rawValue || nid.rawValue == 0x61:
             // [MS-PST] 2.4.1: the message store and the named property map are PCs.
             return .propertyContext
-        case .internal:
-            guard dataBid.rawValue != 0, let heap = try? Heap(ndb, dataBid: dataBid) else {
+        case .internal, .unknown:
+            // An internal node, or one of a type MS-PST 2.2.2.1 doesn't define, such as the ones Outlook 2007 writes
+            // with types 0x16, 0x17 and 0x18, is read as the context its heap's bClientSig names. Outlook 2007's
+            // MSPST32 reads those nodes as it logs on, and refuses the file when they can't be read.
+            guard dataBid.rawValue != 0 else {
                 return .none
+            }
+            guard let heap = try? Heap(ndb, dataBid: dataBid) else {
+                // [MS-PST] 2.3.1.2: a heap's first block starts with bSig 0xEC. A heap whose header can't be read is
+                // checked as a heap, so that the error is reported.
+                let first = try? ndb.readBlocksWithSources(dataBid: dataBid).first?.bytes
+                return first.flatMap { $0.count > 2 && $0[2] == 0xEC ? ContextKind.heap(dataBid) : nil } ?? .none
             }
             switch heap.clientSignature {
             case .some(.pc):
@@ -969,16 +994,21 @@ private final class Checker {
             case .some(.tc), .some(.ac):
                 return .tableContext
             default:
-                return .none
+                return .heap(dataBid)
             }
         default:
             return .none
         }
     }
 
-    /// Reads a PC and every one of its properties, or a TC and every cell of every row.
+    /// Reads a PC and every one of its properties, or a TC and every cell of every row, or checks another heap.
     func readContext(_ nid: NID, kind: ContextKind, in subnodes: SubnodeTree?, at location: FileCheck.Location) {
         switch kind {
+        case let .heap(dataBid):
+            guard let heap = reading(location, { try Heap(ndb, dataBid: dataBid) }) else {
+                return
+            }
+            checkHeap(heap, at: location)
         case .propertyContext:
             guard let context = reading(location, { try PropertyContext.read(ndb, nid: nid, in: subnodes) }) else {
                 return
@@ -1003,27 +1033,33 @@ private final class Checker {
             if nid == NID(rawValue: 0x62B) && subnodes == nil {
                 checkReceiveFolderTableColumns(table.columns.map(\.tag), at: location)
             }
-            checkBTH(header: table.tcInfo.hidRowIndex, keys: table.rowIndex.map(\.dwRowID.rawValue), in: table.heap, at: location)
+            let rowIndex = reading(location, { try table.rowIndex() })
+            if let rowIndex = rowIndex {
+                checkBTH(header: table.tcInfo.hidRowIndex, keys: rowIndex.map(\.dwRowID.rawValue), in: table.heap, at: location)
+            }
             guard let rows = reading(location, { try table.rows() }) else {
                 return
             }
+            if let rowIndex = rowIndex {
+                checkRowIndex(rowIndex, of: rows, at: location)
+            }
             let hasRowIdColumn = table.columns.contains { $0.tag.id == 0x67F2 }
-            var positions = Set<UInt32>()
+            if nid == NID(rawValue: 0x62B) && subnodes == nil && !ndb.isOst {
+                // MSPST32 refuses a PST whose receive folder table has a row without a message class.
+                let messageClass: UInt32 = ndb.type == .ansi ? 0x001A001E : 0x001A001F
+                for row in rows where !row.properties.hasProperty(id: 0x001A) {
+                    add(.invalid(.missingCell(nid: nid.rawValue, row: row.position, tag: messageClass)), at: location, row: row.position)
+                }
+            }
             var valued = Set<UInt16>()
-            for (index, row) in rows.enumerated() {
+            for row in rows {
                 valued.formUnion(row.properties.propertyIds)
-                if !positions.insert(row.rowIndex.dwRowIndex).inserted {
-                    add(.rowReused(dwRowIndex: row.rowIndex.dwRowIndex), at: location, row: index)
-                }
-                if row.hasLtpRowId, row.nid.rawValue != row.rowIndex.dwRowID.rawValue {
-                    add(.rowIdDiffers(inIndex: row.rowIndex.dwRowID.rawValue, inRow: row.nid.rawValue), at: location, row: index)
-                }
                 if !row.hasLtpRowId, hasRowIdColumn {
                     // [MS-PST] 2.3.4.4.1: the row names its object in its PidTagLtpRowId cell. Without it, MSPST32
                     // leaves the row out, as PstReader does unless it's recovering.
-                    add(.invalid(.missingRowID(dwRowID: row.rowIndex.dwRowID.rawValue)), at: location, row: index)
+                    add(.invalid(.missingRowID(dwRowID: row.nid.rawValue)), at: location, row: row.position)
                 }
-                readProperties(row.properties, at: location, row: index)
+                readProperties(row.properties, at: location, row: row.position)
             }
             // Outlook leaves a contents table column for a named property ID its map doesn't have, with no value in
             // any row, as in Outlook98Backup.pst and the EDRM Enron sample. So a column is checked only if a row has a
@@ -1131,8 +1167,16 @@ private final class Checker {
                 add(.misplacedPageMap(ibHnpm: block.ibHnpm, allocationsEnd: end), at: location)
             }
         }
+        // [MS-PST] 2.3.1.2: hidUserRoot is an HID that points to the heap's user root.
         if let userRoot = heap.userRoot {
             requireHid(userRoot, "hidUserRoot", at: location)
+            if userRoot.hidType == .hid, userRoot.hidIndex != 0 {
+                do {
+                    _ = try heap.data(userRoot)
+                } catch {
+                    add(.invalid(error as? PstReadError ?? .invalidHid(hidBlockIndex: userRoot.hidBlockIndex, hidIndex: userRoot.hidIndex)), at: location)
+                }
+            }
         }
     }
 
@@ -1145,6 +1189,32 @@ private final class Checker {
 
     /// [MS-PST] 2.3.2: a BTH's hidRoot is an HID, or zero when it's empty, and its records are in ascending order
     /// of key, as a B-tree's are.
+    /// [MS-PST] 2.3.4.3 and 2.3.4.4.1: each row of the row matrix has one row index entry, whose dwRowID is the row's
+    /// PidTagLtpRowId. A problem with an entry is reported with the entry's place in the row index as its row.
+    func checkRowIndex(_ rowIndex: [TCROWID], of rows: TableContext.Rows, at location: FileCheck.Location) {
+        var byPosition: [Int: TableContext.TableRow] = [:]
+        for row in rows {
+            byPosition[row.position] = row
+        }
+        var indexed = Set<Int>()
+        for (place, entry) in rowIndex.enumerated() {
+            let position = Int(entry.dwRowIndex)
+            guard let row = byPosition[position] else {
+                add(.rowPastMatrix(dwRowIndex: entry.dwRowIndex), at: location, row: place)
+                continue
+            }
+            if !indexed.insert(position).inserted {
+                add(.rowReused(dwRowIndex: entry.dwRowIndex), at: location, row: place)
+            }
+            if row.hasLtpRowId, row.nid.rawValue != entry.dwRowID.rawValue {
+                add(.rowIdDiffers(inIndex: entry.dwRowID.rawValue, inRow: row.nid.rawValue), at: location, row: place)
+            }
+        }
+        for row in rows where !indexed.contains(row.position) {
+            add(.rowNotIndexed, at: location, row: row.position)
+        }
+    }
+
     func checkBTH(header hid: HID, keys: [UInt32], in heap: Heap, at location: FileCheck.Location) {
         if let data = try? heap.data(hid) {
             var stream = DataStream(data)
@@ -1186,6 +1256,10 @@ private final class Checker {
         }
         for record in context.records where record.wPropType == .unspecified || record.wPropType == .null || record.wPropType == .errorCode {
             add(.unstoredPropertyType(record.rawPropType), at: location, property: record.wPropId)
+        }
+        for record in context.records where record.dwValueHnid.rawValue != 0 && record.dwValueHnid.isEmpty
+            && ![.unknown, .unspecified, .null].contains(record.wPropType) && Checker.fixedSize(of: record.wPropType) ?? 5 > 4 {
+            add(.emptyValueHnid(record.dwValueHnid.rawValue), at: location, property: record.wPropId)
         }
         for record in context.records {
             guard let size = Checker.fixedSize(of: record.wPropType), size > 4,

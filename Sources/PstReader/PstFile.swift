@@ -123,8 +123,9 @@ public final class PstFile: Sendable {
             }
             let store = try PropertyContext.read(nodeDatabase, nid: NID.SpecialInternal.messageStore).properties
             _ = try store.getAllProperties()
-            let table = try TableContext.inMatrixOrder(nodeDatabase, nid: PstFile.receiveFolderTableNid)
-            for row in try table.rows() {
+            let table = try TableContext.receiveFolderTable(nodeDatabase, nid: PstFile.receiveFolderTableNid)
+            let receiveFolders = try table.getRows()
+            for row in receiveFolders {
                 _ = try row.properties.getAllProperties()
             }
 
@@ -139,6 +140,11 @@ public final class PstFile: Sendable {
                 let tags = Set(table.tcInfo.rgTCOLDESC.map { UInt32($0.tag.id) << 16 | UInt32($0.tag.rawType) })
                 for tag in [messageClass, 0x66050003] where !tags.contains(tag) {
                     throw PstReadError.missingColumn(nid: PstFile.receiveFolderTableNid.rawValue, tag: tag)
+                }
+                // It also refuses a file with a receive folder table row without a message class, with
+                // MAPI_E_NOT_FOUND. The row's other cells may be missing.
+                if let row = receiveFolders.first(where: { !$0.properties.hasProperty(id: 0x001A) }) {
+                    throw PstReadError.missingCell(nid: PstFile.receiveFolderTableNid.rawValue, row: row.position, tag: messageClass)
                 }
             }
 

@@ -15,12 +15,12 @@ import XCTest
 /// from Outlook 97, and 5.5.2175.1 from Outlook 98. Tools/Outlook/generate.py says how each was made; these tests check
 /// PstReader reads back exactly what it wrote.
 final class OutlookTests: XCTestCase {
-    /// The versions whose samples are in Resources/outlook<version>. Outlook 2003's are in two sets: ANSI files, and
-    /// Unicode files (2003unicode).
-    static let versions = ["97", "98", "2000", "2002", "2003", "2003unicode"]
+    /// The versions whose samples are in Resources/outlook<version>. Outlook 2003's and 2007's are in two sets each:
+    /// ANSI files, and Unicode files (2003unicode and 2007unicode).
+    static let versions = ["97", "98", "2000", "2002", "2003", "2003unicode", "2007", "2007unicode"]
 
     /// The versions that have the unicode_values sample: those whose MSPST32 accepts PT_UNICODE values.
-    static let unicodeValuesVersions = ["2002", "2003", "2003unicode"]
+    static let unicodeValuesVersions = ["2002", "2003", "2003unicode", "2007", "2007unicode"]
 
     /// 1 January 1997, 12:00 UTC.
     private static let noon1997 = Date(timeIntervalSince1970: 852_120_000)
@@ -60,11 +60,11 @@ final class OutlookTests: XCTestCase {
         }
     }
 
-    /// Outlook 2002's and 2003's MSPST32 accept PT_UNICODE values in an ANSI file, which earlier versions refuse, and
-    /// store them as PT_STRING8 in the system's code page, Windows-1252 here. A character the code page lacks becomes a
-    /// similar one where Windows has one (Ω becomes O in the body), and otherwise "?".
+    /// Outlook 2002's, 2003's and 2007's MSPST32 accept PT_UNICODE values in an ANSI file, which earlier versions
+    /// refuse, and store them as PT_STRING8 in the system's code page, Windows-1252 here. A character the code page lacks
+    /// becomes a similar one where Windows has one (Ω becomes O in the body), and otherwise "?".
     func testOutlook2002StoresUnicodeValuesAsAnsi() throws {
-        for version in ["2002", "2003"] {
+        for version in ["2002", "2003", "2007"] {
             let pst = try open("unicode_values", version)
             XCTAssertEqual(.ansi, pst.nodeDatabase.type, version)
             let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
@@ -76,15 +76,18 @@ final class OutlookTests: XCTestCase {
         }
     }
 
-    /// In a Unicode file, Outlook 2003 stores PT_UNICODE values as they are.
+    /// In a Unicode file, Outlook 2003 and 2007 store PT_UNICODE values as they are.
     func testOutlook2003StoresUnicodeValuesInAUnicodeFile() throws {
-        let pst = try open("unicode_values", "2003unicode")
-        XCTAssertEqual(.unicode, pst.nodeDatabase.type)
-        let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
-        XCTAssertEqual("Grüße 日本 ✓", message.subject)
-        XCTAssertEqual("Body Ω", message.body)
-        let records = try PropertyContext.read(pst.nodeDatabase, nid: message.nid).records
-        XCTAssertEqual([.string, .string], records.filter { [0x0037, 0x1000].contains($0.wPropId) }.map(\.wPropType))
+        for version in ["2003unicode", "2007unicode"] {
+            let pst = try open("unicode_values", version)
+            XCTAssertEqual(.unicode, pst.nodeDatabase.type, version)
+            let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
+            XCTAssertEqual("Grüße 日本 ✓", message.subject, version)
+            XCTAssertEqual("Body Ω", message.body, version)
+            let records = try PropertyContext.read(pst.nodeDatabase, nid: message.nid).records
+            XCTAssertEqual([.string, .string], records.filter { [0x0037, 0x1000].contains($0.wPropId) }.map(\.wPropType),
+                           version)
+        }
     }
 
     func testEmptyStore() throws {
