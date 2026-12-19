@@ -258,7 +258,7 @@ Outlook 2007's and 2010's `MSPST32.DLL` open the file with `FILE_FLAG_OVERLAPPED
 
 In one copy from the Unicode fuzz campaign, a BBT entry gives block `0x128` of `hughbe/Personal Folders.pst` the `ib` `0xFFFFFFFE`, past the end of the file ([MS-PST] 2.2.2.7.7.3). Outlook 2003 refuses the file with `MAPI_E_CORRUPT_STORE` (`0x80040600`), and Outlook 2007 with `MAPI_E_DISK_ERROR` (`0x80040116`). Outlook 2010's MSPST32 reads the block again after each failure: it starts a new thread, at `0x884D` in its image, for each read, about every quarter of a second of the machine's time. It was still reading after 1,000 seconds of the machine's time, and after four hours of the emulator's time with ten times the usual number of calls allowed.
 
-PstReader refuses to read the block, and `FileCheck` reports it (`afterEndOfFile`).
+PstReader opens the file and reads every folder and message, since it doesn't need that block to read them. It refuses to read the block, and `FileCheck` reports it (`afterEndOfFile`). `FileCheckTests.testBlockPastTheEndOfTheFile` checks this.
 
 ## The Inbox Repair Tool: an SLBLOCK or XBLOCK with too many entries crashes it
 

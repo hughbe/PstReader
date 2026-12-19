@@ -278,6 +278,37 @@ final class FileCheckTests: XCTestCase {
         XCTAssertTrue(problems.contains { if case .rowIdDiffers = $0.kind { return $0.row == 1 } else { return false } }, "\(problems)")
     }
 
+    /// [MS-PST] 2.2.2.7.7.3: a BBT entry's BREF gives where its block is. Given the search domain object's block
+    /// at 0xFFFFFFFE, past the end of the file, Outlook 2003's and 2007's MSPST32 refuse the file and Outlook 2010's
+    /// reads the block again and again. PstReader opens the file and reads every folder and message, refuses the
+    /// block, and FileCheck reports it.
+    func testBlockPastTheEndOfTheFile() throws {
+        var bytes = [UInt8](try getData(name: "Personal Folders"))
+        let original = try PstFile(data: Data(bytes))
+        let bid = try XCTUnwrap(try original.nodeDatabase.node(NID(rawValue: 0x261))).dataBid
+        let (pageOffset, entry) = try leafEntry(original.nodeDatabase, root: original.nodeDatabase.header.root.BREFBBT, ptype: .blockBTree, key: bid.rawValue)
+        // An ANSI BBTENTRY's BREF is bid (4), ib (4).
+        try patchPage(&bytes, pageOffset: pageOffset, at: entry + 4, [0xFE, 0xFF, 0xFF, 0xFF])
+
+        func contents(_ pst: PstFile) throws -> [String] {
+            var found: [String] = []
+            func walk(_ folder: PstFile.Folder) throws {
+                found.append(folder.displayName ?? "")
+                found += try folder.getMessages().map { try $0.getMessageDetails().subject ?? "" }
+                for child in folder.children {
+                    try walk(child)
+                }
+            }
+            try walk(try pst.getRootFolder())
+            return found
+        }
+        let pst = try PstFile(data: Data(bytes))
+        XCTAssertEqual(try contents(original), try contents(pst))
+        XCTAssertThrowsError(try pst.nodeDatabase.readBlocksWithSources(dataBid: bid))
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains { if case .afterEndOfFile = $0.kind { return $0.location == .block(bid) } else { return false } }, "\(problems)")
+    }
+
     /// [MS-PST] 2.2.2.7.7.3.1: a block's reference count is one for its BBT entry and one for each reference.
     func testWrongReferenceCount() throws {
         var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
