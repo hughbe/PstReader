@@ -32,6 +32,29 @@ final class ProvenanceTests: XCTestCase {
         }
     }
 
+    /// A heap value's HID is the dwValueHnid its PC record stores, and each object gives the file it's in.
+    func testHidRawValueIsTheRecordsHnid() throws {
+        let pst = try PstFile(data: try getData(name: "outlook97_attachments"))
+        let store = try XCTUnwrap(pst.messageStore)
+        // PidTagDisplayName: a string in the store PC's heap.
+        let name = try XCTUnwrap(store.properties.location(id: 0x3001))
+        guard case let .inHeap(hid) = name.storage else { return XCTFail("\(name)") }
+        let holder = try XCTUnwrap(name.holder)
+        let record = try pst.nodeDatabase.data(holder.bid).subdata(in: holder.range)
+        // The record is wPropId, wPropType, then dwValueHnid, little-endian.
+        let hnid = record[record.startIndex + 4 ..< record.startIndex + 8].reversed().reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        XCTAssertEqual(hnid, hid.rawValue)
+        XCTAssertEqual(hid.description, String(format: "0x%08X", hnid))
+        XCTAssertFalse(hid.isEmpty)
+
+        func folders(_ folder: PstFile.Folder) -> [PstFile.Folder] {
+            return [folder] + folder.children.flatMap(folders)
+        }
+        let message = try XCTUnwrap(folders(try pst.getRootFolder()).lazy.compactMap { try? $0.getMessages().first }.first)
+        XCTAssertEqual(message.file.nodeDatabase.header.bCryptMethod, pst.nodeDatabase.header.bCryptMethod)
+        XCTAssertEqual(message.folder?.file.nodeDatabase.header.bCryptMethod, pst.nodeDatabase.header.bCryptMethod)
+    }
+
     /// A value of each kind of storage, with offsets from parsing the file separately.
     func testKindsOfStorage() throws {
         let pst = try PstFile(data: try getData(name: "outlook97_attachments"))
