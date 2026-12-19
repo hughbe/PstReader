@@ -165,6 +165,28 @@ public struct PropertyContext: LTPContext, Sendable {
             return record(id: id)?.rawPropType
         }
 
+        /// [MS-PST] 2.3.3.3: a value of 4 bytes or fewer is in its record's dwValueHnid, and any other is in the heap
+        /// allocation or subnode it names. A PtypObject value is the data of the subnode its allocation names
+        /// (2.3.3.5).
+        func storedValue(id: UInt16) throws -> StoredValue? {
+            guard let record = record(id: id) else {
+                return nil
+            }
+
+            let type = record.rawPropType
+            if let size = record.wPropType.sizeInRecord {
+                return StoredValue.inline(type: type, raw: UInt64(record.dwValueHnid.rawValue), size: size)
+            }
+            if record.wPropType == .objectOrEmbeddedTable {
+                return .bytes(type: type, try readValue(property: record) as? Data ?? Data())
+            }
+
+            let data = try heapOnNode.getBytes(subNodeTree: subNodeTree, hnid: record.dwValueHnid) { stream, count in
+                Data(try stream.readBytes(count: count))
+            } ?? Data()
+            return try StoredValue(type: type, data: data)
+        }
+
         /// [MS-PST] 2.3.3.3: a value of 4 bytes or fewer is in its record's dwValueHnid; any other is in the heap
         /// allocation or subnode dwValueHnid names. A PtypObject value's allocation names the subnode that holds it
         /// (2.3.3.5).

@@ -155,6 +155,30 @@ final class ReadmeExampleTests: XCTestCase {
         XCTAssertEqual(1, try locationExample(message: message))
     }
 
+    /// "Stored values", as written. Returns the delivery time's type and size.
+    private func storedValueExample(message: PstFile.Message) throws -> (UInt16, Int)? {
+        switch try message.properties.storedValue(id: 0x0E06) {  // PidTagMessageDeliveryTime
+        case let .bytes(type, data)?:
+            print(type, data.count)  // 64 (PtypTime) 8
+            return (type, data.count)
+        case let .values(type, values)?:
+            print(type, values.count)  // a PtypMultipleString, PtypMultipleString8 or PtypMultipleBinary, value by value
+            return nil
+        case nil:
+            return nil  // not stored
+        }
+    }
+
+    func testStoredValueExampleRuns() throws {
+        let file = try PstFile(data: try getData(name: "DFRWS2009-Outlook-Email"))
+        func folders(_ folder: PstFile.Folder) -> [PstFile.Folder] { [folder] + folder.children.flatMap(folders) }
+        let messages = folders(try file.getRootFolder()).flatMap { (try? $0.getMessages()) ?? [] }.compactMap { try? $0.getMessageDetails() }
+        let message = try XCTUnwrap(messages.first { $0.properties.hasProperty(id: 0x0E06) })
+        let result = try XCTUnwrap(try storedValueExample(message: message))
+        XCTAssertEqual(0x0040, result.0)
+        XCTAssertEqual(8, result.1)
+    }
+
     /// "Named properties", as written.
     private func namedPropertiesExample(file: PstFile, message: PstFile.Message) throws -> UInt16? {
         let map = try file.namedPropertyMap()

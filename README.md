@@ -8,7 +8,7 @@ The reader also handles the 4 KiB-page Unicode OST layout (`wVer == 36`). It rep
 
 Add the following line to your project's SwiftPM dependencies. PstReader needs Swift 6.0 or later (Xcode 16 or later), and works from code in the Swift 5 or Swift 6 language mode:
 ```swift
-.package(url: "https://github.com/hughbe/PstReader", from: "2.1.2"),
+.package(url: "https://github.com/hughbe/PstReader", from: "2.1.3"),
 ```
 
 ```swift
@@ -264,6 +264,27 @@ if let location = try message.properties.location(id: 0x0037) {  // PidTagSubjec
 - `location.zeros` gives where a value has zero bytes that aren't in the file, as ranges of its bytes, and the spans fill the rest. A damaged data tree adds them: at the end, where its `lcbTotal` is more than its blocks hold, and after a data block before the last that holds less than a whole block.
 
 Every stored value PstReader returns as stored, of every folder, message, contents table row, recipient, attachment and embedded message in the 73 sample files was read back from the bytes its location gives: 558,307 values. All but 4 decode, independently of the reader, to the value the reader returns. The 4 are in `pstreadertests@outlook.com.ost`: contents table rows whose `PidTagSentRepresentingName` cell names an allocation holding a conversation index, which isn't valid UTF-16. The reader reads those same bytes, and returns an empty string for them.
+
+### Stored values
+
+`properties.storedValue(id:)` gives a stored property's type and bytes before they're decoded, to copy a value without changing it, for example into a .msg file with [MsgReader](https://github.com/hughbe/MsgReader)'s `MsgFileWriter`. A decoded value can lose detail: a `Date` can't hold every FILETIME exactly, a currency value is decoded to a `Double`, and a PtypString8 value is decoded to a `String` without its bytes.
+
+```swift
+switch try message.properties.storedValue(id: 0x0E06) {  // PidTagMessageDeliveryTime
+case let .bytes(type, data)?:
+    print(type, data.count)  // 64 (PtypTime) 8
+case let .values(type, values)?:
+    print(type, values.count)  // a PtypMultipleString, PtypMultipleString8 or PtypMultipleBinary, value by value
+case nil:
+    break  // not stored
+}
+```
+
+- A fixed-length value has its type's size: 1 byte for PtypBoolean, 2 for PtypInteger16, 4 for PtypInteger32, and 8 for PtypTime. The rest of a PC record or table cell is left out.
+- Strings are as stored. A PtypString8 value is in the code page `properties.string8CodePage` gives, which is the one PstReader decodes it with.
+- As with `location(id:)`, this is the stored value even where PstReader calculates the value `getProperty` returns.
+
+Every stored value of every folder, message, recipient and attachment in the sample files decodes to the value `getProperty` returns, for every type that decodes without a code page.
 
 ### Calculated properties
 
