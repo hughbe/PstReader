@@ -1,7 +1,7 @@
 """Damages PSTs inside their structures and compares how an Outlook version's MSPST32, PstReader and FileCheck take
 each damaged copy.
 
-    python3 -I fuzz.py OUT COPIES [--outlook 97|98|2000|2002|2003|2007] [--samples VERSION] [--seed N] [--jobs N] [--batch N]
+    python3 -I fuzz.py OUT COPIES [--outlook 97|98|2000|2002|2003|2007|2010] [--samples VERSION] [--seed N] [--jobs N] [--batch N]
                        [--only REGION]
     python3 -I fuzz.py --report OUT
     python3 -I fuzz.py --recheck OUT
@@ -259,18 +259,8 @@ def kind_id(kind):
     return hashlib.sha1(json.dumps(kind).encode()).hexdigest()[:10]
 
 
-def campaign(args):
-    mspst.VERSION = args.outlook
-    mspst.UNICODE = (args.samples or "").endswith("unicode")
-    mspst.DUMP_LIMIT = 1 << 31
-    os.makedirs(os.path.join(args.out, "findings"), exist_ok=True)
-    work = os.path.join(args.out, "work")
-    os.makedirs(work, exist_ok=True)
-    rng = random.Random(args.seed)
-    emu = mspst.emulator()
-
-    # How each reader and the check take each undamaged file.
-    all_seeds = [Seed(path) for path in seeds(args.samples or args.outlook)]
+def prepare(emu, all_seeds, work, args):
+    """Runs each reader and the check on each undamaged file, and gives the seeds MSPST32 reads."""
     paths = []
     for seed in all_seeds:
         path = os.path.join(work, f"base_{seed.name}.pst")
@@ -291,6 +281,32 @@ def campaign(args):
         usable.append(seed)
         print(f"{seed.name}: {len(seed.pst.fields)} fields, {len(seed.baseline)} differences and "
               f"{len(seed.problems)} problems undamaged", flush=True)
+    return usable
+
+
+def logged_row(seed, path, edits):
+    """A copy's line in the log, from the readings and problems its run left next to it, with the differences from
+    MSPST32 its damage added."""
+    ref, ours = pstdiff.load(path[:-4] + ".mspst.json"), pstdiff.load(path[:-4] + ".ours.json")
+    new = pstdiff.diffs(ref, ours) - seed.baseline
+    kinds = sorted({pstdiff.signature(d) for d in new}, key=json.dumps)
+    return {"copy": os.path.basename(path), "seed": seed.path, "edits": edits,
+            "mspst": pstdiff.mspst_change(seed.mspst, ref),
+            "mspst_detail": None if (ref or {}).get("outcome") == "ok" else
+            {k: (ref or {}).get(k) for k in ("outcome", "detail", "at")},
+            "outcome": pstdiff.outcome(ref, ours), "kinds": kinds}, new
+
+
+def campaign(args):
+    mspst.VERSION = args.outlook
+    mspst.UNICODE = (args.samples or "").endswith("unicode")
+    mspst.DUMP_LIMIT = 1 << 31
+    os.makedirs(os.path.join(args.out, "findings"), exist_ok=True)
+    work = os.path.join(args.out, "work")
+    os.makedirs(work, exist_ok=True)
+    rng = random.Random(args.seed)
+    emu = mspst.emulator()
+    usable = prepare(emu, [Seed(path) for path in seeds(args.samples or args.outlook)], work, args)
 
     index_path = os.path.join(args.out, "findings", "index.json")
     index = pstdiff.load(index_path) or {}
@@ -324,16 +340,10 @@ def campaign(args):
         run_ours(copies, args.jobs, args.timeout)
         checked = run_check(copies, args.timeout)
         for seed, path, edits in batch:
-            ref, ours = pstdiff.load(path[:-4] + ".mspst.json"), pstdiff.load(path[:-4] + ".ours.json")
-            new = pstdiff.diffs(ref, ours) - seed.baseline
-            kinds = sorted({pstdiff.signature(d) for d in new}, key=json.dumps)
-            problems = sorted(checked.get(path, set()) - seed.problems)
-            log.write(json.dumps({"copy": os.path.basename(path), "seed": seed.path, "edits": edits,
-                                  "mspst": pstdiff.mspst_change(seed.mspst, ref),
-                                  "mspst_detail": None if (ref or {}).get("outcome") == "ok" else
-                                  {k: (ref or {}).get(k) for k in ("outcome", "detail", "at")},
-                                  "outcome": pstdiff.outcome(ref, ours), "problems": problems[:5],
-                                  "kinds": kinds}) + "\n")
+            row, new = logged_row(seed, path, edits)
+            kinds = row["kinds"]
+            row["problems"] = sorted(checked.get(path, set()) - seed.problems)[:5]
+            log.write(json.dumps(row) + "\n")
             keep = False
             for kind in kinds:
                 entry = index.setdefault(kind_id(kind), {"kind": kind, "count": 0, "examples": [], "regions": {}})
@@ -399,6 +409,68 @@ def recheck(out, timeout):
     shutil.rmtree(work)
 
 
+def rerun(args):
+    """Makes the copies in OUT's log whose edits change a region named in --only, and whose MSPST32 outcome is
+    --outcome if given, again, runs MSPST32, PstReader and the check on them afresh, and replaces their lines in the
+    log. The index of differences is counted again from the
+    whole log, and keeps its examples."""
+    with open(os.path.join(args.out, "campaign.json")) as f:
+        info = json.load(f)
+    mspst.VERSION = info["outlook"]
+    mspst.UNICODE = any("unicode" in path for path in info["seeds"])
+    mspst.DUMP_LIMIT = 1 << 31
+    log_path = os.path.join(args.out, "log.jsonl")
+    rows = [json.loads(line) for line in open(log_path)]
+    prefixes = tuple(args.only.split(",")) if args.only else ("",)
+    chosen = [i for i, row in enumerate(rows) if any(e["region"].startswith(prefixes) for e in row["edits"])
+              and (args.outcome is None or row["mspst"] == args.outcome)]
+    work = os.path.join(args.out, "rerun")
+    os.makedirs(work, exist_ok=True)
+    emu = mspst.emulator()
+    seeds_by_path = {seed.path: seed for seed in prepare(emu, [Seed(path) for path in info["seeds"]], work, args)}
+    changed = 0
+    for start in range(0, len(chosen), args.batch):
+        batch = []
+        for i in chosen[start:start + args.batch]:
+            row = rows[i]
+            seed = seeds_by_path[row["seed"]]
+            path = os.path.join(work, row["copy"])
+            with open(path, "wb") as f:
+                f.write(seed.pst.apply([(e["where"], e["offset"], bytes.fromhex(e["new"])) for e in row["edits"]]))
+            batch.append((i, seed, path))
+        copies = [path for _, _, path in batch]
+        run_mspst(emu, copies, args.jobs, args.timeout)
+        run_ours(copies, args.jobs, args.timeout)
+        checked = run_check(copies, args.timeout)
+        for i, seed, path in batch:
+            row, _ = logged_row(seed, path, rows[i]["edits"])
+            row["problems"] = sorted(checked.get(path, set()) - seed.problems)[:5]
+            row = json.loads(json.dumps(row))
+            changed += any(row[k] != rows[i][k] for k in ("mspst", "mspst_detail", "outcome", "kinds"))
+            rows[i] = row
+            for ext in (".pst", ".mspst.json", ".ours.json"):
+                if os.path.exists(path[:-4] + ext):
+                    os.remove(path[:-4] + ext)
+        print(f"{start + len(batch)} of {len(chosen)} copies run again, {changed} with a different result",
+              flush=True)
+    with open(log_path, "w") as f:
+        f.writelines(json.dumps(row) + "\n" for row in rows)
+    index_path = os.path.join(args.out, "findings", "index.json")
+    index = pstdiff.load(index_path) or {}
+    counted = {}
+    for row in rows:
+        for kind in row["kinds"]:
+            entry = counted.setdefault(kind_id(kind), {"kind": kind, "count": 0, "examples": [], "regions": {}})
+            entry["count"] += 1
+            region = row["edits"][0]["region"] if row["edits"] else "?"
+            entry["regions"][region] = entry["regions"].get(region, 0) + 1
+            if row["copy"][:-4] in index.get(kind_id(kind), {}).get("examples", []):
+                entry["examples"].append(row["copy"][:-4])
+    with open(index_path, "w") as f:
+        json.dump(counted, f, indent=1)
+    shutil.rmtree(work)
+
+
 def report(out):
     with open(os.path.join(out, "campaign.json")) as f:
         info = json.load(f)
@@ -436,8 +508,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("out")
     parser.add_argument("copies", type=int, nargs="?")
-    parser.add_argument("--outlook", default="97", choices=("97", "98", "2000", "2002", "2003", "2007"))
-    parser.add_argument("--samples", choices=("97", "98", "2000", "2002", "2003", "2003unicode", "2007", "2007unicode"),
+    parser.add_argument("--outlook", default="97", choices=("97", "98", "2000", "2002", "2003", "2007", "2010"))
+    parser.add_argument("--samples", choices=("97", "98", "2000", "2002", "2003", "2003unicode", "2007", "2007unicode",
+                                              "2010", "2010unicode"),
                         help="damage these samples instead of the version's own")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=8)
@@ -446,11 +519,17 @@ def main():
     parser.add_argument("--only", help="change only regions whose names start with this")
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--recheck", action="store_true", help="run FileCheck again on the copies in OUT's log")
+    parser.add_argument("--rerun", action="store_true",
+                        help="run every reader again on the copies in OUT's log whose edits change a region named in "
+                             "--only, a comma-separated list of prefixes")
+    parser.add_argument("--outcome", help="with --rerun, only the copies whose MSPST32 outcome is this, such as Hung")
     args = parser.parse_args()
     if args.report:
         report(args.out)
     elif args.recheck:
         recheck(args.out, args.timeout)
+    elif args.rerun:
+        rerun(args)
     elif args.copies:
         campaign(args)
     else:

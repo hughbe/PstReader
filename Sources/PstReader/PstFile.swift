@@ -257,6 +257,22 @@ public final class PstFile: Sendable {
     public func getRootFolder() throws -> Folder {
         return try getFolder(nid: NID.SpecialInternal.rootFolder)
     }
+
+    /// Reads the IPM subtree, or returns nil if it can't be read. Use `getIpmSubtree()` to see why.
+    public var ipmSubtree: Folder? {
+        return try? getIpmSubtree()
+    }
+
+    /// Reads the IPM subtree: the folder that holds the folders a user sees, such as the Inbox. Outlook names it "Top
+    /// of Personal Folders", and Outlook 2010 and later "Top of Outlook data file". It's the folder the message
+    /// store's PidTagIpmSubtreeEntryId names, or, as Outlook 97's to 2003's MSPST32 find it when that entry ID names
+    /// no folder in the file, the root folder's subfolder named "Top of Personal Folders".
+    public func getIpmSubtree() throws -> Folder {
+        guard let nid = calculationStore.ipmSubtree else {
+            throw PstReadError.missingIpmSubtree
+        }
+        return try getFolder(nid: nid)
+    }
     
     /// The message store: the file's own properties, such as its display name and the entry IDs of its special
     /// folders ([MS-PST] 2.4.3). Nil if they can't be read.

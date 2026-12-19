@@ -1,0 +1,114 @@
+{
+  "outlook2010unicode_attachments.pst": {
+    "recipe": "attachments",
+    "description": "Attachments by value, small and large, and embedded messages, one inside another.",
+    "bytes": 271360,
+    "sha256": "8a37272ceb46e3c9d452958869d6baa309d3a0406ac34a2c1c7ba23bfa76f32e",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_deleted.pst": {
+    "recipe": "deleted",
+    "description": "Ten messages, four of them deleted, and a folder deleted after its message.",
+    "bytes": 271360,
+    "sha256": "6ef1ad57db9b28aac3092f0c01c946f35224f8cdb01f1e3ebbae3bbc21457904",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_deleted_details.pst": {
+    "recipe": "deleted_details",
+    "description": "Six messages, each with its own body, recipient and attachment, three of them then deleted; and a message changed after it was saved, which leaves its first version behind.",
+    "bytes": 525312,
+    "sha256": "e80efc2c21b60eed938267c461c55deddf69af00ae5a14e81de775e50997ff3f",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_empty.pst": {
+    "recipe": "empty",
+    "description": "A store as MSPST32 makes it, with its default (compressible) encryption.",
+    "bytes": 271360,
+    "sha256": "9fad7ea3fcca16a28e7c2d921ce0aebad66e5bf919c6d785d78398874ac1677d",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_encryption_compressible.pst": {
+    "recipe": "encryption_compressible",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "4940c2ac282967ececaf30c59b589f623bcce3e351a641a4aa277ba88ba1fe75",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_encryption_high.pst": {
+    "recipe": "encryption_high",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "9b8f5cdff930286616f578cf9b817a1166e0b0238c463504c9d9fabc771160f3",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_encryption_none.pst": {
+    "recipe": "encryption_none",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "ef932b780282dda4838ad6119959b325e51f7e232ef17e7fa6232f3503273feb",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_folders.pst": {
+    "recipe": "folders",
+    "description": "A folder tree: six levels deep, a folder with 40 subfolders, and folders of other classes.",
+    "bytes": 271360,
+    "sha256": "fee5a949d3ab0a47b7a08a2e42db82fb13aa320fde676b8e0b0237992d7f5947",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_many_messages.pst": {
+    "recipe": "many_messages",
+    "description": "600 messages in one folder: its contents table spans many blocks and the B-trees have more than one level.",
+    "bytes": 525312,
+    "sha256": "0dbb5a71d3d00df7b724fff6978e504d8f1156ad60049c7ae5277e9eef3f2a65",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_named_properties.pst": {
+    "recipe": "named_properties",
+    "description": "Named properties by number and by name, in two property sets, on two messages.",
+    "bytes": 271360,
+    "sha256": "096eaef15a800bc073f793d28748359a1586ad430bebd2a82f5ef4950446a7d9",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_password.pst": {
+    "recipe": "password",
+    "description": "Protected with \"caf\u00e9\": MSPST32 stores the CRC of its Windows-1252 bytes.",
+    "bytes": 271360,
+    "sha256": "c6f6658b22a3a5fc97163feba2c60c6108ae1ca194c2255b9bfdbf03f18b0f0c",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_property_types.pst": {
+    "recipe": "property_types",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "395a60983cdc278310829c1bdffbe0cb29f2d3e95857b3dd2e86c181d5e0d992",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_recipients.pst": {
+    "recipe": "recipients",
+    "description": "",
+    "bytes": 271360,
+    "sha256": "3893c69ba057697018c65c3826e289faa69e1c609674e25c64a984980e14fd14",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_unicode_values.pst": {
+    "recipe": "unicode_values",
+    "description": "PT_UNICODE values, which Outlook 2002's and 2003's MSPST32 accept in an ANSI file and store as PT_STRING8, in the system's code page, with a similar character or \"?\" for each character it can't represent. Earlier versions refuse them. A Unicode file stores them as they are.",
+    "bytes": 271360,
+    "sha256": "1ba64f592f86e1e9a58c490a848d26cca0d1d9ff802be8cbddf5930e8fd75f58",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_value_sizes.pst": {
+    "recipe": "value_sizes",
+    "description": "Values either side of where a heap item becomes a subnode (3,580 bytes, [MS-PST] 2.3.1.1), a body that needs a data tree (XBLOCK) and a binary value written through a stream.",
+    "bytes": 525312,
+    "sha256": "4521645b0bb72f8fe9bbb4b6a492820ceb28b08ff327c9a8c2c102b8babffa5f",
+    "writer": "MSPST32.DLL 14.0.4760.1000 (Outlook 2010), a Unicode file, in WindowsHarness"
+  },
+  "outlook2010unicode_zero_row_size.pst": {
+    "recipe": "zero_row_size",
+    "description": "The attachments sample with one byte changed: the row size (rgib[TCI_bm]) of the hierarchy table that its empty folders share is 0, and the block's CRC is made right again. MSPST32 divides by this size when it opens the table, and crashes; PstReader reports the table as damaged. See OutlookBugs.md.",
+    "bytes": 271360,
+    "sha256": "7b651d222e12ba3afb8b76e8e6004d8ce52527f0e70b9c0fee048cbefead8b8d",
+    "writer": "generate.py, by changing the attachments sample"
+  }
+}

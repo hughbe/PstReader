@@ -81,9 +81,9 @@ final class EmbeddedMessageTests: XCTestCase {
 
         // Including each Outlook version's attachments sample and its damaged copy, zero_row_size: an embedded message
         // inside another.
-        XCTAssertEqual(157, opened)
-        XCTAssertEqual(17, nested)
-        XCTAssertEqual(27, files.count)
+        XCTAssertEqual(165, opened)
+        XCTAssertEqual(21, nested)
+        XCTAssertEqual(31, files.count)
     }
 
     func testEmbeddedMessage() throws {

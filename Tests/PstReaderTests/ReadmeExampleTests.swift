@@ -44,7 +44,7 @@ final class ReadmeExampleTests: XCTestCase {
 
     /// "Large files": saves every attachment of every message in the Inbox that has attachments.
     private func saveAttachments(file: PstFile, folderURL: URL) throws {
-        guard let inbox = file.rootFolder?["Top of Personal Folders"]?["Inbox"] else {
+        guard let inbox = file.ipmSubtree?["Inbox"] else {
             return
         }
 

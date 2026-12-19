@@ -185,18 +185,20 @@ internal enum CalculatedProperties {
     /// the entry ID isn't stored, or doesn't name a folder in the file, it opens the folder with the default name in
     /// the parent folder's hierarchy table, creates one if there's none, and stores that folder's entry ID instead.
     /// An entry ID names a folder if it's PtypBinary, 24 bytes long, with zero flags, the store's provider UID and
-    /// the NID of a folder's node. Outlook 97's to 2003's MSPST32 do this.
+    /// the NID of a folder's node. Outlook 97's to 2010's MSPST32 do this. The IPM subtree's default name is "Top of
+    /// Personal Folders" in Outlook 97 to 2007, and "Top of Outlook data file" in Outlook 2010, so each creates a new
+    /// IPM subtree in a file another wrote. PstReader looks for both names, Outlook 97's to 2007's first.
     enum DefaultFolder {
-        /// Each property, its folder's default name, and whether its parent is the IPM subtree rather than the
+        /// Each property, its folder's default names, and whether its parent is the IPM subtree rather than the
         /// root folder. The IPM subtree comes first, as the others may need it.
-        static let all: [(id: UInt16, name: String, inIpmSubtree: Bool)] = [
-            (0x35E0, "Top of Personal Folders", false),
-            (0x35E2, "Outbox", true),
-            (0x35E3, "Deleted Items", true),
-            (0x35E4, "Sent Items", true),
-            (0x35E5, "IPM_VIEWS", false),
-            (0x35E6, "IPM_COMMON_VIEWS", false),
-            (0x35E7, "Search Root", false),
+        static let all: [(id: UInt16, names: [String], inIpmSubtree: Bool)] = [
+            (0x35E0, ["Top of Personal Folders", "Top of Outlook data file"], false),
+            (0x35E2, ["Outbox"], true),
+            (0x35E3, ["Deleted Items"], true),
+            (0x35E4, ["Sent Items"], true),
+            (0x35E5, ["IPM_VIEWS"], false),
+            (0x35E6, ["IPM_COMMON_VIEWS"], false),
+            (0x35E7, ["Search Root"], false),
         ]
 
         static func find(properties: PropertiesReader, providerUid: Data?, ndb: NodeDatabase) -> [UInt16: NID?] {
@@ -207,7 +209,10 @@ internal enum CalculatedProperties {
                     continue
                 }
                 let parent = folder.inIpmSubtree ? found[CalculatedProperties.ipmSubtreeEntryId] ?? nil : NID.SpecialInternal.rootFolder
-                found[folder.id] = parent.flatMap { subfolder(named: folder.name, of: $0, ndb: ndb) }
+                let named: NID? = parent.flatMap { parent in
+                    folder.names.lazy.compactMap { subfolder(named: $0, of: parent, ndb: ndb) }.first
+                }
+                found[folder.id] = .some(named)
             }
             return found
         }

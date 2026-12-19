@@ -112,7 +112,10 @@ func runOracle(input: String, output: String, password: String?) throws {
         let key = String(format: "%X", f.nid.rawValue)
         // A folder that couldn't be found at all is like one MSPST32 can't open: it isn't an object.
         if !(f.propertiesError != nil && f.subfoldersError != nil) {
-            objects[key] = ["kind": "folder", "props": props(f.properties)]
+            var record: [String: Any] = ["kind": "folder", "props": props(f.properties)]
+            // The stored properties couldn't be read, as when MSPST32's GetProps fails.
+            if let e = f.propertiesError { record["propertiesError"] = "\(e)" }
+            objects[key] = record
             if let e = f.subfoldersError { errors.append("hierarchy \(key): \(e)") }
         }
         do { for m in try f.getMessages() { message(m) } } catch { errors.append("contents \(key): \(error)") }

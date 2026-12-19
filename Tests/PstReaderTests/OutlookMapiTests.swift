@@ -70,9 +70,9 @@ final class OutlookMapiTests: XCTestCase {
     /// A property whose value PstReader deliberately calculates differently from MSPST32.
     static func differsOnPurpose(_ version: String, _ kind: Kind, _ id: UInt16) -> Bool {
         // PidTagStoreState: MS-PST gives STORE_HAS_SEARCHES when the file has a search activity list, which every
-        // file Outlook writes has. Outlook 97's to 2003's MSPST32 give 0, and Outlook 2007's, which adds the All
-        // Messages search folder to every file, gives STORE_HAS_SEARCHES.
-        return kind == .store && id == 0x340E && !version.hasPrefix("2007")
+        // file Outlook writes has. Outlook 97's to 2003's MSPST32 give 0, and Outlook 2007's and 2010's give
+        // STORE_HAS_SEARCHES.
+        return kind == .store && id == 0x340E && !version.hasPrefix("2007") && !version.hasPrefix("2010")
     }
 
     private var failures: [String] = []
@@ -328,6 +328,64 @@ final class OutlookMapiTests: XCTestCase {
                 let actual = try JSONSerialization.data(withJSONObject: asOutlook2003(byName(comparable(reading, outlook2003: true))),
                                                         options: .sortedKeys)
                 XCTAssertEqual(expected, actual, name2007)
+            }
+        }
+
+        // Outlook 2010 names the IPM subtree "Top of Outlook data file" and doesn't add All Messages, so Search Root has
+        // no subfolders. Of what it reads, PidTagStoreSupportMask adds 0x08000000, which MS-OXCSTOR doesn't define,
+        // the store's PidTagReplVersionHistory has version 11 rather than 10, and its PidTagReplFlags is 0 rather than
+        // 3. It writes sizes differently: a message's PidTagMessageSize is the size of its node's data and subnodes,
+        // where Outlook 2007's is the size of its values, an embedded message's PidTagAttachSize grows with it, and the
+        // size in an embedded message's PtypObject value is 0.
+        func asOutlook2010(_ value: Any, key: String = "", outlook2010: Bool) -> Any {
+            if let array = value as? [Any] {
+                return array.map { asOutlook2010($0, key: key, outlook2010: outlook2010) }
+            }
+            guard var object = value as? [String: Any] else {
+                return value
+            }
+            object["0E080003"] = nil
+            object["0E200003"] = nil
+            if key == "3701000D", let raw = object["raw"] as? String {
+                XCTAssertEqual(!outlook2010, !raw.hasSuffix("00000000"), raw)
+                object["raw"] = String(raw.dropLast(8))
+            }
+            if outlook2010, let mask = object["340D0003"] as? Int {
+                XCTAssertEqual(0x0800_0000, mask & 0x0800_0000)
+                object["340D0003"] = mask & ~0x0800_0000
+            }
+            if key == "store" {
+                XCTAssertEqual(outlook2010 ? "0b" : "0a", (object.removeValue(forKey: "0E340102") as? String)?.dropFirst(8).prefix(2))
+                XCTAssertEqual(outlook2010 ? 0 : 3, object.removeValue(forKey: "0E380003") as? Int)
+            }
+            if key == "folders" {
+                if outlook2010 {
+                    var top = object.removeValue(forKey: "Top of Outlook data file") as? [String: Any]
+                    for tag in ["3001001E", "3001001F"] where top?[tag] != nil {
+                        top?[tag] = "Top of Personal Folders"
+                    }
+                    object["Top of Personal Folders"] = top
+                } else {
+                    XCTAssertNotNil(object.removeValue(forKey: "All Messages"))
+                    if var searchRoot = object["Search Root"] as? [String: Any] {
+                        XCTAssertEqual(true, searchRoot["360A000B"] as? Bool)
+                        searchRoot["360A000B"] = false
+                        object["Search Root"] = searchRoot
+                    }
+                }
+            }
+            return Dictionary(uniqueKeysWithValues: object.map { ($0.key, asOutlook2010($0.value, key: $0.key, outlook2010: outlook2010)) })
+        }
+        for prefix in ["outlook2007_", "outlook2007unicode_"] {
+            let names2007 = try views().filter { $0.key.hasPrefix(prefix) }.values.joined().sorted()
+            XCTAssertEqual(43, names2007.count, prefix)
+            for name in names2007 {
+                let name2010 = name.replacingOccurrences(of: "outlook2007", with: "outlook2010")
+                let expected = try JSONSerialization.data(withJSONObject: asOutlook2010(byName(comparable(try json(name), outlook2003: true)),
+                                                                                       outlook2010: false), options: .sortedKeys)
+                let actual = try JSONSerialization.data(withJSONObject: asOutlook2010(byName(comparable(try json(name2010), outlook2003: true)),
+                                                                                     outlook2010: true), options: .sortedKeys)
+                XCTAssertEqual(expected, actual, name2010)
             }
         }
     }

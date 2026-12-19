@@ -63,13 +63,13 @@ These come from [SwiftMAPI](https://github.com/hughbe/SwiftMAPI)'s `MessageWithA
 ### Large files
 
 PstReader reads only what you use, so opening a file of several gigabytes and reading one folder doesn't read the rest:
-- `getRootFolder()` reads only the root folder. A folder's `children` and `searchFolders` are read the first time they're used, and then kept.
+- `getRootFolder()` reads only the root folder, and `getIpmSubtree()` only the folder that holds the folders a user sees, such as the Inbox. Outlook names that folder "Top of Personal Folders", and Outlook 2010 and later "Top of Outlook data file". A folder's `children` and `searchFolders` are read the first time they're used, and then kept.
 - `folder.messages()` is a collection over the folder's contents table. A message's properties are read when it's used, so `messages().count` or `messages()[1000]` don't read the others. `getMessages()` still returns an array of them all.
 - A value is decoded the first time it's read, and then kept. `properties.propertyIds` lists an object's property IDs without reading any value.
 - `attachment.readData { piece in … }` reads an attachment's data a block at a time, and `attachment.writeData(to:)` writes it to a file the same way, so a large attachment never has to fit in memory. `attachDataBinary` still gives all of it as one `Data`.
 
 ```swift
-guard let inbox = file.rootFolder?["Top of Personal Folders"]?["Inbox"] else {
+guard let inbox = file.ipmSubtree?["Inbox"] else {
     return
 }
 
@@ -271,7 +271,7 @@ Some properties aren't stored, but calculated when they're read ([MS-PST] 2.5), 
 
 - PidTagStoreRecordKey is the message store's record key, as MAPI defines it. MS-PST gives the store's entry ID.
 - PidTagStoreProvider is the Personal Folders provider's own MAPIUID (`4E495441-F9BF-B801-00AA-0037D96E0000`), as MAPI defines it, which Outlook 2003 gives for Unicode files too. The message store, folders and messages that aren't embedded list it, as in Outlook 2002 and 2003; Outlook 97 to 2000 list it only on the message store. MS-PST gives the store's record key, and lists it on every object.
-- PidTagRtfInSync is listed on every message, as in Outlook 2003 and 2007, and given as Outlook 2007 gives it. A stored value is given as it is, as every version but Outlook 2003 gives it. Otherwise it's true if the message has an RTF body, or no body at all, as Outlook 2003 and 2007, which never store it, give it. When the RTF body can't be read, it's an error, stored or not, where Outlook 2003 gives true. When a message stores it as false and has an HTML body, Outlook 2007 gives an RTF body it makes from the HTML, and PstReader gives the stored RTF body. MS-PST gives true only for a message with an RTF body and a stored value of true. This decides whether a message with plain text and RTF has the RTF as its best body ([MS-OXBBODY]).
+- PidTagRtfInSync is listed on every message, as in Outlook 2003 to 2010, and given as Outlook 2007 and 2010 give it. A stored value is given as it is, as every version but Outlook 2003 gives it. Otherwise it's true if the message has an RTF body, or no body at all, as Outlook 2003 to 2010, which never store it, give it. When the RTF body can't be read, it's an error, stored or not, where Outlook 2003 gives true. When a message stores it as false and has an HTML body, Outlook 2007 and 2010 give an RTF body they make from the HTML, and PstReader gives the stored RTF body. MS-PST gives true only for a message with an RTF body and a stored value of true. This decides whether a message with plain text and RTF has the RTF as its best body ([MS-OXBBODY]).
 - The message store's default folders' entry IDs (PidTagIpmSubtreeEntryId, PidTagIpmOutboxEntryId, PidTagIpmWastebasketEntryId, PidTagIpmSentMailEntryId, PidTagViewsEntryId, PidTagCommonViewsEntryId and PidTagFinderEntryId) are given as Outlook 97's to 2003's MSPST32 give them. A stored entry ID is kept if it names a folder in the file: 24 bytes, with no flags, the store's provider UID and the NID of a normal or search folder. Otherwise the entry ID is that of the folder with the default name, such as "Deleted Items", in the parent's hierarchy table: the root folder's, or the IPM subtree's for Outbox, Deleted Items and Sent Items. Without such a folder there's no value, where MSPST32 creates the folder.
 - A PtypString8 or PtypString value ends at its first NUL, as MAPI passes a string and as MSPST32 gives it.
 - PtypString8 and PtypString values are decoded with SwiftMAPI, as MsgReader decodes them, so a value reads the same from a .pst and a .msg file. A PtypString8 is in the message's PidTagMessageCodepage, or Windows-1252 without one. A byte Windows-1252 doesn't define is the character with its value, as Windows gives it, and bytes a code page can't decode are read as UTF-8 if they're valid UTF-8 and as Windows-1252 otherwise. In a PtypString, an unpaired surrogate is U+FFFD.
@@ -286,7 +286,7 @@ Where PstReader still differs from MSPST32:
 - PidTagAccess, PidTagAccessLevel and PidTagStoreSupportMask describe what the open session may do, not the file, so PstReader doesn't give them.
 - MSPST32 makes PidTagStoreEntryId, and the store's PidTagEntryId, from the path it opened the file from. PstReader gives them only if the message store stores its entry ID ([MS-PST] 2.5.3.1.1), as none of Outlook 97's files do.
 - PstReader lists every stored property, including some that MSPST32 hides: the store's PidTagPstPassword, a folder's or message's properties in the provider's own range, 0x6600 to 0x67FF, and the properties Outlook 2007 adds. These are the store's PidTagLatestPstEnsure, a folder's PidTagPstHiddenCount and PidTagPstHiddenUnread, and a message's PidTagReplItemid, PidTagReplChangenum and PidTagReplVersionHistory.
-- The store's PidTagStoreState is `STORE_HAS_SEARCHES` when the file has a search activity list, as MS-PST says. Every file Outlook writes has one. Outlook 97's to 2003's MSPST32 give 0, and Outlook 2007's gives `STORE_HAS_SEARCHES`.
+- The store's PidTagStoreState is `STORE_HAS_SEARCHES` when the file has a search activity list, as MS-PST says. Every file Outlook writes has one. Outlook 97's to 2003's MSPST32 give 0, and Outlook 2007's and 2010's give `STORE_HAS_SEARCHES`.
 - MSPST32 gives the store's PidTagDisplayName from the profile, as the name the file was added under, not from the file. PstReader gives the stored name.
 - MSPST32 creates any default folder that's missing when it logs on, and then gives PidTagValidFolderMask as 0xFF. PstReader gives the stored mask, and no entry ID for a folder MSPST32 would create.
 - MSPST32 doesn't open a message whose PidTagMessageFlags is stored as a type other than PtypInteger32. PstReader opens it and gives no flags.
@@ -429,28 +429,28 @@ Each problem gives what's wrong, where it is (the header, a BTree page, a block,
 
 #### Where Outlook departs from MS-PST
 
-The check follows Outlook, so the files Outlook 97's, 98's, 2000's, 2002's, 2003's and 2007's MSPST32 write check clean, ANSI and Unicode. [SpecDifferences.md](SpecDifferences.md) lists every difference found between Outlook and MS-PST. These are the ones that change what the check requires:
+The check follows Outlook, so the files Outlook 97's to 2010's MSPST32 write check clean, ANSI and Unicode. [SpecDifferences.md](SpecDifferences.md) lists every difference found between Outlook and MS-PST. These are the ones that change what the check requires:
 
 - MS-PST 2.4.5.1.1 lists `PidTagMessageStatus` as a property every message has, but 2.5.2.3 and 2.5.3.1 say to read it from the folder's contents table, and Outlook stores it only there.
 - MS-PST 2.4.5.3 says every message has a recipient table, but Outlook writes none for a message without recipients.
 - Outlook leaves a contents table column for a named property ID its Name-to-ID-Map doesn't have, with no value in any row, as in `Outlook98Backup.pst` and the EDRM Enron `sample.pst`. Such a column isn't listed; one that a row has a value in is.
 - Outlook leaves a search folder's counts and its search contents table's rows out of date, so they aren't compared with the messages the table lists. MS-PST 2.4.8.6 doesn't say how search folders are kept up to date. Outlook's search contents tables from 97 to 2003 lack PidTagExchangeRemoteHeader and PidTagLastModificationTime, which MS-PST 2.4.8.6.2.1 requires.
-- Outlook's search domain objects name folders that aren't in the file. Outlook 2003 leaves its Content.Filter search folder out of the search activity list, so the list is checked only in a file that has the All Messages search folder, which Outlook 2007 adds. Outlook's search management queues hold SUDs of type `0x0012`, which MS-PST 2.4.8.1.1 doesn't list. Its search gatherer queues hold items that aren't 20 bytes, so they aren't checked: content indexing is out of MS-PST's scope (2.4.8.5).
+- Outlook's search domain objects name folders that aren't in the file. Outlook 2003 leaves its Content.Filter search folder out of the search activity list, so the list is checked only in a file Outlook 2007 or later has opened, which has node `0x6B6`, and only once Outlook has processed every SUD in its search management queue. Outlook updates the list in idle time. Outlook's search management queues hold SUDs of type `0x0012`, which MS-PST 2.4.8.1.1 doesn't list. Its search gatherer queues hold items that aren't 20 bytes, so they aren't checked: content indexing is out of MS-PST's scope (2.4.8.5).
 - MS-PST's lists of a table's columns include ones Outlook 2000, 2003 and 2007 added, such as the replication columns (`0x0E30`, `0x0E33`, `0x0E34`, `0x0E38`) and a hierarchy table's `PidTagContainerClass`, which files from Outlook 97 to 2002 don't have. Only the columns every version writes are required: they're the ones Outlook 97's Inbox Repair Tool requires, and every sample file has them.
 
-#### Compared with Outlook 97, 98, 2000, 2002, 2003 and 2007
+#### Compared with Outlook 97, 98, 2000, 2002, 2003, 2007 and 2010
 
-The check was run on 4,000 copies of 15 PSTs, each with one to three random changes inside real structures and its CRCs recomputed, and so was each version's MSPST32 (`Tools/Outlook/fuzz.py`). The same seed made the same changes in each version's own samples, and in Outlook 2003's and 2007's Unicode samples. Each cell gives the number of copies, and in brackets how many of them the check found a problem in:
+The check was run on 4,000 copies of 15 PSTs, each with one to three random changes inside real structures and its CRCs recomputed, and so was each version's MSPST32 (`Tools/Outlook/fuzz.py`). The same seed made the same changes in each version's own samples, and in Outlook 2003's, 2007's and 2010's Unicode samples. Each cell gives the number of copies, and in brackets how many of them the check found a problem in:
 
-| What MSPST32 did | Outlook 97 and 98 | Outlook 2000 | Outlook 2002 | Outlook 2003 | Outlook 2003, Unicode | Outlook 2007 | Outlook 2007, Unicode |
-|---|---|---|---|---|---|---|---|
-| Read the file as before | 1,363 (1,282) | 1,361 (1,280) | 1,361 (1,280) | 1,234 (1,156) | 1,170 (1,091) | 1,554 (1,364) | 1,533 (1,348) |
-| Read different values | 247 (209) | 245 (207) | 222 (184) | 244 (204) | 254 (205) | 177 (146) | 208 (170) |
-| Read a different structure | 1,178 (1,174) | 1,178 (1,174) | 805 (801) | 841 (839) | 1,158 (1,156) | 653 (650) | 905 (904) |
-| Lost an object | 434 (434) | 436 (436) | 430 (430) | 396 (396) | 379 (379) | 58 (58) | 54 (54) |
-| Refused the file | 754 (754) | 752 (752) | 710 (710) | 841 (840) | 916 (916) | 1,257 (1,256) | 1,212 (1,209) |
-| Crashed | 24 (24) | 28 (28) | 472 (472) | 402 (402) | 92 (92) | 301 (301) | 88 (88) |
-| Didn't finish in a minute | 0 | 0 | 0 | 42 (39) | 31 (27) | 0 | 0 |
+| What MSPST32 did | Outlook 97 and 98 | Outlook 2000 | Outlook 2002 | Outlook 2003 | Outlook 2003, Unicode | Outlook 2007 | Outlook 2007, Unicode | Outlook 2010 | Outlook 2010, Unicode |
+|---|---|---|---|---|---|---|---|---|---|
+| Read the file as before | 1,363 (1,282) | 1,361 (1,280) | 1,361 (1,280) | 1,234 (1,156) | 1,170 (1,091) | 1,554 (1,364) | 1,533 (1,348) | 1,449 (1,370) | 1,399 (1,318) |
+| Read different values | 247 (209) | 245 (207) | 222 (184) | 244 (204) | 254 (205) | 177 (146) | 208 (170) | 243 (202) | 238 (190) |
+| Read a different structure | 1,178 (1,174) | 1,178 (1,174) | 805 (801) | 841 (839) | 1,158 (1,156) | 653 (650) | 905 (904) | 504 (501) | 798 (791) |
+| Lost an object | 434 (434) | 436 (436) | 430 (430) | 396 (396) | 379 (379) | 58 (58) | 54 (54) | 452 (452) | 438 (438) |
+| Refused the file | 754 (754) | 752 (752) | 710 (710) | 841 (840) | 916 (916) | 1,257 (1,256) | 1,212 (1,209) | 865 (862) | 908 (905) |
+| Crashed | 24 (24) | 28 (28) | 472 (472) | 402 (402) | 92 (92) | 301 (301) | 88 (88) | 487 (487) | 218 (218) |
+| Didn't finish in a minute | 0 | 0 | 0 | 42 (39) | 31 (27) | 0 | 0 | 0 | 1 (1) |
 
 Outlook 97's and 98's MSPST32 did the same with every copy. The only difference in what they read: given a property whose stored type is `0xFFFF`, Outlook 97's `GetProps` reports the type as `0xCFFF`, without the multi-value bits, and Outlook 98's as `0xFFFF`.
 
@@ -467,24 +467,26 @@ Outlook 2003's crashed on 402 ANSI copies, 377 of them in the same code of its `
 
 Outlook 2007's crashed on 301 ANSI copies, 238 of them in the same code of its MAPI, `OLMAPI32.DLL`, as Outlook 2002's and 2003's. It refused more copies than Outlook 2003, because as it configures the store it reads the nodes it adds to every file, the table templates and every folder's hierarchy table. It lost far fewer objects, because it gives a table's rows from the row matrix rather than through the row index, and adds a column its binary search misses ([OutlookVersions.md](OutlookVersions.md#a-tables-row-index)). PstReader gives a table's rows as Outlook 2007 does.
 
-[OutlookVersions.md](OutlookVersions.md) describes each of these, compares Outlook 2000 with 2002, Outlook 2002 with 2003 and Outlook 2003 with 2007 on the same copies, and lists the differences between the six versions' `MSPST32.DLL` files.
+Outlook 2010's refused fewer copies than Outlook 2007, and lost more objects, because it doesn't read the table templates or every folder's hierarchy table as it configures the store. It loses a folder it can't read instead. It crashed on 487 ANSI copies, 364 of them in the same code of `OLMAPI32.DLL`, and it ends the process on a heap whose `cFree` is wrong.
+
+[OutlookVersions.md](OutlookVersions.md) describes each of these, compares Outlook 2000 with 2002, Outlook 2002 with 2003, Outlook 2003 with 2007 and Outlook 2007 with 2010 on the same copies, and lists the differences between the seven versions' `MSPST32.DLL` files.
 
 The allocation maps were compared separately, on 194 copies of five ANSI PSTs with a damaged AMap, PMap, DList or allocation field in the header. MSPST32 refused every file whose first PMap's trailer was damaged, unless `fAMapValid` was 0, and so does PstReader; it opened every file with a damaged DList, or whose `ibAMapLast`, `cbAMapFree` or `cbPMapFree` was wrong; and it refused a damaged AMap only when it allocated from it as it opened the file. The check reports all of these except the DList, which is optional and may be stale ([MS-PST] 2.2.2.7.4).
 
-MSPST32 reads a heap whose `cFree` is wrong, but refuses the store when it next allocates in that heap. It allocates as it logs on when the store's default folders are missing, as in the Enron sample, so only some files with a wrong `cFree` are refused. Outlook 97's, 98's and 2000's Inbox Repair Tool report every one, and so does the check. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
+Outlook 97's to 2007's MSPST32 read a heap whose `cFree` is wrong, but refuse the store when they next allocate in that heap, and Outlook 2010's ends the process ([OutlookBugs.md](OutlookBugs.md#a-heap-whose-cfree-is-wrong-ends-outlook-2010s-mspst32)). They allocate as they log on when the store's default folders are missing, as in the Enron sample, so only some files with a wrong `cFree` are refused. Outlook 97's, 98's and 2000's Inbox Repair Tool report every one, and so does the check. The changes it misses that MSPST32 reads past are mostly in values, where any bytes are valid. Files MSPST32 can't open even undamaged aren't counted. Every crash is one of the bugs in [OutlookBugs.md](OutlookBugs.md).
 
-#### Compared with the Inbox Repair Tool from Outlook 97 to 2007
+#### Compared with the Inbox Repair Tool from Outlook 97 to 2010
 
-`SCANPST.EXE` has its own PST code. Outlook 2002's CD has the same program as Outlook 98's and 2000's. Outlook 2003's DVD has a new program, which checks ANSI files with `SCNPST32.DLL` and Unicode files with `SCNPST64.DLL`, and Outlook 2007's DVD has a newer version of it. Each version's was run, with `Tools/Outlook/scanpst.py`, on copies of that version's sample files, 150 of each, each with one byte of a block or B-tree page changed and its CRC recomputed:
+`SCANPST.EXE` has its own PST code. Outlook 2002's CD has the same program as Outlook 98's and 2000's. Outlook 2003's DVD has a new program, which checks ANSI files with `SCNPST32.DLL` and Unicode files with `SCNPST64.DLL`, and Outlook 2007's and 2010's DVDs have newer versions of it. Each version's was run, with `Tools/Outlook/scanpst.py`, on copies of that version's sample files, 150 of each, each with one byte of a block or B-tree page changed and its CRC recomputed:
 
-| | Outlook 97 | Outlook 98 | Outlook 2000 | Outlook 2003 | Outlook 2003, Unicode | Outlook 2007 | Outlook 2007, Unicode |
-|---|---|---|---|---|---|---|---|
-| Copies | 2,400 | 2,250 | 2,250 | 2,400 | 2,400 | 2,400 | 2,400 |
-| Neither found anything | 640 | 581 | 585 | 629 | 702 | 722 | 692 |
-| Both found something | 1,629 | 1,522 | 1,539 | 1,538 | 1,520 | 1,231 | 1,296 |
-| Only the check found something | 73 | 83 | 71 | 190 | 138 | 179 | 163 |
-| Only the Inbox Repair Tool found something | 52 | 56 | 47 | 36 | 34 | 199 | 177 |
-| The Inbox Repair Tool stopped or crashed | 6 | 8 | 8 | 7 | 6 | 69 | 72 |
+| | Outlook 97 | Outlook 98 | Outlook 2000 | Outlook 2003 | Outlook 2003, Unicode | Outlook 2007 | Outlook 2007, Unicode | Outlook 2010 | Outlook 2010, Unicode |
+|---|---|---|---|---|---|---|---|---|---|
+| Copies | 2,400 | 2,250 | 2,250 | 2,400 | 2,400 | 2,400 | 2,400 | 2,400 | 2,400 |
+| Neither found anything | 640 | 581 | 585 | 629 | 702 | 722 | 692 | 617 | 663 |
+| Both found something | 1,629 | 1,522 | 1,539 | 1,538 | 1,520 | 1,231 | 1,296 | 1,560 | 1,549 |
+| Only the check found something | 73 | 83 | 71 | 190 | 138 | 179 | 163 | 169 | 146 |
+| Only the Inbox Repair Tool found something | 52 | 56 | 47 | 36 | 34 | 199 | 177 | 19 | 13 |
+| The Inbox Repair Tool stopped or crashed | 6 | 8 | 8 | 7 | 6 | 69 | 72 | 35 | 29 |
 
 The copies are chosen by each sample's file name, so each version's are different. Outlook 2000's tool was also run on the 2,250 copies Outlook 98's was, and gave the same report, messages, folders, items and repair for every one.
 
@@ -503,6 +505,8 @@ The check enforces these rules, which Outlook 2003's Inbox Repair Tool didn't re
 - the sizes and attachment tables of embedded messages, and the NID high-water marks for subnodes, which MS-PST 2.6.1.2.2 says aren't allocated from the header's `rgnid`.
 
 Outlook 2007's Inbox Repair Tool reports no errors in the files Outlook 2007's MSPST32 writes, but reports errors in every file Outlook 97 to 2003 write. It doesn't count the All Messages search folder (`0x723`) among the folders it found. In 2,190 of the 2,331 ANSI copies it reported on, and 2,172 of the 2,328 Unicode ones, PstReader's recovery found the same folders and items as it did. It stopped on many more copies than Outlook 2003's, most of them with a damaged data block, and its crashes are in [OutlookBugs.md](OutlookBugs.md). Most of what only Outlook 2007's tool found are changes it calls minor and doesn't log, and one rule the check doesn't enforce. The tool requires the All Messages search folder's contents table (`0x730`) to hold the current values of each message's properties, and logs "GUST TC contents were updated to be consistant with message PCs" when a message's property no longer matches its row, in 90 ANSI and 80 Unicode copies. Outlook 2007 updates that table in idle time after a message changes, and until then the search management queue holds a SUD for the message. But `hughbe_Outlook.pst`, which no other program changed, has a stale row with nothing queued ([OutlookVersions.md](OutlookVersions.md#the-all-messages-search-folder)). So the check doesn't compare a search folder's rows with its messages.
+
+Outlook 2010's Inbox Repair Tool reports only minor inconsistencies, which it doesn't log, in every file Outlook 2010's MSPST32 writes, so a copy counts as one it found something in only when it reported errors or logged a line the undamaged file's scan didn't. In 2,201 of the 2,365 ANSI copies it reported on, and 2,189 of the 2,371 Unicode ones, PstReader's recovery found the same folders and items as it did. It stopped on 27 ANSI and 28 Unicode copies, nearly all of them with damage in the heap of node `0xC01`, and its crashes are in [OutlookBugs.md](OutlookBugs.md). The check reads that heap, and the tables in nodes `0x6B6`, `0x6D7` and `0x6F8`, as every file Outlook 2007 or later wrote lays them out ([SpecDifferences.md](SpecDifferences.md#nid-types-and-heap-types-ms-pst-doesnt-define)). Most of what only the check found breaks the rules listed above for Outlook 2003's tool, or is in the named property map's hash table. What only Outlook 2010's tool found is the kind listed above for Outlook 2003's: rows that differ from their objects in properties the check leaves out, columns MS-PST doesn't require, the receive folder table, a search folder and the NID high-water marks.
 
 ### Inspecting a file from the command line
 

@@ -88,6 +88,79 @@ final class FileCheckTests: XCTestCase {
         XCTAssertFalse(try FileCheck(data: try getData(name: "sample2")).problems.contains { $0.location == .node(NID(rawValue: 0xC01)) })
     }
 
+    /// Outlook 2010 writes node 0xE01, a heap with the client signature 0xCC, which MS-PST reserves, listing the NID of
+    /// each message. FileCheck checks its heap as it checks 0xC01's.
+    func testOutlook2010sHeapOfAReservedType() throws {
+        let original = [UInt8](try getData(name: "outlook2010_named_properties"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0xE01)))
+        let heap = try ndb.readData(dataBid: node.dataBid)
+        XCTAssertEqual([0xEC, 0xCC], [UInt8](heap[2 ..< 4]))
+        XCTAssertFalse(try FileCheck(data: Data(original)).problems.contains { $0.location == .node(NID(rawValue: 0xE01)) })
+        // hidUserRoot set to 0xE00, which names allocation 112 of the heap's first block.
+        var bytes = original
+        try patchBlock(&bytes, ndb, node.dataBid, at: 4, [0x00, 0x0E, 0x00, 0x00])
+        XCTAssertEqual(try FileCheck(data: Data(bytes)).problems.filter { $0.location == .node(NID(rawValue: 0xE01)) }.map(\.kind),
+                       [.invalid(.invalidHid(hidBlockIndex: 0, hidIndex: 112))])
+    }
+
+    /// [MS-PST] 2.3.1.1: an HID's hidIndex is 1-based. A hidUserRoot of 0x80000000 has a hidBlockIndex of 0x8000 and
+    /// a hidIndex of 0. Outlook 2007's MSPST32 refuses a file whose node 0xC01 has it, with MAPI_E_FAILONEPROVIDER,
+    /// and Outlook 2010's opens it.
+    func testHeapUserRootWhoseIndexIsZero() throws {
+        let original = [UInt8](try getData(name: "outlook2010_named_properties"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0xC01)))
+        var bytes = original
+        try patchBlock(&bytes, ndb, node.dataBid, at: 4, [0x00, 0x00, 0x00, 0x80])
+        XCTAssertEqual(try FileCheck(data: Data(bytes)).problems.filter { $0.location == .node(NID(rawValue: 0xC01)) }.map(\.kind),
+                       [.invalid(.invalidHid(hidBlockIndex: 0x8000, hidIndex: 0))])
+    }
+
+    /// Node 0xC01 is a heap with the client signature 0x9C, whose user root is a 4-byte HID that names a BTH with
+    /// 16-byte keys and 4-byte data, in every file Outlook 2007 and later write. Outlook 2010's Inbox Repair Tool stops
+    /// its scan when the HID or the BTH is damaged.
+    func testNode0xC01() throws {
+        let original = [UInt8](try getData(name: "outlook2010_named_properties"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0xC01)))
+        func problems(at offset: Int, _ patch: [UInt8]) throws -> [FileCheck.Kind] {
+            var bytes = original
+            try patchBlock(&bytes, ndb, node.dataBid, at: offset, patch)
+            return try FileCheck(data: Data(bytes)).problems.filter { $0.location == .node(NID(rawValue: 0xC01)) }.map(\.kind)
+        }
+        XCTAssertEqual(try problems(at: 3, [0xCC]), [.wrongHeaderValue(field: "bClientSig", stored: 0xCC, expected: 0x9C)])
+        XCTAssertEqual(try problems(at: 4, [0x00, 0x00, 0x00, 0x00]), [.invalid(.invalidHid(hidBlockIndex: 0, hidIndex: 0))])
+        // The user root naming the BTH header, which is 8 bytes, instead of the HID.
+        XCTAssertEqual(try problems(at: 4, [0x40]), [.wrongValueSize(expected: 4, actual: 8)])
+        // The HID naming no allocation, and with a hidType that isn't 0.
+        XCTAssertEqual(try problems(at: 13, [0x69]), [.invalid(.invalidHid(hidBlockIndex: 0, hidIndex: 842))])
+        XCTAssertEqual(try problems(at: 12, [0x8E]), [.notAnHid(field: "BTH header", hidType: 14)])
+        XCTAssertEqual(try problems(at: 12, [0xBE]), [.invalid(.invalidHidType(hidType: 30))])
+        // The BTH header's bType, cbKey and cbEnt.
+        XCTAssertEqual(try problems(at: 16, [0x8F]), [.invalid(.invalidBtype(btype: 0x8F))])
+        XCTAssertEqual(try problems(at: 17, [0x8F]), [.invalid(.invalidCbKey(cbKey: 0x8F))])
+        XCTAssertEqual(try problems(at: 18, [0xE2]), [.invalid(.invalidCbEnt(cbEnt: 0xE2))])
+        // A bSig other than 0xEC, which leaves a heap that can't be read.
+        XCTAssertFalse(try problems(at: 2, [0xED]).isEmpty)
+    }
+
+    /// Every file Outlook 2007 and later write gives the tables in nodes 0x6B6, 0x6D7 and 0x6F8 the same columns, and
+    /// Outlook 2010's Inbox Repair Tool reports a table there whose heap can't be read or that lacks one of them.
+    func testColumnsOfTheTablesInNodesOfUndefinedTypes() throws {
+        let original = [UInt8](try getData(name: "outlook2010_deleted"))
+        let ndb = try PstFile(data: Data(original)).nodeDatabase
+        let node = try XCTUnwrap(try ndb.node(NID(rawValue: 0x6F8)))
+        func problems(at offset: Int, _ patch: [UInt8]) throws -> [FileCheck.Problem] {
+            var bytes = original
+            try patchBlock(&bytes, ndb, node.dataBid, at: offset, patch)
+            return try FileCheck(data: Data(bytes)).problems.filter { $0.location == .node(NID(rawValue: 0x6F8)) }
+        }
+        XCTAssertEqual(try problems(at: 2, [0xF5]).map(\.kind), [.invalid(.invalidBSig(bSig: 0xF5))])
+        // PidTagLtpRowVer's column, given the property ID 0xD2F3, which leaves the columns in order.
+        XCTAssertEqual(try problems(at: 69, [0xD2]), [FileCheck.Problem(.missingColumn, at: .node(NID(rawValue: 0x6F8)), property: 0x67F3)])
+    }
+
     /// Outlook 2007 writes three tables in nodes whose NID types MS-PST doesn't define: 0x6B6, 0x6D7 and 0x6F8 (types
     /// 0x16, 0x17 and 0x18). Its MSPST32 reads them as it logs on, and crashes on or refuses a file in which one is
     /// damaged. FileCheck reads such a node as the context its heap's client signature names. In an ANSI file, the
@@ -309,10 +382,10 @@ final class FileCheckTests: XCTestCase {
         }
     }
 
-    /// [MS-PST] 2.4.8.4.2: the search activity list (NID 0x201) names the search folders. In a file that has the All
-    /// Messages search folder (NID 0x723), which Outlook 2007 adds, it names every search folder except All Messages,
-    /// and nothing else, as Outlook 2007's Inbox Repair Tool requires. Outlook 2003's samples don't list their
-    /// Content.Filter search folder (NID 0x2223), and aren't checked.
+    /// [MS-PST] 2.4.8.4.2: the search activity list (NID 0x201) names the search folders. In a file Outlook 2007 or
+    /// later has opened, which has node 0x6B6, it names every search folder except All Messages (NID 0x723), and
+    /// nothing else, as Outlook 2007's Inbox Repair Tool requires. Outlook 2010 doesn't add All Messages. Outlook
+    /// 2003's samples don't list their Content.Filter search folder (NID 0x2223), and aren't checked.
     func testSearchActivityList() throws {
         XCTAssertEqual([], try FileCheck(data: try getData(name: "outlook2003_encryption_none")).problems)
 
@@ -335,6 +408,24 @@ final class FileCheckTests: XCTestCase {
         bytes = original
         try patchBlock(&bytes, ndb, node.dataBid, at: 0, [0x23, 0x07, 0x00, 0x00])
         XCTAssertEqual(try FileCheck(data: Data(bytes)).problems, [FileCheck.Problem(.notInSearchActivityList, at: .node(NID(rawValue: 0x2223)))])
+
+        // Outlook 2010's file, without All Messages: an empty list leaves out the Content.Filter folder.
+        let outlook2010 = [UInt8](try getData(name: "outlook2010_encryption_none"))
+        let ndb2010 = try PstFile(data: Data(outlook2010)).nodeDatabase
+        XCTAssertNil(try ndb2010.node(NID(rawValue: 0x723)))
+        XCTAssertEqual([], try FileCheck(data: Data(outlook2010)).problems)
+        bytes = outlook2010
+        let node2010 = try XCTUnwrap(try ndb2010.node(list))
+        try patchBlock(&bytes, ndb2010, node2010.dataBid, at: 0, [0x23, 0x81, 0x00, 0x00])
+        XCTAssertEqual(Set(try FileCheck(data: Data(bytes)).problems), [
+            FileCheck.Problem(.searchActivityListNamesNoFolder(NID(rawValue: 0x8123)), at: .node(list), row: 0),
+            FileCheck.Problem(.notInSearchActivityList, at: .node(NID(rawValue: 0x2223))),
+        ])
+
+        // Outlook closed this file with its search work waiting in the search management queue, and the list is
+        // empty. Outlook 2010's Inbox Repair Tool reports the Content.Filter folder missing from it.
+        let waiting = try FileCheck(data: try getData(name: "backup"))
+        XCTAssertFalse(waiting.problems.contains { $0.kind == .notInSearchActivityList }, "\(waiting.problems)")
     }
 
     /// [MS-PST] 2.4.8.1.1, 2.4.8.2.5, 2.4.8.3: the search management queue's SUDs. A SUD is wFlags (2 bytes),
@@ -385,6 +476,29 @@ final class FileCheckTests: XCTestCase {
         let problems = try FileCheck(data: patched(4, [0x4B])).problems
         XCTAssertTrue(problems.contains(FileCheck.Problem(.notZero(field: "NBTENTRY.dwNidExtended", value: 0x4B), at: .page(offset: UInt64(pageOffset)))), "\(problems)")
         XCTAssertEqual([], try FileCheck(data: patched(28, [0x02])).problems)
+    }
+
+    /// Top of Personal Folders' contents table (0x802E) in outlook2003unicode_encryption_none, with its bidSub naming
+    /// block 0x9C, a heap. Read as an SLBLOCK, the heap's first bytes give a btype of 0x4E and a cEnt of 48,364, far
+    /// more entries than its 90 bytes hold. Outlook 2010's MSPST32 looks a subnode up there by binary search without
+    /// checking either, reads past the block and crashes (OutlookBugs.md). Outlook 2003 and 2007 open the file.
+    /// PstReader refuses the folder's contents table, and the check reports the node.
+    func testSubnodeBTreeThatIsAHeap() throws {
+        var bytes = [UInt8](try getData(name: "outlook2003unicode_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let (pageOffset, entry) = try leafEntry(ndb, root: ndb.header.root.BREFNBT, ptype: .nodeBTree, key: 0x802E)
+        // A Unicode NBTENTRY's bidSub is 16 bytes in. A Unicode page's CRC covers its first 496 bytes and is at 500.
+        bytes.replaceSubrange(pageOffset + entry + 16 ..< pageOffset + entry + 24, with: [0x9C, 0, 0, 0, 0, 0, 0, 0])
+        let crc = CRC32.compute(bytes[pageOffset ..< pageOffset + 496])
+        bytes.replaceSubrange(pageOffset + 500 ..< pageOffset + 504, with: withUnsafeBytes(of: crc.littleEndian, Array.init))
+        let pst = try PstFile(data: Data(bytes))
+        let top = try XCTUnwrap(try pst.getRootFolder().children.first { $0.nid.rawValue == 0x8022 })
+        XCTAssertNil(top.propertiesError)
+        XCTAssertThrowsError(try top.getMessages()) {
+            guard case .invalidBtype(btype: 0x4E)? = $0 as? PstReadError else { return XCTFail("\($0)") }
+        }
+        let problems = try FileCheck(data: Data(bytes)).problems
+        XCTAssertTrue(problems.contains(FileCheck.Problem(.invalid(.invalidBtype(btype: 0x4E)), at: .node(NID(rawValue: 0x802E)))), "\(problems)")
     }
 
     /// [MS-PST] 2.4.4.4.1 and 2.4.8.6.2.1 give the types of a table's required columns. In an ANSI file a string
@@ -630,8 +744,9 @@ final class FileCheckTests: XCTestCase {
                        FileCheck.Problem(.misplacedPageMap(ibHnpm: 76, allocationsEnd: 77), at: .node(folder)).description)
     }
 
-    /// [MS-PST] 2.3.1.5: a heap's cFree is the number of its freed allocations, which have length 0. MSPST32 reads a
-    /// heap whose cFree is wrong, but refuses the store when it allocates in it.
+    /// [MS-PST] 2.3.1.5: a heap's cFree is the number of its freed allocations, which have length 0. Outlook 97's to
+    /// 2007's MSPST32 read a heap whose cFree is wrong, but refuse the store when they allocate in it. Outlook 2010's
+    /// calls DebugBreak, which ends the process.
     func testWrongFreeCount() throws {
         let original = [UInt8](try getData(name: "outlook97_encryption_none"))
         let (ndb, context, block, _) = try storeRecords(original)
@@ -673,6 +788,19 @@ final class FileCheckTests: XCTestCase {
             FileCheck.Problem(.unstoredPropertyType(0x0001), at: .node(NID.SpecialInternal.messageStore), property: 0x35E5),
             FileCheck.Problem(.wrongPropertyType(expected: 0x0102, actual: 0x0001), at: .node(NID.SpecialInternal.messageStore), property: 0x35E5),
         ])
+    }
+
+    /// [MS-PST] 2.4.3.2: an entry ID's rgbFlags are zero. MSPST32 doesn't open the folder that the store's
+    /// PidTagIpmSubtreeEntryId names when they aren't.
+    func testStoreEntryIdWithFlags() throws {
+        var bytes = [UInt8](try getData(name: "outlook97_encryption_none"))
+        let file = try PstFile(data: Data(bytes))
+        let span = try XCTUnwrap(try file.messageStore?.properties.location(id: 0x35E0)?.spans.first)
+        XCTAssertFalse(try FileCheck(data: Data(bytes)).problems.contains { $0.kind == .unresolvedEntryId })
+        try patchBlock(&bytes, file.nodeDatabase, span.bid, at: span.range.lowerBound, [0xFE, 0xFF, 0xFF, 0xFF])
+
+        XCTAssertEqual(try FileCheck(data: Data(bytes)).problems,
+                       [FileCheck.Problem(.unresolvedEntryId, at: .node(NID.SpecialInternal.messageStore), property: 0x35E0)])
     }
 
     // MARK: - Named property IDs

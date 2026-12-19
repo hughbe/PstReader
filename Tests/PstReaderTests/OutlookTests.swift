@@ -15,12 +15,12 @@ import XCTest
 /// from Outlook 97, and 5.5.2175.1 from Outlook 98. Tools/Outlook/generate.py says how each was made; these tests check
 /// PstReader reads back exactly what it wrote.
 final class OutlookTests: XCTestCase {
-    /// The versions whose samples are in Resources/outlook<version>. Outlook 2003's and 2007's are in two sets each:
-    /// ANSI files, and Unicode files (2003unicode and 2007unicode).
-    static let versions = ["97", "98", "2000", "2002", "2003", "2003unicode", "2007", "2007unicode"]
+    /// The versions whose samples are in Resources/outlook<version>. Outlook 2003's and later versions' are in two sets
+    /// each: ANSI files, and Unicode files (2003unicode, 2007unicode and 2010unicode).
+    static let versions = ["97", "98", "2000", "2002", "2003", "2003unicode", "2007", "2007unicode", "2010", "2010unicode"]
 
     /// The versions that have the unicode_values sample: those whose MSPST32 accepts PT_UNICODE values.
-    static let unicodeValuesVersions = ["2002", "2003", "2003unicode", "2007", "2007unicode"]
+    static let unicodeValuesVersions = ["2002", "2003", "2003unicode", "2007", "2007unicode", "2010", "2010unicode"]
 
     /// 1 January 1997, 12:00 UTC.
     private static let noon1997 = Date(timeIntervalSince1970: 852_120_000)
@@ -29,8 +29,9 @@ final class OutlookTests: XCTestCase {
         return try PstFile(data: try getData(name: "outlook\(version)_\(recipe)"), password: password)
     }
 
+    /// The folder at `path` below the IPM subtree.
     private func folder(_ pst: PstFile, _ path: String...) throws -> PstFile.Folder {
-        var folder = try XCTUnwrap(try pst.getRootFolder()["Top of Personal Folders"])
+        var folder = try pst.getIpmSubtree()
         for name in path {
             folder = try XCTUnwrap(folder[name], name)
         }
@@ -60,11 +61,11 @@ final class OutlookTests: XCTestCase {
         }
     }
 
-    /// Outlook 2002's, 2003's and 2007's MSPST32 accept PT_UNICODE values in an ANSI file, which earlier versions
+    /// The MSPST32 of Outlook 2002 and later accepts PT_UNICODE values in an ANSI file, which earlier versions
     /// refuse, and store them as PT_STRING8 in the system's code page, Windows-1252 here. A character the code page lacks
     /// becomes a similar one where Windows has one (Ω becomes O in the body), and otherwise "?".
     func testOutlook2002StoresUnicodeValuesAsAnsi() throws {
-        for version in ["2002", "2003", "2007"] {
+        for version in ["2002", "2003", "2007", "2010"] {
             let pst = try open("unicode_values", version)
             XCTAssertEqual(.ansi, pst.nodeDatabase.type, version)
             let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
@@ -76,9 +77,9 @@ final class OutlookTests: XCTestCase {
         }
     }
 
-    /// In a Unicode file, Outlook 2003 and 2007 store PT_UNICODE values as they are.
+    /// In a Unicode file, Outlook 2003 and later store PT_UNICODE values as they are.
     func testOutlook2003StoresUnicodeValuesInAUnicodeFile() throws {
-        for version in ["2003unicode", "2007unicode"] {
+        for version in ["2003unicode", "2007unicode", "2010unicode"] {
             let pst = try open("unicode_values", version)
             XCTAssertEqual(.unicode, pst.nodeDatabase.type, version)
             let message = try XCTUnwrap(try messages(try folder(pst, "Inbox")).first)
@@ -90,12 +91,23 @@ final class OutlookTests: XCTestCase {
         }
     }
 
+    /// The IPM subtree is the folder PidTagIpmSubtreeEntryId names, 0x8022 in every file Outlook writes. Outlook 2010
+    /// names it "Top of Outlook data file".
+    func testIpmSubtree() throws {
+        for version in OutlookTests.versions {
+            let top = try open("empty", version).getIpmSubtree()
+            XCTAssertEqual(0x8022, top.nid.rawValue, version)
+            XCTAssertEqual(version.hasPrefix("2010") ? "Top of Outlook data file" : "Top of Personal Folders", top.displayName,
+                           version)
+        }
+    }
+
     func testEmptyStore() throws {
         for version in OutlookTests.versions {
             let pst = try open("empty", version)
             let root = try pst.getRootFolder()
-            XCTAssertEqual(["IPM_COMMON_VIEWS", "IPM_VIEWS", "Search Root", "Top of Personal Folders"],
-                           root.children.compactMap(\.displayName).sorted())
+            let top = version.hasPrefix("2010") ? "Top of Outlook data file" : "Top of Personal Folders"
+            XCTAssertEqual(["IPM_COMMON_VIEWS", "IPM_VIEWS", "Search Root", top], root.children.compactMap(\.displayName).sorted())
             for folder in try folder(pst).children {
                 XCTAssertEqual(0, folder.contentCount, folder.displayName ?? "")
                 XCTAssertEqual([], try folder.getMessages().map(\.nid.rawValue))

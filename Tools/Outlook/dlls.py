@@ -1,12 +1,12 @@
-"""Checks what OutlookVersions.md says about the differences between Outlook 97's, 98's, 2000's, 2002's, 2003's and
-2007's MSPST32.DLL as files: how each was built, the functions it exports and imports, and strings and property tags in
+"""Checks what OutlookVersions.md says about the differences between Outlook 97's, 98's, 2000's, 2002's, 2003's, 2007's
+and 2010's MSPST32.DLL as files: how each was built, the functions it exports and imports, and strings and property tags in
 it.
 
     ../../../WindowsHarness/.venv/bin/python -I dlls.py
 
 It prints each version's build, and for each later version the imports it adds and drops, and the strings and property
 tags it adds and drops, of those listed in STRINGS and TAGS. It exits with 1 if any of these differs from what's below. The DLLs come from each
-version's CD image, as WindowsHarness's messaging module finds and checks them, so it needs all six images.
+version's CD image, as WindowsHarness's messaging module finds and checks them, so it needs all seven images.
 """
 import datetime
 import os
@@ -18,7 +18,7 @@ sys.path.insert(0, HARNESS)
 import pefile  # noqa: E402
 from windowsharness import messaging  # noqa: E402
 
-VERSIONS = ("97", "98", "2000", "2002", "2003", "2007")
+VERSIONS = ("97", "98", "2000", "2002", "2003", "2007", "2010")
 
 # Each version's file version, link date (the PE header's TimeDateStamp, UTC), linker version and SizeOfCode.
 BUILDS = {
@@ -28,6 +28,7 @@ BUILDS = {
     "2002": ("10.0.2623", "2001-02-24", "6.20", 458752),
     "2003": ("11.0.5604", "2003-08-06", "7.10", 670208),
     "2007": ("12.0.4518.1014", "2006-10-27", "8.0", 1020416),
+    "2010": ("14.0.4760.1000", "2010-03-23", "9.0", 1178112),
 }
 
 EXPORTS = ["ABProviderInit", "HrAddFavs", "MSProviderInit", "NDBGetFileInfo", "OSTServiceEntry", "PABServiceEntry",
@@ -35,17 +36,22 @@ EXPORTS = ["ABProviderInit", "HrAddFavs", "MSProviderInit", "NDBGetFileInfo", "O
 # What a version exports besides EXPORTS: Outlook 2002's DLL exports its entry point. Outlook 2003's exports its entry
 # point under another name, the Unicode Personal Folders service's entry point, the service entry point for Outlook's
 # cached Exchange mode (NSTServiceEntry), and two more functions for Outlook itself. Outlook 2007's adds a function
-# that stops its search indexing.
+# that stops its search indexing, which Outlook 2010's drops.
 EXPORTS_ADDED = {"2002": ["DLLEntryPoint"],
                  "2003": ["DllMain", "NSTServiceEntry", "OTONNotifyNewMail", "PSTCrashRecovery",
                           "PSTServiceEntry_Unicode"],
                  "2007": ["DllMain", "NSTServiceEntry", "OTONNotifyNewMail", "PSTCrashRecovery",
-                          "PSTServiceEntry_Unicode", "ShutdownSearchIndexer"]}
+                          "PSTServiceEntry_Unicode", "ShutdownSearchIndexer"],
+                 "2010": ["DllMain", "NSTServiceEntry", "OTONNotifyNewMail", "PSTCrashRecovery",
+                          "PSTServiceEntry_Unicode"]}
+# What a version doesn't export of EXPORTS. Outlook 2010 has no Personal Address Book, so its DLL drops the address
+# book's service entry point and importer.
+EXPORTS_DROPPED = {"2010": ["PABServiceEntry", "ScGetPABImporter"]}
 
 # The imports each version adds and drops, compared with the version before. MAPI's functions are imported by ordinal,
-# from MAPI32.DLL until Outlook 98, from MSMAPI32.DLL in Outlook 2000 to 2003 and from OLMAPI32.DLL in Outlook 2007;
-# they're compared as if all three were MAPI32.DLL. Outlook 2007's C run-time library, MSVCR80.DLL, is compared as if it
-# were MSVCRT.DLL.
+# from MAPI32.DLL until Outlook 98, from MSMAPI32.DLL in Outlook 2000 to 2003 and from OLMAPI32.DLL from Outlook
+# 2007; they're compared as if all three were MAPI32.DLL. Outlook 2007's and 2010's C run-time libraries, MSVCR80.DLL
+# and MSVCR90.DLL, are compared as if they were MSVCRT.DLL.
 IMPORTS = {
     "98": ({"ADVAPI32.DLL!RegCloseKey", "ADVAPI32.DLL!RegCreateKeyExA", "ADVAPI32.DLL!RegOpenKeyExA",
             "ADVAPI32.DLL!RegQueryValueExA", "KERNEL32.DLL!CreateDirectoryA", "KERNEL32.DLL!GetModuleFileNameA",
@@ -192,6 +198,47 @@ IMPORTS = {
               "MSVCRT.DLL!_XcptFilter", "MSVCRT.DLL!_except_handler3", "MSVCRT.DLL!_wcslwr", "MSVCRT.DLL!wcscmp",
               "MSVCRT.DLL!wcslen", "OLE32.DLL!CoCreateGuid", "OLE32.DLL!CoCreateInstance",
               "OLE32.DLL!CreateStreamOnHGlobal"}),
+    # Outlook 2010's MSPST32 logs through Event Tracing for Windows, computes hashes through CryptoAPI, and asks
+    # whether it runs under WOW64 and on battery power. It runs its work on OLMAPI32's threads through new functions
+    # that log each call (HrLogAndRunFnOnThread*), asks whether the client is starting, resuming or synchronizing, and
+    # no longer calls MAPI's IME functions or opens files in the temporary folder. The C run-time library is Visual
+    # C++ 2008's, with C++ exceptions, and the C++ library's std::string (MSVCP90.DLL).
+    "2010": ({"ADVAPI32.DLL!CryptAcquireContextA", "ADVAPI32.DLL!CryptCreateHash", "ADVAPI32.DLL!CryptDestroyHash",
+              "ADVAPI32.DLL!CryptGetHashParam", "ADVAPI32.DLL!CryptHashData", "ADVAPI32.DLL!CryptReleaseContext",
+              "ADVAPI32.DLL!GetTraceEnableFlags", "ADVAPI32.DLL!GetTraceEnableLevel",
+              "ADVAPI32.DLL!GetTraceLoggerHandle", "ADVAPI32.DLL!RegisterEventSourceW",
+              "ADVAPI32.DLL!RegisterTraceGuidsA", "ADVAPI32.DLL!TraceEvent", "ADVAPI32.DLL!UnregisterTraceGuids",
+              "GDI32.DLL!CreateFontIndirectW", "GDI32.DLL!DeleteObject", "GDI32.DLL!GetDeviceCaps",
+              "GDI32.DLL!GetObjectW", "KERNEL32.DLL!GetModuleHandleExW", "KERNEL32.DLL!GetNativeSystemInfo",
+              "KERNEL32.DLL!GetSystemInfo", "KERNEL32.DLL!GetSystemPowerStatus", "KERNEL32.DLL!IsWow64Process",
+              "KERNEL32.DLL!OpenFileMappingW", "KERNEL32.DLL!QueueUserAPC", "KERNEL32.DLL!RtlCaptureStackBackTrace",
+              "KERNEL32.DLL!SleepEx", "MAPI32.DLL!19", "MAPI32.DLL!349", "MAPI32.DLL!FClientIsBooting@0",
+              "MAPI32.DLL!FClientIsDeepSyncing@0", "MAPI32.DLL!FClientIsResuming@0",
+              "MAPI32.DLL!HrCreateNewWrappedObjectEx@52", "MAPI32.DLL!HrGetIMAPISession4@8",
+              "MAPI32.DLL!HrLogAndRunFnOnThread@20", "MAPI32.DLL!HrLogAndRunFnOnThreadEx2@32",
+              "MAPI32.DLL!HrLogAndRunFnOnThreadEx@24", "MAPI32.DLL!MAPIGetInitInfo@8", "MAPI32.DLL!MemGetMalloc@4",
+              "MAPI32.DLL!REFTRACK_FCheckLeaks@8", "MAPI32.DLL!SyncEventOccurredEx@8",
+              "MSVCP90.DLL!??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@ABV01@@Z",
+              "MSVCP90.DLL!??0?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@PBD@Z",
+              "MSVCP90.DLL!??1?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@QAE@XZ",
+              "MSVCRT.DLL!??0exception@std@@QAE@ABQBD@Z", "MSVCRT.DLL!??0exception@std@@QAE@ABV01@@Z",
+              "MSVCRT.DLL!??0exception@std@@QAE@XZ", "MSVCRT.DLL!??1exception@std@@UAE@XZ",
+              "MSVCRT.DLL!??_U@YAPAXI@Z", "MSVCRT.DLL!??_V@YAXPAX@Z", "MSVCRT.DLL!?what@exception@std@@UBEPBDXZ",
+              "MSVCRT.DLL!_CxxThrowException", "MSVCRT.DLL!__CxxFrameHandler3",
+              "MSVCRT.DLL!_invalid_parameter_noinfo", "MSVCRT.DLL!_vsnwprintf_s", "MSVCRT.DLL!_wcsicmp",
+              "MSVCRT.DLL!_wsplitpath_s", "MSVCRT.DLL!_wtoi", "MSVCRT.DLL!memmove_s", "MSVCRT.DLL!wcscat_s",
+              "MSVCRT.DLL!wcsncpy_s", "USER32.DLL!CharUpperBuffW", "USER32.DLL!GetDC", "USER32.DLL!GetWindow",
+              "USER32.DLL!ReleaseDC", "USER32.DLL!SendDlgItemMessageW"},
+             {"KERNEL32.DLL!CreateFileMappingA", "KERNEL32.DLL!CreateMutexA", "KERNEL32.DLL!CreateProcessA",
+              "KERNEL32.DLL!GetFileSize", "KERNEL32.DLL!GetPrivateProfileStringW", "KERNEL32.DLL!GetTempFileNameA",
+              "KERNEL32.DLL!GetTempPathA", "KERNEL32.DLL!GetUserDefaultLangID", "KERNEL32.DLL!IsBadWritePtr",
+              "MAPI32.DLL!52", "MAPI32.DLL!FDeinitIME@4", "MAPI32.DLL!FIMEMessage@20", "MAPI32.DLL!FInitIME@12",
+              "MAPI32.DLL!FSetActiveIMEStatus@8", "MAPI32.DLL!HrCreateNewWrappedObjectEx@48",
+              "MAPI32.DLL!HrOlkCreateMsoCycleManager@4", "MAPI32.DLL!HrRunFnOnThreadEx@24",
+              "MAPI32.DLL!HrRunFnOnThreadWait@16", "MAPI32.DLL!HrVersionCompare@8", "MAPI32.DLL!NCheckIMEMessage@16",
+              "MAPI32.DLL!SyncEventOccurred@4", "MSVCRT.DLL!fopen_s", "MSVCRT.DLL!fwprintf_s",
+              "MSVCRT.DLL!vsprintf_s", "MSVCRT.DLL!wcscpy_s", "USER32.DLL!GetPropA",
+              "USER32.DLL!MsgWaitForMultipleObjects", "USER32.DLL!WinHelpW"}),
 }
 
 # Strings, as ANSI or UTF-16 (resources), and the versions that have them.
@@ -213,7 +260,7 @@ STRINGS = {
     "ctl3d32": ("97", "98"),
     "GetUserDefaultStoragePath": ("2000", "2002", "2003", "2007"),
     "msmapi32.dll": ("2000", "2002", "2003"),
-    "PSTDisconnectDelay": ("2000", "2002", "2003", "2007"),
+    "PSTDisconnectDelay": ("2000", "2002", "2003", "2007", "2010"),
     "Software\\Microsoft\\Office\\8.0\\Outlook\\PST": ("2000", "2002"),
     "Software\\Microsoft\\Office\\9.0\\Outlook\\PST": ("2000", "2002"),
     "&Allow upgrade to large tables.": ("98", "2000"),
@@ -221,51 +268,58 @@ STRINGS = {
     "Software\\Policies\\Microsoft\\Office\\10.0\\Outlook": ("2002",),
     "EnableUnicode": ("2002",),
     "ForcePSTPath": ("2002", "2003", "2007"),
-    "WarnFileSize": ("2002", "2003", "2007"),
-    "PSTNullFreeOnClose": ("2002", "2003", "2007"),
+    "WarnFileSize": ("2002", "2003", "2007", "2010"),
+    "PSTNullFreeOnClose": ("2002", "2003", "2007", "2010"),
     "&Unicode": ("2002",),
     "Your Outlook Personal Folder File will be converted to a new format the next time you start Outlook.": ("2002",),
-    "mso.dll": ("2002", "2003", "2007"),
+    "mso.dll": ("2002", "2003", "2007", "2010"),
     "Software\\Microsoft\\Office\\11.0\\Outlook\\PST": ("2003",),
     "Software\\Policies\\Microsoft\\Office\\11.0\\Outlook": ("2003",),
-    "NewPSTFormat": ("2003", "2007"),
-    "PSTDisconnectDisable": ("2003", "2007"),
-    "MaxFileSize": ("2003", "2007"),
-    "MaxLargeFileSize": ("2003", "2007"),
-    "WarnLargeFileSize": ("2003", "2007"),
+    "NewPSTFormat": ("2003", "2007", "2010"),
+    "PSTDisconnectDisable": ("2003", "2007", "2010"),
+    "MaxFileSize": ("2003", "2007", "2010"),
+    "MaxLargeFileSize": ("2003", "2007", "2010"),
+    "WarnLargeFileSize": ("2003", "2007", "2010"),
     "Software\\Microsoft\\Office\\12.0\\Outlook\\PST": ("2007",),
     "Software\\Policies\\Microsoft\\Office\\12.0\\Outlook": ("2007",),
-    "olmapi32.dll": ("2007",),
-    "Windows Search": ("2007",),
+    "olmapi32.dll": ("2007", "2010"),
+    "Windows Search": ("2007", "2010"),
+    "Software\\Microsoft\\Office\\14.0\\Outlook\\PST": ("2010",),
+    "Software\\Policies\\Microsoft\\Office\\14.0\\Outlook": ("2010",),
+    # Outlook 2010's MSPST32 rebuilds its search queue when it finds it out of step with what it has indexed, and lets
+    # a policy allow PSTs to grow past their limit for signed programs.
+    "PST_E_SGO_QUEUE_INCONSISTENT": ("2010",),
+    "PSTDisableGrowAllowAuthenticodeOverrides": ("2010",),
 }
 
 # Property tags in the code (the .text section, as 4 little-endian bytes), and the versions that have them.
 TAGS = {
     0x0E070002: ("97",),
-    0x66120002: ("98", "2000", "2002", "2003", "2007"),
+    0x66120002: ("98", "2000", "2002", "2003", "2007", "2010"),
     0x661E000B: ("98", "2000"),
-    0x661F0014: ("98", "2000", "2002", "2003", "2007"),
-    0x66200003: ("98", "2000", "2002", "2003", "2007"),
-    0x66250102: ("98", "2000", "2002", "2003", "2007"),
-    0x7C040102: ("98", "2000", "2002", "2003", "2007"),
-    0x66260102: ("2000", "2002", "2003", "2007"),
-    0x7C070102: ("2000", "2002", "2003", "2007"),
+    0x661F0014: ("98", "2000", "2002", "2003", "2007", "2010"),
+    0x66200003: ("98", "2000", "2002", "2003", "2007", "2010"),
+    0x66250102: ("98", "2000", "2002", "2003", "2007", "2010"),
+    0x7C040102: ("98", "2000", "2002", "2003", "2007", "2010"),
+    0x66260102: ("2000", "2002", "2003", "2007", "2010"),
+    0x7C070102: ("2000", "2002", "2003", "2007", "2010"),
     # PidTagStoreSupportMask, which Outlook 97 to 2000 have only outside their code.
-    0x340D0003: ("2002", "2003", "2007"),
+    0x340D0003: ("2002", "2003", "2007", "2010"),
     # PidTagStoreUnicodeMask, PidTagPstLrNoRestrictions and PidTagPstConfigurationFlags.
-    0x340F0003: ("2003", "2007"),
-    0x6633000B: ("2003", "2007"),
-    0x67700003: ("2003", "2007"),
+    0x340F0003: ("2003", "2007", "2010"),
+    0x6633000B: ("2003", "2007", "2010"),
+    0x67700003: ("2003", "2007", "2010"),
     # PidTagPstHiddenCount, PidTagPstHiddenUnread and PidTagLatestPstEnsure, which Outlook 2007's MSPST32 writes and
     # hides.
-    0x66350003: ("2007",),
-    0x66360003: ("2007",),
-    0x66FA0003: ("2007",),
+    0x66350003: ("2007", "2010"),
+    0x66360003: ("2007", "2010"),
+    0x66FA0003: ("2007", "2010"),
 }
 
 
 # The DLLs whose imports are compared under another DLL's name (IMPORTS).
-RENAMED = {"MSMAPI32.DLL": "MAPI32.DLL", "OLMAPI32.DLL": "MAPI32.DLL", "MSVCR80.DLL": "MSVCRT.DLL"}
+RENAMED = {"MSMAPI32.DLL": "MAPI32.DLL", "OLMAPI32.DLL": "MAPI32.DLL", "MSVCR80.DLL": "MSVCRT.DLL",
+           "MSVCR90.DLL": "MSVCRT.DLL"}
 
 
 def describe(data):
@@ -300,7 +354,8 @@ def main():
               f"{build[3]:,} bytes of code, MAPI from {', '.join(mapi)}")
         if build != BUILDS[version]:
             wrong.append(f"Outlook {version}'s build is {build}, not {BUILDS[version]}")
-        if exports != sorted(EXPORTS + EXPORTS_ADDED.get(version, [])):
+        expected = [e for e in EXPORTS if e not in EXPORTS_DROPPED.get(version, [])] + EXPORTS_ADDED.get(version, [])
+        if exports != sorted(expected):
             wrong.append(f"Outlook {version} exports {exports}")
     for before, version in zip(VERSIONS, VERSIONS[1:]):
         added = found[version][2] - found[before][2]
