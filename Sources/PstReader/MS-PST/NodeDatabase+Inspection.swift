@@ -322,6 +322,24 @@ public extension NodeDatabase {
         return SubnodeTree(tree: tree)
     }
 
+    /// The blocks of the subnode BTree whose root is `bid` ([MS-PST] 2.2.2.8.3.3): its SLBLOCK, or its SIBLOCK and then
+    /// the SLBLOCKs that lists, in order.
+    func subnodeBTreeBlocks(_ bid: BID) throws -> [BlockEntry] {
+        guard let block = try lookupBlock(bid: bid) else {
+            throw PstReadError.noSuchBlock(bid: bid.rawValue)
+        }
+        var stream = try readAndDecompress(block: block)
+        let position = stream.position
+        _ = try stream.read() as UInt8
+        let cLevel: UInt8 = try stream.read()
+        try stream.seek(to: position)
+        guard cLevel == 0x01 else {
+            return [BlockEntry(block)]
+        }
+        let siBlock = try SIBLOCK(dataStream: &stream, type: type)
+        return try [BlockEntry(block)] + siBlock.rgentries.compactMap { try lookupBlock(bid: $0.bid).map(BlockEntry.init) }
+    }
+
     /// A node's subnode BTree, if it has one.
     func subnodes(of node: NodeEntry) throws -> SubnodeTree? {
         guard let subnodeBid = node.subnodeBid else {

@@ -21,9 +21,20 @@ import MAPI
 /// [MS-PST] 2.3.1.1 HID
 /// An HID is a 4-byte value that identifies an item allocated from the heap. The value is unique only
 /// within the heap itself. The following is the structure of an HID.
-public struct HID: Hashable, Sendable {
+public struct HID: Hashable, CustomStringConvertible, Sendable {
     public let wValue1: UInt16
     public let wValue2: UInt16
+
+    /// The HID as the 32-bit value the file stores, little-endian: `wValue1` in the low 16 bits and `wValue2` in the
+    /// high 16 bits. An HNID with this value names a heap allocation ([MS-PST] 2.3.3.2).
+    public var rawValue: UInt32 {
+        return UInt32(wValue2) << 16 | UInt32(wValue1)
+    }
+
+    /// The raw value in hexadecimal, such as "0x00000060".
+    public var description: String {
+        return "0x" + String(rawValue, radix: 16, uppercase: true).leftPadded(to: 8)
+    }
     public let hidType: NIDType
     public let hidIndex: UInt16
     public let hidBlockIndex: UInt16
@@ -86,5 +97,11 @@ public struct HID: Hashable, Sendable {
         case .unicode4K:
             self.hidBlockIndex = wValue2 >> 3
         }
+    }
+}
+
+private extension String {
+    func leftPadded(to length: Int) -> String {
+        return count >= length ? self : String(repeating: "0", count: length - count) + self
     }
 }

@@ -365,7 +365,8 @@ public final class PstFile: Sendable {
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
-        internal let file: PstFile
+        /// The file the object is in, whose `nodeDatabase` gives the blocks and nodes that store it.
+        public let file: PstFile
         
         internal init(properties: PropertiesReader, file: PstFile) {
             self.properties = properties
@@ -385,7 +386,8 @@ public final class PstFile: Sendable {
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
-        internal let file: PstFile
+        /// The file the object is in, whose `nodeDatabase` gives the blocks and nodes that store it.
+        public let file: PstFile
         
         /// Whether the folder's properties have been read. They have for every folder PstReader returns, unless
         /// they couldn't be read, when `propertiesError` says why.
@@ -575,7 +577,8 @@ public final class PstFile: Sendable {
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
-        internal let file: PstFile
+        /// The file the object is in, whose `nodeDatabase` gives the blocks and nodes that store it.
+        public let file: PstFile
 
         /// Whether the message was read from blocks the BBT doesn't reference, by `PstFile.recoverDeletedItems()`.
         public var isRecovered: Bool {
@@ -774,7 +777,8 @@ public final class PstFile: Sendable {
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
-        internal var file: PstFile {
+        /// The file the object is in, whose `nodeDatabase` gives the blocks and nodes that store it.
+        public var file: PstFile {
             return message.file
         }
         
@@ -802,7 +806,8 @@ public final class PstFile: Sendable {
         /// The object's properties: `propertyIds` lists them without reading any value, and `getAllProperties(unreadable:)`
         /// reads every value that can be read and says which couldn't.
         public let properties: PropertiesReader
-        internal var file: PstFile {
+        /// The file the object is in, whose `nodeDatabase` gives the blocks and nodes that store it.
+        public var file: PstFile {
             return message.file
         }
         

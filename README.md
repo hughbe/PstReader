@@ -400,6 +400,33 @@ for row in try hierarchy.rows() {
 }
 ```
 
+### What each part of the file holds
+
+`file.layout()` divides the whole file into regions, in order: the header, the DList and reserved space, each AMap, PMap and FMap page, each page of the node and block BTrees, each block the block BTree lists, and the space between them. Each block comes with the nodes that use it, so every byte of the file can be traced to a folder, message, attachment or table, or to none.
+
+```swift
+let layout = try file.layout()
+for region in layout.regions {
+    // .header, .reserved, .densityList, .allocationMap(type), .nodeBTree, .blockBTree, .dataBlock, .internalBlock,
+    // .unreferencedBlock, .free or .unaccounted
+    print(region.range, region.kind, region.level ?? "")
+    for use in region.uses {
+        // The node, the subnodes from it down to the one that uses the block, and whether the block is part of a
+        // subnode BTree rather than of data.
+        print(use.node, use.subnodes, use.inSubnodeBTree)
+    }
+}
+print(layout.bytesByKind[.free] ?? 0)
+let here = layout.regions(overlapping: 0x4400 ..< 0x4600)
+```
+
+- A block's region runs from its offset to the end of its trailer, rounded up to the block alignment ([MS-PST] 2.2.2.8).
+- A block that's listed but that no node's data tree or subnode BTree reaches is `.unreferencedBlock`. Space in no listed block or page is `.free` where the AMaps mark it free, and `.unaccounted` where they mark it allocated or can't be trusted. Both can hold the bytes of something deleted.
+- `unreadableNodes` lists nodes whose data tree or subnode BTree couldn't be read. Their blocks show as unreferenced.
+- It reads every node's data tree and subnode BTree. For the largest sample file, 59 MB with 12,655 regions, that takes 0.12 seconds in a release build.
+
+Each object also gives the `file` it's in, so the blocks and nodes behind a folder, message, recipient or attachment can be found from it. A heap value's `HID` gives its `rawValue`, the 32-bit HNID a property record stores for it.
+
 ### Checking a file
 
 `FileCheck` reads the whole file and lists everything MS-PST says is wrong with it, rather than stopping at the first problem. It's for checking the files a PST writer makes.
