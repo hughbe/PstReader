@@ -1,17 +1,18 @@
 """An Outlook version's Inbox Repair Tool, SCANPST.EXE from its CD, run headless under WindowsHarness, and a comparison
 of what it finds in damaged files with what PstReader finds. --outlook picks the version: 97 (5.0.1457.3, the default),
-98, 2000 or 2002 (all three 5.5.2174.0, the same program), 2003 (11.0.5510, a new program) or 2007 (12.0.4518.1014).
+98, 2000 or 2002 (all three 5.5.2174.0, the same program), 2003 (11.0.5510, a new program), 2007 (12.0.4518.1014) or
+2010 (14.0.4760.1000).
 
-SCANPST.EXE has its own PST code: it doesn't use MSPST32. Outlook 2003's and 2007's keep it in two DLLs, SCNPST32.DLL
+SCANPST.EXE has its own PST code: it doesn't use MSPST32. Outlook 2003 and later keep it in two DLLs, SCNPST32.DLL
 for ANSI files and SCNPST64.DLL for Unicode files, which use the same version's MAPI, so it runs on a machine with that
 installed (messaging.emulator). It is driven as a user would: the file's path is entered,
 Start is pressed, the report is read, and Repair is pressed if asked for. It writes a log (TEST.LOG) beside the file.
 
-    scanpst.py [--outlook 97|98|2000|2002|2003|2007] scan <file.pst> [--repair <out.pst>]
+    scanpst.py [--outlook 97|98|2000|2002|2003|2007|2010] scan <file.pst> [--repair <out.pst>]
         Scans one file and prints the report and log. With --repair, repairs it too, without a backup, and saves the
         result.
 
-    scanpst.py [--outlook 97|98|2000|2002|2003|2007] compare <pstinspect> <seeds> <records> [--per-seed N]
+    scanpst.py [--outlook 97|98|2000|2002|2003|2007|2010] compare <pstinspect> <seeds> <records> [--per-seed N]
         Makes N damaged copies of each .pst in <seeds>, each with one byte of a block or B-tree page changed and its
         CRC recomputed, so that only the structure's own rules can find the change. Runs SCANPST.EXE and pstinspect
         (check, folders, folders --recover) on each, and writes what each found to <records>/<name>.json. Each seed
@@ -77,7 +78,7 @@ def _control(windows, ident):
 def scan(pst: bytes, repair: bool = False, exe: bytes = None, budget: int = 2_000_000_000) -> dict:
     """Scans a PST as a user would, and repairs it if asked and the scan found anything. Returns the report, the log,
     any message boxes, the counts the report gives, and the file afterwards."""
-    if VERSION in ("2003", "2007"):
+    if VERSION in ("2003", "2007", "2010"):
         # Its DLLs use MAPI, so it runs on a machine with the version's Outlook installed, which holds the program.
         # The DLLs it imports are loaded before it starts, and its imports from them link to them.
         emu = messaging.emulator(VERSION)
@@ -240,18 +241,33 @@ def _beyond(lines, seed_lines):
     return extra
 
 
+def _severity(report):
+    """How bad a scan's report is: 0 for no errors, 1 for only minor inconsistencies, which it doesn't log, and 2 for
+    errors."""
+    if not report or report.startswith("No errors"):
+        return 0
+    return 1 if report.startswith("Only minor") else 2
+
+
+def _found(report, beyond, seed_report):
+    """Whether a copy's scan found something its seed's didn't: a worse report, or lines the seed's log doesn't have.
+    Outlook 2010's program reports only minor inconsistencies in every file Outlook 2010's MSPST32 writes."""
+    return _severity(report) > 0 and (bool(beyond) or _severity(report) > _severity(seed_report))
+
+
 def _seed_scan(job):
-    """A seed's own scan, kept as <records>/seeds/<name>.json."""
+    """A seed's own scan, kept as <records>/seeds/<name>.json: its log's lines and its report."""
     records, seed = job
     record = os.path.join(records, "seeds", os.path.basename(seed)[:-4] + ".json")
     if not os.path.exists(record):
         s = scan(open(seed, "rb").read())
         json.dump({"report": (s.get("report") or "")[:200], "log": _logged(s.get("log"))}, open(record, "w"), indent=1)
-    return os.path.basename(seed)[:-4], json.load(open(record))["log"]
+    kept = json.load(open(record))
+    return os.path.basename(seed)[:-4], (kept["log"], kept["report"])
 
 
 def _compare_one(job):
-    pstinspect, records, name, data, what, seed_lines = job
+    pstinspect, records, name, data, what, (seed_lines, seed_report) = job
     record = os.path.join(records, name + ".json")
     if os.path.exists(record):
         return
@@ -278,7 +294,7 @@ def _compare_one(job):
         "name": name, "damage": what,
         "scanpst": {"report": report[:200], "stopped": s.get("stopped"), "folders": s.get("folders"),
                     "items": s.get("items"),
-                    "errors": bool(report) and not report.startswith("No errors") and (not seed_lines or bool(beyond)),
+                    "errors": _found(report, beyond, seed_report),
                     "log": logged[:200], "beyond_seed": beyond[:200],
                     "messages": s.get("messages", [])[:5], "repaired": after},
         "pstreader": {"problems": [p["problem"] for p in check["problems"]][:100] if check else None,
@@ -330,13 +346,13 @@ def compare(pstinspect: str, seeds: str, records: str, per_seed: int) -> None:
     paths = sorted(glob.glob(os.path.join(seeds, "*.pst")))
     total, done = len(paths) * per_seed, 0
     with ProcessPoolExecutor(int(os.environ.get("WORKERS", os.cpu_count() or 4))) as pool:
-        seed_lines = dict(pool.map(_seed_scan, [(records, seed) for seed in paths]))
+        seed_scans = dict(pool.map(_seed_scan, [(records, seed) for seed in paths]))
 
         def jobs():
             for seed in paths:
                 name = os.path.basename(seed)[:-4]
                 for index, (data, what) in zip(range(per_seed), copies(pstinspect, seed)):
-                    yield pstinspect, records, f"{name}.{index:04d}", data, what, seed_lines[name]
+                    yield pstinspect, records, f"{name}.{index:04d}", data, what, seed_scans[name]
 
         for _ in pool.map(_compare_one, jobs(), chunksize=4):
             done += 1
@@ -346,6 +362,12 @@ def compare(pstinspect: str, seeds: str, records: str, per_seed: int) -> None:
 
 def summary(records: str) -> None:
     recs = [json.load(open(p)) for p in sorted(glob.glob(os.path.join(records, "*.json")))]
+    seed_reports = {os.path.basename(p)[:-5]: json.load(open(p))["report"]
+                    for p in glob.glob(os.path.join(records, "seeds", "*.json"))}
+    for r in recs:
+        seed = r["name"].rsplit(".", 1)[0]
+        if seed in seed_reports and r["scanpst"]["report"]:
+            r["scanpst"]["errors"] = _found(r["scanpst"]["report"], r["scanpst"].get("beyond_seed"), seed_reports[seed])
     print(len(recs), "damaged files")
     print("SCANPST.EXE stopped:", dict(collections.Counter((r["scanpst"]["stopped"] or "")[:60] for r in recs)))
     both = collections.Counter()

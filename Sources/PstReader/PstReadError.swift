@@ -61,6 +61,9 @@ public enum PstReadError: Error, Hashable, Sendable {
     case missingCell(nid: UInt32, row: Int, tag: UInt32)
     /// A named property's name can't be read from the Name-to-ID-Map ([MS-PST] 2.4.7).
     case invalidNamedProperty(NamedPropertyProblem)
+    /// The file has no IPM subtree folder: the message store's PidTagIpmSubtreeEntryId names no folder in the file,
+    /// and the root folder has no subfolder named "Top of Personal Folders".
+    case missingIpmSubtree
     
     case noSuchNode(nid: UInt32)
     /// A B-tree, subnode tree or property context's entry, with this key, is out of order, so a binary search

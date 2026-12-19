@@ -1,8 +1,8 @@
 """An Outlook version's own Personal Folders provider, MSPST32.DLL from its CD, run headless under WindowsHarness, so
 PSTs can be made by the program that defined the format. VERSION picks the version: "97" (MSPST32.DLL 5.0.1457.3),
-"98" (5.5.2175.1), "2000" (5.5.2817.0), "2002" (10.0.2623), "2003" (11.0.5604) or "2007" (12.0.4518.1014), as
-WindowsHarness's messaging module lists them. With UNICODE, Outlook 2003's or 2007's provider makes a Unicode PST (the
-MSUPST MS service) rather than an ANSI one.
+"98" (5.5.2175.1), "2000" (5.5.2817.0), "2002" (10.0.2623), "2003" (11.0.5604), "2007" (12.0.4518.1014) or "2010"
+(14.0.4760.1000), as WindowsHarness's messaging module lists them. With UNICODE, Outlook 2003's and later versions'
+provider makes a Unicode PST (the MSUPST MS service) rather than an ANSI one.
 
 WindowsHarness lives in its own repository, next to this one; HARNESS points elsewhere. Run with WindowsHarness's venv,
 which has it installed. It needs the version's CD image, which it finds as WindowsHarness's messaging module says.
@@ -16,11 +16,11 @@ from typing import Dict, List, Optional
 HARNESS = os.environ.get("HARNESS", os.path.join(os.path.dirname(__file__), "..", "..", "..", "WindowsHarness"))
 sys.path.insert(0, os.path.abspath(HARNESS))
 
-from windowsharness import filesystem, messaging, ole32, realmapi as rm, user32  # noqa: E402
+from windowsharness import clock, filesystem, messaging, ole32, realmapi as rm, user32  # noqa: E402
 
 # The Outlook version whose MSPST32 runs.
 VERSION = "97"
-# Whether Store makes a Unicode file, through Outlook 2003's and 2007's "MSUPST MS" service, rather than an ANSI one
+# Whether Store makes a Unicode file, through the "MSUPST MS" service of Outlook 2003 and later, rather than an ANSI one
 # through "MSPST MS". Earlier versions have only the ANSI service.
 UNICODE = False
 
@@ -110,6 +110,13 @@ def emulator():
     return emu
 
 
+def let_time_pass(emu) -> None:
+    """Lets the machine's clock move on for up to an hour while the first thread waits with no time-out, as a
+    program waits while it's inside a MAPI call. Outlook 2010's MSPST32 sometimes waits that way for one of its own
+    threads, which waits with a time-out itself. A wait with its own time-out goes on to that time-out anyway."""
+    clock.allow_idle(emu, 3600)
+
+
 def ansi(data: bytes) -> str:
     """Windows-1252 text as Windows decodes it: the five bytes the code page leaves undefined (0x81, 0x8D, 0x8F, 0x90
     and 0x9D) become the characters with the same numbers, where Python's codec refuses them."""
@@ -128,6 +135,7 @@ class Store:
 
     def __init__(self, encryption: Optional[int] = None, data: Optional[bytes] = None, emu=None):
         self.emu = emu = emu or emulator()
+        let_time_pass(emu)
         if data is not None:
             emu.files[PST] = bytearray(data)
         with self.services() as services:
@@ -598,6 +606,7 @@ class Store:
         recipients and attachments. An object MSPST32 can't open or read has {"hresult": …} for its properties, and
         a table it can't open is listed in "errors". The root folder is opened as a client opens it, so a file it
         refuses raises rm.MapiError."""
+        let_time_pass(self.emu)
         emu = self.emu
         objects, errors, seen = {}, [], set()
 
@@ -722,7 +731,7 @@ class Store:
         First, unless MSG_LIMIT is 0, each message (the first MSG_LIMIT) is also saved as a .msg file, into
         last_msgs, so that MsgReader can read the same messages."""
         global last_msgs, last_folders
-        if VERSION == "2007":
+        if VERSION in ("2007", "2010"):
             # Outlook 2007's MSPST32 queues its search folder work, such as adding each message to All Messages, and
             # does it in OLMAPI32's idle routines, which run from the client's message loop. Outlook runs one, so the
             # queue is empty in its files. Ten minutes of the machine's time is enough for 600 messages.

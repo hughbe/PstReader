@@ -110,8 +110,11 @@ def diffs(ref, ours):
     for key in ro.keys() & oo.keys():
         a, b = ro[key], oo[key]
         kind = a["kind"]
-        if "hresult" in a.get("props", {}):
-            out.add(("object unreadable in MSPST32", key, kind))
+        # GetProps failing in MSPST32 and PstReader's propertiesError both mean the stored properties are unreadable.
+        theirs, mine = "hresult" in a.get("props", {}), "propertiesError" in b
+        if theirs or mine:
+            if theirs != mine:
+                out.add((f"object unreadable in {'MSPST32' if theirs else 'PstReader'}", key, kind))
             continue
         out |= props_diffs(key, kind, a.get("props", {}), b.get("props", {}))
         if kind != "message":

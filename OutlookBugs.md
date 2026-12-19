@@ -2,24 +2,27 @@
 
 These are bugs in Outlook's own PST code, found by comparing PstReader with it. PstReader doesn't copy them: each section says what PstReader does instead, and which test checks it.
 
-They were found by running the Personal Folders provider and Inbox Repair Tool from the Outlook 97, 98 and 2000 CDs, the Office XP CD, which has Outlook 2002, and the Office 2003 and 2007 DVDs, with the scripts in [`Tools/Outlook`](Tools/Outlook/README.md). Outlook 97, 98 and 2000 have every one of them except the last, in the same code at different offsets. Outlook 2002 has them too, though two of them have other effects, and the last is only in Outlook 2002's and 2003's MAPI. Outlook 2003 and 2007 have the same bugs as Outlook 2002, but their compilers' stack checks catch the stack overflow before it does any harm:
+They were found by running the Personal Folders provider and Inbox Repair Tool from the Outlook 97, 98 and 2000 CDs, the Office XP CD, which has Outlook 2002, and the Office 2003, 2007 and 2010 DVDs, with the scripts in [`Tools/Outlook`](Tools/Outlook/README.md). Outlook 97, 98 and 2000 have every one of them except the last, in the same code at different offsets. Outlook 2002 has them too, though two of them have other effects, and the last is only in Outlook 2002's and 2003's MAPI. Outlook 2003 and 2007 have the same bugs as Outlook 2002, but their compilers' stack checks catch the stack overflow before it does any harm:
 
-| Bug | Outlook 97 | Outlook 98 | Outlook 2000 | Outlook 2002 | Outlook 2003 | Outlook 2007 |
-|---|---|---|---|---|---|---|
-| [A table whose row size is 0](#a-table-whose-row-size-is-0-crashes-mspst32) | `MSPST32.DLL` 5.0.1457.3 `0x40980` | `MSPST32.DLL` 5.5.2175.1 `0x3FB1F` | `MSPST32.DLL` 5.5.2817.0 `0x1FBCF` | `MSPST32.DLL` 10.0.2623 `0x1D9F8` | `MSPST32.DLL` 11.0.5604 `0xFE5E` | `MSPST32.DLL` 12.0.4518.1014 `0x17EE9` |
-| [A root folder whose properties can't be read](#a-root-folder-whose-properties-cant-be-read-crashes-mapi32) | `MAPI32.DLL` 5.0.1457.3 `0x3A095` | `MAPI32.DLL` 5.5.2174.0 `0x38AF4` | `MSMAPI32.DLL` 5.5.2814.0 `0x49D4F` | `MSMAPI32.DLL` 10.0.2625 `0x4C276` | `MSMAPI32.DLL` 11.0.5601 `0x85E09` | `OLMAPI32.DLL` 12.0.4518.1014 `0x240B61` |
-| [A string column with a large cbData](#a-string-column-with-a-large-cbdata-overflows-mspst32s-stack) | `MSPST32.DLL` `0x19824` | `MSPST32.DLL` `0x19961` | `MSPST32.DLL` `0xE321` | `MSPST32.DLL` `0x9536` | caught by `MSPST32.DLL`'s stack check, which ends the process | caught by `MSPST32.DLL`'s stack check, which ends the process |
-| [A GUID value of the wrong size](#a-guid-value-of-the-wrong-size-gives-a-pointer-made-of-its-bytes) | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` | `MSVCRT.DLL` 6.00.8397.0 `0x16AB`, in `GetProps` | `MSMAPI32.DLL` `0x11A18`, in `GetProps` | `MSVCR80.DLL` 8.00.50727.42 `0x14E20`, in `GetProps` |
-| [A row's cell existence block past the end of the row](#a-rows-cell-existence-block-past-the-end-of-the-row-is-read-from-outside-the-row) | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` |
-| [A data tree with a large lcbTotal](#a-data-tree-with-a-large-lcbtotal-returns-memory-it-never-filled) | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` |
-| [A property of an undefined type](#a-property-of-an-undefined-type-is-looked-up-past-the-end-of-mspst32s-type-table) | `MSPST32.DLL` `0x3EA17` | `MSPST32.DLL` `0x3DD64` | `MSPST32.DLL` `0x1F245` | `MSPST32.DLL` `0x2015A` | `MSPST32.DLL` `0x876E` | `MSPST32.DLL` `0x14D1C` |
-| [An SLBLOCK or XBLOCK with too many entries](#the-inbox-repair-tool-an-slblock-or-xblock-with-too-many-entries-crashes-it) | `SCANPST.EXE` 5.0.1457.3 `0x13CFC` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` | `SCNPST32.DLL` 11.0.5604 `0x999A`, and `SCNPST64.DLL` 11.0.5604 `0xA3BA` for an XBLOCK | `SCNPST32.DLL` 12.0.4518.1014 `0x1C8CA`, and `SCNPST64.DLL` 12.0.4518.1014 `0x1E5D9` |
-| [A Unicode row index record with a large dwRowIndex](#a-unicode-row-index-record-with-a-large-dwrowindex-is-read-past-mspst32s-array-of-rows) | | | | | `MSPST32.DLL` `0x45393` | |
-| [Every property of an object whose properties can't be read](#asking-outlook-2002s-mapi-for-every-property-of-an-object-whose-properties-cant-be-read-crashes-it) | | | | `MSMAPI32.DLL` 10.0.2625 `0x11FE2` | `MSMAPI32.DLL` 11.0.5601 `0x2B2EB` | `OLMAPI32.DLL` 12.0.4518.1014 `0x54C1E` |
-| [A search gatherer descriptor whose data block is missing](#a-search-gatherer-descriptor-whose-data-block-is-missing-crashes-outlook-2007s-mspst32) | | | | | | `MSPST32.DLL` `0x1E25C` |
-| [A search folder under the root folder whose properties can't be read](#a-search-folder-under-the-root-folder-whose-properties-cant-be-read-crashes-outlook-2007s-mspst32) | | | | | | `MSPST32.DLL` `0x14676` |
+| Bug | Outlook 97 | Outlook 98 | Outlook 2000 | Outlook 2002 | Outlook 2003 | Outlook 2007 | Outlook 2010 |
+|---|---|---|---|---|---|---|---|
+| [A table whose row size is 0](#a-table-whose-row-size-is-0-crashes-mspst32) | `MSPST32.DLL` 5.0.1457.3 `0x40980` | `MSPST32.DLL` 5.5.2175.1 `0x3FB1F` | `MSPST32.DLL` 5.5.2817.0 `0x1FBCF` | `MSPST32.DLL` 10.0.2623 `0x1D9F8` | `MSPST32.DLL` 11.0.5604 `0xFE5E` | `MSPST32.DLL` 12.0.4518.1014 `0x17EE9` | `MSPST32.DLL` 14.0.4760.1000 `0x15AB7` |
+| [A root folder whose properties can't be read](#a-root-folder-whose-properties-cant-be-read-crashes-mapi32) | `MAPI32.DLL` 5.0.1457.3 `0x3A095` | `MAPI32.DLL` 5.5.2174.0 `0x38AF4` | `MSMAPI32.DLL` 5.5.2814.0 `0x49D4F` | `MSMAPI32.DLL` 10.0.2625 `0x4C276` | `MSMAPI32.DLL` 11.0.5601 `0x85E09` | `OLMAPI32.DLL` 12.0.4518.1014 `0x240B61` | `OLMAPI32.DLL` 14.0.4760.1000 `0x25F87E` |
+| [A string column with a large cbData](#a-string-column-with-a-large-cbdata-overflows-mspst32s-stack) | `MSPST32.DLL` `0x19824` | `MSPST32.DLL` `0x19961` | `MSPST32.DLL` `0xE321` | `MSPST32.DLL` `0x9536` | caught by `MSPST32.DLL`'s stack check, which ends the process | caught by `MSPST32.DLL`'s stack check, which ends the process | caught by `MSPST32.DLL`'s stack check, which ends the process |
+| [A GUID value of the wrong size](#a-guid-value-of-the-wrong-size-gives-a-pointer-made-of-its-bytes) | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` | `MSPST32.DLL`'s `GetProps` | `MSVCRT.DLL` 6.00.8397.0 `0x16AB`, in `GetProps` | `MSMAPI32.DLL` `0x11A18`, in `GetProps` | `MSVCR80.DLL` 8.00.50727.42 `0x14E20`, in `GetProps` | `MSVCR90.DLL` 9.00.30729.4148 `0x3AF60`, in `GetProps` |
+| [A row's cell existence block past the end of the row](#a-rows-cell-existence-block-past-the-end-of-the-row-is-read-from-outside-the-row) | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` |
+| [A data tree with a large lcbTotal](#a-data-tree-with-a-large-lcbtotal-returns-memory-it-never-filled) | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` | `MSPST32.DLL` |
+| [A property of an undefined type](#a-property-of-an-undefined-type-is-looked-up-past-the-end-of-mspst32s-type-table) | `MSPST32.DLL` `0x3EA17` | `MSPST32.DLL` `0x3DD64` | `MSPST32.DLL` `0x1F245` | `MSPST32.DLL` `0x2015A` | `MSPST32.DLL` `0x876E` | `MSPST32.DLL` `0x14D1C` | `MSPST32.DLL` `0x11038` |
+| [An SLBLOCK or XBLOCK with too many entries](#the-inbox-repair-tool-an-slblock-or-xblock-with-too-many-entries-crashes-it) | `SCANPST.EXE` 5.0.1457.3 `0x13CFC` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` | `SCANPST.EXE` 5.5.2174.0 `0x13E9A` | `SCNPST32.DLL` 11.0.5604 `0x999A`, and `SCNPST64.DLL` 11.0.5604 `0xA3BA` for an XBLOCK | `SCNPST32.DLL` 12.0.4518.1014 `0x1C8CA`, and `SCNPST64.DLL` 12.0.4518.1014 `0x1E5D9` | `SCNPST32.DLL` 14.0.4760.1000 `0x22BF4` |
+| [A Unicode row index record with a large dwRowIndex](#a-unicode-row-index-record-with-a-large-dwrowindex-is-read-past-mspst32s-array-of-rows) | | | | | `MSPST32.DLL` `0x45393` | | |
+| [Every property of an object whose properties can't be read](#asking-outlook-2002s-mapi-for-every-property-of-an-object-whose-properties-cant-be-read-crashes-it) | | | | `MSMAPI32.DLL` 10.0.2625 `0x11FE2` | `MSMAPI32.DLL` 11.0.5601 `0x2B2EB` | `OLMAPI32.DLL` 12.0.4518.1014 `0x54C1E` | `OLMAPI32.DLL` 14.0.4760.1000 `0xE46F1` |
+| [A search gatherer descriptor whose data block is missing](#a-search-gatherer-descriptor-whose-data-block-is-missing-crashes-outlook-2007s-mspst32) | | | | | | `MSPST32.DLL` `0x1E25C` | |
+| [A search folder under the root folder whose properties can't be read](#a-search-folder-under-the-root-folder-whose-properties-cant-be-read-crashes-outlook-2007s-mspst32) | | | | | | `MSPST32.DLL` `0x14676` | `MSPST32.DLL` `0x10B10` |
+| [A heap whose cFree is wrong](#a-heap-whose-cfree-is-wrong-ends-outlook-2010s-mspst32) | | | | | | | `MSPST32.DLL` `0x7F90B`, `SCNPST32.DLL` `0x394D4` and `SCNPST64.DLL` `0x3BB77` |
+| [A subnode BTree block with too many entries](#a-subnode-btree-block-with-too-many-entries-is-searched-past-its-end-by-outlook-2010s-mspst32) | | | | | | | `MSPST32.DLL` `0x17420` |
+| [A block past the end of the file](#a-block-past-the-end-of-the-file-is-read-again-and-again-by-outlook-2010s-mspst32) | | | | | | | `MSPST32.DLL`, doesn't stop |
 
-The offsets are in each file's image, where the crash happens. The sections below give Outlook 97's code and offsets, except where they say otherwise. From Outlook 2000 on, MAPI itself is in `MSMAPI32.DLL`, which `MAPI32.DLL` loads, and in Outlook 2007 it's in `OLMAPI32.DLL`.
+The offsets are in each file's image, where the crash happens. The sections below give Outlook 97's code and offsets, except where they say otherwise. From Outlook 2000 on, MAPI itself is in `MSMAPI32.DLL`, which `MAPI32.DLL` loads, and in Outlook 2007 and 2010 it's in `OLMAPI32.DLL`.
 
 ## A table whose row size is 0 crashes MSPST32
 
@@ -119,6 +122,7 @@ A property record whose type isn't one [MS-OXCDATA] 2.11.1 defines sets it off, 
 - In Outlook 2002, the table is in the code section, at `0x2690`, near the start of an image of `0x80000` bytes, so every type reads a byte inside the image. No type crashes it. Outlook 2002's `GetProps` can't be asked for the property, since it refuses a tag array with an undefined type, and asked for every property it fails with `MAPI_E_INVALID_PARAMETER` ([OutlookVersions.md](OutlookVersions.md#asking-for-every-property)).
 - In Outlook 2003, the table is in the code section too, at `0x8780` in an image of `0xAE000` bytes, so the furthest byte a type can read is at `0x1577F`, and no type crashes it. Its `GetProps` refuses an undefined type as Outlook 2002's does.
 - In Outlook 2007, the table is in the code section, at `0x14D30` in an image of `0x10D000` bytes, so the furthest byte a type can read is at `0x21D2F`, and no type crashes it. Its `GetProps` refuses an undefined type as Outlook 2002's does.
+- In Outlook 2010, the table is in the code section, at `0x11050` in an image of `0x133000` bytes, so the furthest byte a type can read is at `0x1E04F`, and no type crashes it. Its `GetProps` refuses an undefined type as Outlook 2002's does.
 
 The differential fuzzer found 4 such crashes in Outlook 2000, on 4,000 copies, each with a property's type changed to `0xFFFF`: a folder's comment, a message's conversation topic and delivery time, and a named property. Outlook 97 and 98 read the same copies. Run on copies of Outlook 2002's samples, Outlook 2000 crashed on 4 more, which Outlook 2002 read. A message's subject doesn't set it off, because MSPST32 makes the subject from other properties.
 
@@ -130,7 +134,7 @@ The bug is in `MSPST32.DLL`, in every version, where it reads a table's rows. Ea
 
 A TCINFO whose `rgib[TCI_1b]` is changed sets it off, with the block's CRC recomputed. In the `attachments` sample, Top of Personal Folders' hierarchy table (NID `0x802D`) has 6 columns and 22-byte rows, with `rgib` (20, 20, 21, 22).
 
-What MSPST32 reads depends on the bytes it finds there. They come from the process's heap, so they differ between versions, and change when other DLLs are loaded into the process. For a row whose bits say that its entry ID and other columns are missing, the folder can't be opened, and a program listing the table doesn't see it. No error is reported. With `rgib[TCI_1b]` set to 42 or 256, Outlook 97 and 98 list the table's four folders, and Outlook 2000, 2002 and 2003 list none. With 52, no version lists them. Outlook 2007's MSPST32 refuses the file with 42 and 52 (`MAPI_E_COLLISION`) and lists none with 256. With 65535, Outlook 97 to 2003 list none, and Outlook 2007's crashes in its C run-time, `MSVCR80.DLL` 8.00.50727.42, at offset `0x17181`. The differential fuzzer found Outlook 2007's MSPST32 crashing in `MSVCR80.DLL` on three copies with `rgib[TCI_1b]` or `rgib[TCI_2b]` set to `0xFFFE` or `0xFFFF`: at `0x1717D`, and in `memmove` at `0x1512E` and `0x1514C`.
+What MSPST32 reads depends on the bytes it finds there. They come from the process's heap, so they differ between versions, and change when other DLLs are loaded into the process. For a row whose bits say that its entry ID and other columns are missing, the folder can't be opened, and a program listing the table doesn't see it. No error is reported. With `rgib[TCI_1b]` set to 42 or 256, Outlook 97 and 98 list the table's four folders, and Outlook 2000, 2002 and 2003 list none. With 52, no version lists them. Outlook 2007's MSPST32 refuses the file with 42 and 52 (`MAPI_E_COLLISION`) and lists none with 256. With 65535, Outlook 97 to 2003 list none, and Outlook 2007's crashes in its C run-time, `MSVCR80.DLL` 8.00.50727.42, at offset `0x17181`. The differential fuzzer found Outlook 2007's MSPST32 crashing in `MSVCR80.DLL` on three copies with `rgib[TCI_1b]` or `rgib[TCI_2b]` set to `0xFFFE` or `0xFFFF`: at `0x1717D`, and in `memmove` at `0x1512E` and `0x1514C`. Outlook 2010's MSPST32 lists none of the four folders with any of the four values. On a copy of its Unicode `value_sizes` sample with `rgib[TCI_4b]` set to `0x7FFF` in one table and `0xFFFE` in another, Outlook 2010's MSPST32 crashed in `MSVCR90.DLL` 9.00.30729.4148 at `0x2466E`, in the SSE2 copy that `memcpy` and `memmove` use for large blocks. The fuzz campaigns found 5 more copies with a changed `rgib` on which Outlook 2010's MSPST32 crashed. Four had `rgib[TCI_4b]` set past the row, to `0xEC`, `0xF0`, `0xFF` or `0x2000`, and crashed in `MSVCR90.DLL` at `0x24651`, `0x24687` and twice at `0x2465F`. One had `rgib[TCI_1b]` set to `0xFF`, and crashed in `MSO.DLL` at `0x141CE`.
 
 PstReader checks that the TCINFO's offsets don't decrease ([MS-PST] 2.3.4.1), so it throws `PstReadError.invalidRgib` for a CEB past the end of the row, which a folder reports in `subfoldersError`. `StructureDamageTests.testCellExistenceBlockPastTheRowIsAnError` checks this, and [`Tools/Outlook/versions.py`](Tools/Outlook/versions.py) checks each version's MSPST32 with 42, 52, 256 and 65535.
 
@@ -206,6 +210,56 @@ It crashed on 55 of the 8,000 damaged copies of its ANSI and Unicode samples, mo
 
 PstReader opens the file and lists the folder in the root folder's `searchFolders`, with its `propertiesError` saying why its properties can't be read. `FileCheck` reports the node. `StructureDamageTests.testSearchFolderPropertyContextThatCannotBeRead` checks this.
 
+## A heap whose cFree is wrong ends Outlook 2010's MSPST32
+
+The bug is in Outlook 2010's `MSPST32.DLL` 14.0.4760.1000, where it reads a heap ([MS-PST] 2.3.1). Each heap block ends with a page map, whose `cFree` is the number of the block's allocations that have been freed, which are the ones of length 0 ([MS-PST] 2.3.1.5). MSPST32 counts those allocations and compares the count with `cFree`:
+
+```nasm
+mov   eax, dword ptr [ebp + 8]    ; the page map
+movzx eax, word ptr [eax + 2]     ; cFree
+cmp   dword ptr [ebp - 4], eax    ; the number of allocations of length 0
+je    0x10578                     ; go on reading the heap
+jmp   0x7F90B                     ; call DebugBreak, then go on reading the heap
+```
+
+When they differ, it calls `DebugBreak`, at offset `0x7F90B`, which raises a breakpoint exception (`0x80000003`). Under a debugger, the program stops there and can go on. With no debugger attached, no handler takes the exception, and Windows ends the process. The check seems to be one meant for debug builds, left in the release build.
+
+Outlook 97 to 2007 read the same heap. [`Tools/Outlook/versions.py`](Tools/Outlook/versions.py)'s `heap_free_count` gives Deleted Items' property context a `cFree` of 1, and Outlook 2010's MSPST32 ends the process as it reads Deleted Items. In the fuzz campaigns it ended the process on 70 of the 4,000 ANSI copies and 72 of the 4,000 Unicode copies, each with a changed `cFree`, and the check found a problem in every one of them.
+
+Outlook 2010's Inbox Repair Tool has the same check, and calls `DebugBreak` at offset `0x394D4` in `SCNPST32.DLL` and at `0x3BB77` in `SCNPST64.DLL`. Windows ended it on 5 of the 2,400 ANSI copies it was run on and 1 of the 2,400 Unicode copies, each with the `cFree` of node `0xC01`'s heap changed.
+
+PstReader reads the heap, as Outlook 97 to 2007 do, and `FileCheck` reports the count (`wrongFreeCount`). `FileCheckTests.testWrongFreeCount` checks this.
+
+## A subnode BTree block with too many entries is searched past its end by Outlook 2010's MSPST32
+
+The bug is in Outlook 2010's `MSPST32.DLL` 14.0.4760.1000, at offset `0x17420`. To find one of a node's subnodes, MSPST32 reads the block its `bidSub` names and searches the block's entries for the subnode's NID by binary search ([MS-PST] 2.2.2.8.3.3). It takes `cEnt` from the block, and checks neither the block's `btype` nor `cEnt` against the block's size:
+
+```nasm
+movzx eax, word ptr [edx + 2]     ; cEnt
+...
+dec   eax                         ; the last entry
+...
+lea   ecx, [eax + esi]
+sar   ecx, 1                      ; the middle entry
+...
+imul  edi, edi, 0x18              ; 24 bytes for each Unicode SLENTRY
+mov   edi, dword ptr [edi + edx + 8]  ; the entry's nid, past the end of the block
+```
+
+As it reads a folder's contents table, Outlook 2010 looks for subnode `0x881` in it, a subnode that none of the sample files has. When the table's `bidSub` names a heap, the block's first bytes give a `btype` of `0x4E` and a `cEnt` of 48,364. The search's first probe reads entry 24,181, about 580 KB past the block. If that memory isn't mapped, the read is an access violation, and Windows ends the process. Whether it's mapped depends on where the block's copy is in the process's memory. In the emulator, the same damage in the Inbox's contents table leads to the same search, three times, without a crash.
+
+Outlook 2003 and 2007 open the same file and list its folders. [`Tools/Outlook/versions.py`](Tools/Outlook/versions.py)'s `subnode_block_is_a_heap` gives Top of Personal Folders' contents table in Outlook 2003's Unicode `encryption_none` sample a `bidSub` naming block `0x9C`, a heap, and Outlook 2010's MSPST32 crashes at `0x17420` as it logs on. In the Unicode fuzz campaign, it crashed there on 3 copies, each with a `bidSub` naming a heap.
+
+PstReader refuses the folder's contents table (`invalidBtype`), and `FileCheck` reports the node. `FileCheckTests.testSubnodeBTreeThatIsAHeap` checks this.
+
+## A block past the end of the file is read again and again by Outlook 2010's MSPST32
+
+Outlook 2007's and 2010's `MSPST32.DLL` open the file with `FILE_FLAG_OVERLAPPED` and read it with an `OVERLAPPED` structure, as Outlook 97 to 2003 don't. `ReadFile` given an `OVERLAPPED` at or past the end of the file fails with `ERROR_HANDLE_EOF`.
+
+In one copy from the Unicode fuzz campaign, a BBT entry gives block `0x128` of `hughbe/Personal Folders.pst` the `ib` `0xFFFFFFFE`, past the end of the file ([MS-PST] 2.2.2.7.7.3). Outlook 2003 refuses the file with `MAPI_E_CORRUPT_STORE` (`0x80040600`), and Outlook 2007 with `MAPI_E_DISK_ERROR` (`0x80040116`). Outlook 2010's MSPST32 reads the block again after each failure: it starts a new thread, at `0x884D` in its image, for each read, about every quarter of a second of the machine's time. It was still reading after 1,000 seconds of the machine's time, and after four hours of the emulator's time with ten times the usual number of calls allowed.
+
+PstReader opens the file and reads every folder and message, since it doesn't need that block to read them. It refuses to read the block, and `FileCheck` reports it (`afterEndOfFile`). `FileCheckTests.testBlockPastTheEndOfTheFile` checks this.
+
 ## The Inbox Repair Tool: an SLBLOCK or XBLOCK with too many entries crashes it
 
 The bug is in `SCANPST.EXE` 5.0.1457.3, Outlook 97's Inbox Repair Tool, at offset `0x13CFC` in its image. The tool has its own PST code, and doesn't use MSPST32. To check a node's subnode BTree, it reads each SLBLOCK into a buffer in its own data section, at `0x447F00`, and walks its `cEnt` entries ([MS-PST] 2.2.2.8.3.3.1), without checking `cEnt` against the size of the block:
@@ -237,5 +291,7 @@ rep movsd                         ; copies cEnt BIDs, past the end of the block
 Outlook 2003's tool was run on 2,400 damaged copies of its ANSI samples and 2,400 of its Unicode samples. It crashed on 5 ANSI copies, each an SLBLOCK with the high byte of its `cEnt` changed, and on 2 Unicode copies, each an XBLOCK with the high byte of its `cEnt` changed. It stopped with "Fatal Error: 80040818" or "80040813" on 2 ANSI copies and 4 Unicode copies.
 
 Outlook 2007's tool has the SLBLOCK loop in both DLLs, 12.0.4518.1014: in `SCNPST32.DLL` at offset `0x1C8CA`, and in `SCNPST64.DLL` at `0x1E5D9`, where it reads 16-byte Unicode entries from `rgentries` at offset 8. Each compares `cEnt` with 0 and then reads `cEnt` entries. It was run on 2,400 damaged copies of Outlook 2007's ANSI samples and 2,400 of its Unicode samples. It crashed on 2 ANSI and 2 Unicode copies, each an SLBLOCK with the high byte of its `cEnt` changed. It also crashed on 1 Unicode copy whose NBT leaf page has a `cEnt` of 198, more than the 15 entries the page holds, at `SCNPST64.DLL` offset `0x20EF9`, after logging "cEnt (198) greater than max (15)". It stopped with "An error has occurred which caused the scan to be stopped" on 67 ANSI copies and 69 Unicode copies, most of them with a damaged data block.
+
+Outlook 2010's tool has the SLBLOCK loop in `SCNPST32.DLL` 14.0.4760.1000, at offset `0x22BF4`. It compares `cEnt` with 0, then reads each entry's NID from `rgentries` without checking `cEnt` against the block's size. It was run on 2,400 damaged copies of Outlook 2010's ANSI samples and 2,400 of its Unicode samples. It crashed on 3 ANSI copies, each an SLBLOCK with the high byte of its `cEnt` changed, and on no Unicode copy for this reason. It stopped with "An error has occurred which caused the scan to be stopped" on 27 ANSI copies and 28 Unicode copies, all but 2 of them with damage in the heap of node `0xC01`.
 
 PstReader opens the file and lists every message. The message reads its own values, and its `propertiesError`, `recipientsError` and `attachmentsError` say why its subnodes can't be read. Given an XBLOCK with too many entries, it reads the message's other values, and reading the value the XBLOCK holds throws. `FileCheck` reports the block. `StructureDamageTests.testSubnodeBlockWithTooManyEntries` and `testXBlockWithTooManyEntries` check this.

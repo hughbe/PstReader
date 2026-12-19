@@ -61,6 +61,37 @@ final class DefaultFolderTests: XCTestCase {
         XCTAssertEqual(try file.messageStore?.properties.getProperty(id: outbox) as? Data, entryId(file, 0x80A2))
         let inbox = try file.getFolder(nid: NID(rawValue: 0x8082))
         XCTAssertEqual(try inbox.properties.getProperty(id: 0x6705) as? Bool, true)  // PidTagPstIpmsubTreeDescendant
+        XCTAssertEqual(0x8022, try file.getIpmSubtree().nid.rawValue)
+    }
+
+    /// Outlook 2010's MSPST32 looks for the IPM subtree by its own default name, "Top of Outlook data file", and
+    /// Outlook 97's to 2007's by "Top of Personal Folders". PstReader looks for both.
+    func testOutlook2010sIpmSubtreeIsFoundByName() throws {
+        let file = try patched(ipmSubtree, at: 0, littleEndian(1), in: "outlook2010_encryption_none")
+        let top = try file.getIpmSubtree()
+        XCTAssertEqual("Top of Outlook data file", top.displayName)
+        XCTAssertEqual(try file.messageStore?.properties.getProperty(id: ipmSubtree) as? Data, entryId(file, top.nid.rawValue))
+    }
+
+    /// With no entry ID naming a folder and no folder of the name, the file has no IPM subtree.
+    func testNoIpmSubtree() throws {
+        var bytes = [UInt8](try getData(name: "outlook2003_encryption_none"))
+        let ndb = try PstFile(data: Data(bytes)).nodeDatabase
+        let rows = try TableContext(ndb, nid: NID(type: .hierarchyTable, nid: NID.SpecialInternal.rootFolder)).rows()
+        let row = try XCTUnwrap(rows.first { $0.nid.rawValue == 0x8022 })
+        let name = try XCTUnwrap(try row.properties.location(id: 0x3001)?.spans.first)
+        try patch(&bytes, ndb, name.bid, at: name.range.lowerBound, Array("Pot".utf8))
+        let renamed = try PstFile(data: Data(bytes))
+        let span = try storeSpan(renamed, ipmSubtree)
+        try patch(&bytes, renamed.nodeDatabase, span.bid, at: span.range.lowerBound, littleEndian(1))
+
+        let file = try PstFile(data: Data(bytes))
+        XCTAssertNil(file.ipmSubtree)
+        XCTAssertThrowsError(try file.getIpmSubtree()) {
+            guard case PstReadError.missingIpmSubtree = $0 else {
+                return XCTFail("\($0)")
+            }
+        }
     }
 
     private func entryId(_ file: PstFile, _ nid: UInt32) -> Data? {
@@ -78,8 +109,8 @@ final class DefaultFolderTests: XCTestCase {
     }
 
     /// The sample with bytes of a message store property's value changed.
-    private func patched(_ id: UInt16, at offset: Int, _ new: [UInt8]) throws -> PstFile {
-        var bytes = [UInt8](try getData(name: "outlook2003_encryption_none"))
+    private func patched(_ id: UInt16, at offset: Int, _ new: [UInt8], in name: String = "outlook2003_encryption_none") throws -> PstFile {
+        var bytes = [UInt8](try getData(name: name))
         let file = try PstFile(data: Data(bytes))
         let span = try storeSpan(file, id)
         try patch(&bytes, file.nodeDatabase, span.bid, at: span.range.lowerBound + offset, new)

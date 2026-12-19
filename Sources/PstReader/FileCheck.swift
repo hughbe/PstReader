@@ -140,7 +140,8 @@ public struct FileCheck: Sendable {
         /// A named property ID (0x8000 or more) that the named property map has no entry for ([MS-PST] 2.4.2.2,
         /// 2.4.7), in a property context or a table's columns. MsgReader's check reports the same in a .msg file.
         case unmappedNamedProperty
-        /// An entry ID in the message store doesn't refer to a folder in this file ([MS-PST] 2.4.3.2).
+        /// An entry ID in the message store doesn't refer to a folder in this file, or its flags aren't zero
+        /// ([MS-PST] 2.4.3.2). MSPST32 doesn't open the folder an entry ID like that names.
         case unresolvedEntryId
         /// A property [MS-PST] requires is stored with a type other than the one [MS-PST] or [MS-OXPROPS] gives it.
         /// Outlook 97's MSPST32 refuses a store whose folder entry IDs aren't binary. On a folder, message or
@@ -214,12 +215,13 @@ public struct FileCheck: Sendable {
         /// A SUD that adds or changes a search folder names one that isn't in the NBT, and no later SUD of its queue
         /// deletes it ([MS-PST] 2.4.8.2.5). The problem's `row` is the SUD's place in its queue.
         case missingSearchObject(NID)
-        /// A search folder isn't in the Search Activity List ([MS-PST] 2.4.8.4.2), in a file that has the All
-        /// Messages search folder (NID 0x723) Outlook 2007 adds. Outlook 2007 and later list every search folder
-        /// except All Messages there; Outlook 2003 doesn't list the Content.Filter folder it adds.
+        /// A search folder isn't in the Search Activity List ([MS-PST] 2.4.8.4.2), in a file Outlook 2007 or later has
+        /// opened, one with node 0x6B6, which they add, and has finished its search work in, as its search
+        /// management queue has nothing waiting. They list every search folder there except All Messages (NID 0x723),
+        /// which Outlook 2007 adds; Outlook 2003 doesn't list the Content.Filter folder it adds.
         case notInSearchActivityList
         /// The Search Activity List names something that isn't a search folder in the NBT ([MS-PST] 2.4.8.4.2), in a
-        /// file that has the All Messages search folder. Outlook's files from before Outlook 2007 name folders that
+        /// file checked as for `notInSearchActivityList`. Outlook's files from before Outlook 2007 name folders that
         /// aren't there. The problem's `row` is the NID's place in the list.
         case searchActivityListNamesNoFolder(NID)
         /// Two row index entries give the same row of the row matrix ([MS-PST] 2.3.4.3). The problem's `row` is the
@@ -985,6 +987,13 @@ private final class Checker {
         case .internal where nid.rawValue == NID.SpecialInternal.messageStore.rawValue || nid.rawValue == 0x61:
             // [MS-PST] 2.4.1: the message store and the named property map are PCs.
             return .propertyContext
+        case .unknown where Checker.outlookTableColumns[nid.rawValue] != nil && dataBid.rawValue != 0:
+            // The tables Outlook 2007's and later MSPST32 write in nodes of NID types MS-PST doesn't define are read
+            // as tables, so that a heap whose header can't be read is reported.
+            return .tableContext
+        case .internal where nid.rawValue == 0xC01 && dataBid.rawValue != 0:
+            // Node 0xC01 is the heap Outlook 2007's and later MSPST32 write, checked by checkNode0xC01.
+            return .heap(dataBid)
         case .internal, .unknown:
             // An internal node, or one of a type MS-PST 2.2.2.1 doesn't define, such as the ones Outlook 2007 writes
             // with types 0x16, 0x17 and 0x18, is read as the context its heap's bClientSig names. Outlook 2007's
@@ -1019,6 +1028,9 @@ private final class Checker {
                 return
             }
             checkHeap(heap, at: location)
+            if nid.rawValue == 0xC01 {
+                checkNode0xC01(heap, at: location)
+            }
         case .propertyContext:
             guard let context = reading(location, { try PropertyContext.read(ndb, nid: nid, in: subnodes) }) else {
                 return
@@ -1040,6 +1052,9 @@ private final class Checker {
             checkHeap(table.heap, at: location)
             checkColumns(table.tcInfo, at: location)
             checkRequiredColumns(table.columns.map(\.tag), of: nid, at: location)
+            if subnodes == nil, let required = Checker.outlookTableColumns[nid.rawValue] {
+                checkColumns(table.columns.map(\.tag), required, at: location)
+            }
             if nid == NID(rawValue: 0x62B) && subnodes == nil {
                 checkReceiveFolderTableColumns(table.columns.map(\.tag), at: location)
             }
@@ -1087,6 +1102,16 @@ private final class Checker {
     /// 0x0E34, 0x0E38); their contents tables lack 0x0039, 0x0070, 0x0071, 0x1097, 0x3008, 0x65C6 and the
     /// replication columns 0x0E30, 0x0E33, 0x0E34, 0x0E38, 0x0E3C and 0x0E3D. Search contents tables from Outlook 97
     /// to 2003 lack PidTagExchangeRemoteHeader (0x0E2A) and PidTagLastModificationTime (0x3008).
+    /// The columns of the tables Outlook 2007's and later MSPST32 write in nodes 0x6B6, 0x6D7 and 0x6F8, whose NID
+    /// types MS-PST 2.2.2.1 doesn't define. Every file Outlook writes has them, and Outlook 2010's Inbox Repair Tool
+    /// reports a missing one. A string's type is PtypString, which stands for the file's string type.
+    static let outlookTableColumns: [UInt32: KeyValuePairs<UInt16, UInt16>] = [
+        0x6B6: [0x0E33: 0x0014, 0x0E37: 0x0102, 0x0E38: 0x0003, 0x67F2: 0x0003, 0x67F3: 0x0003],
+        0x6D7: [0x001A: 0x001F, 0x0E30: 0x0102, 0x0E31: 0x0102, 0x0E33: 0x0014, 0x0E34: 0x0102, 0x0E38: 0x0003,
+                0x0E3E: 0x0102, 0x67F2: 0x0003, 0x67F3: 0x0003],
+        0x6F8: [0x0E33: 0x0014, 0x3007: 0x0040, 0x67F2: 0x0003, 0x67F3: 0x0003],
+    ]
+
     static let requiredColumns: [NIDType: KeyValuePairs<UInt16, UInt16>] = {
         let int32: UInt16 = 0x0003, boolean: UInt16 = 0x000B, string: UInt16 = 0x001F, time: UInt16 = 0x0040, binary: UInt16 = 0x0102
         return [
@@ -1177,10 +1202,11 @@ private final class Checker {
                 add(.misplacedPageMap(ibHnpm: block.ibHnpm, allocationsEnd: end), at: location)
             }
         }
-        // [MS-PST] 2.3.1.2: hidUserRoot is an HID that points to the heap's user root.
+        // [MS-PST] 2.3.1.2: hidUserRoot is an HID that points to the heap's user root. [MS-PST] 2.3.1.1: an HID's
+        // hidIndex is 1-based, so only an HID of 0, which names nothing, has a hidIndex of 0.
         if let userRoot = heap.userRoot {
             requireHid(userRoot, "hidUserRoot", at: location)
-            if userRoot.hidType == .hid, userRoot.hidIndex != 0 {
+            if userRoot.hidType == .hid, userRoot.hidIndex != 0 || userRoot.hidBlockIndex != 0 {
                 do {
                     _ = try heap.data(userRoot)
                 } catch {
@@ -1188,6 +1214,45 @@ private final class Checker {
                 }
             }
         }
+    }
+
+    /// Node 0xC01, which Outlook 2007's and later MSPST32 add to every file, is a heap with the client signature 0x9C,
+    /// which MS-PST 2.3.1.2 reserves. Its user root is a 4-byte HID that names a BTH with 16-byte keys and 4-byte
+    /// data, empty in a file Outlook 2010 wrote. Every file Outlook writes has it so. Outlook 2007's MSPST32 refuses
+    /// a file whose node 0xC01 has no user root, and Outlook 2010's Inbox Repair Tool stops its scan when the HID or
+    /// the BTH is damaged.
+    func checkNode0xC01(_ heap: Heap, at location: FileCheck.Location) {
+        if let signature = heap.blocks.first?.bClientSig, signature != .reserved3 {
+            add(.wrongHeaderValue(field: "bClientSig", stored: UInt64(signature.rawValue), expected: 0x9C), at: location)
+            return
+        }
+        guard let userRoot = heap.userRoot, userRoot.hidType == .hid else {
+            return
+        }
+        if userRoot.hidIndex == 0 && userRoot.hidBlockIndex == 0 {
+            add(.invalid(.invalidHid(hidBlockIndex: 0, hidIndex: 0)), at: location)
+            return
+        }
+        // checkHeap reports a user root that names no allocation.
+        guard let root = try? heap.data(userRoot) else {
+            return
+        }
+        guard root.count == 4 else {
+            add(.wrongValueSize(expected: 4, actual: root.count), at: location)
+            return
+        }
+        var stream = DataStream(root)
+        guard let wValue1: UInt16 = try? stream.read(endianess: .littleEndian),
+              let wValue2: UInt16 = try? stream.read(endianess: .littleEndian),
+              let header = reading(location, { try HID(wValue1: wValue1, wValue2: wValue2, type: ndb.type) }) else {
+            return
+        }
+        requireHid(header, "BTH header", at: location)
+        guard header.hidType == .hid,
+              reading(location, { try BTreeOnHeap<Node0xC01Record>(heapOnNode: heap, hid: header, type: ndb.type) }) != nil else {
+            return
+        }
+        checkBTH(header: header, keys: [], in: heap, at: location)
     }
 
     /// [MS-PST] 2.3.1.1: an HID's hidType MUST be 0.
@@ -1385,8 +1450,9 @@ private final class Checker {
     /// content indexing (2.4.8.5), and Outlook's Search Gatherer Queue holds items that aren't 20 bytes, so it
     /// isn't checked. Outlook's Search Domain Objects name folders that aren't in the NBT, and so do the Search
     /// Activity Lists of files from before Outlook 2007, so only their sizes are checked. In a file Outlook 2007 or
-    /// later has opened, which has the All Messages search folder (NID 0x723), the Search Activity List names
-    /// every other search folder, and nothing else.
+    /// later has opened, which has node 0x6B6, the Search Activity List names every search folder but All Messages
+    /// (NID 0x723), and nothing else, once the search management queue (NID 0x1E1) has nothing waiting. Outlook
+    /// does its search work in idle time, and a file it closes before then can have an incomplete list.
     func checkSearchNodes() {
         for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue }) {
             let location = FileCheck.Location.node(node.nid)
@@ -1409,7 +1475,7 @@ private final class Checker {
                 continue
             }
             if isList {
-                if node.nid.rawValue == 0x201, nodes[0x723]?.nid.type == .searchFolder {
+                if node.nid.rawValue == 0x201, nodes[0x6B6] != nil, !searchWorkWaiting() {
                     checkSearchActivityList((0 ..< bytes.count / 4).map { uint32($0 * 4) }, at: location)
                 }
                 continue
@@ -1438,6 +1504,15 @@ private final class Checker {
                 add(.missingSearchObject(NID(rawValue: sud.nid)), at: location, row: index)
             }
         }
+    }
+
+    /// Whether the search management queue holds SUDs past its head ([MS-PST] 2.4.8.3), which Outlook hasn't
+    /// processed yet.
+    func searchWorkWaiting() -> Bool {
+        guard let queue = nodes[0x1E1], queue.dataBid.rawValue != 0, let data = try? ndb.readData(dataBid: queue.dataBid) else {
+            return false
+        }
+        return Int(queue.parentNid?.rawValue ?? 0) < data.count
     }
 
     /// [MS-PST] 2.4.8.4.2: the Search Activity List names each search folder. All Messages isn't listed.
@@ -1605,7 +1680,8 @@ private final class Checker {
             let uid = Data(bytes[4..<20])
             let nid = UInt32(bytes[20]) | UInt32(bytes[21]) << 8 | UInt32(bytes[22]) << 16 | UInt32(bytes[23]) << 24
             let folderType = NID(rawValue: nid).type
-            if (recordKey != nil && uid != recordKey) || nodes[nid] == nil || (folderType != .normalFolder && folderType != .searchFolder) {
+            if bytes[0..<4] != [0, 0, 0, 0] || (recordKey != nil && uid != recordKey) || nodes[nid] == nil
+                || (folderType != .normalFolder && folderType != .searchFolder) {
                 add(.unresolvedEntryId, at: location, property: id)
             }
         }
@@ -1799,5 +1875,20 @@ private final class Checker {
         for subnode in subnodes.entries where subnode.nid.type == .attachment && !listed.contains(subnode.nid.rawValue) {
             add(.notInTable(table: NID.SpecialInternal.attachmentTable), at: .subnode(subnode.nid, of: message.nid))
         }
+    }
+}
+
+/// A record of the BTH that node 0xC01's user root names: a 16-byte key and 4 bytes of data.
+struct Node0xC01Record: BTH {
+    static func sizes(type: PstFileType) -> (cbKey: UInt8, cbEnt: UInt8) {
+        return (16, 4)
+    }
+
+    let key: [UInt8]
+    let data: UInt32
+
+    init(dataStream: inout DataStream, type: PstFileType) throws {
+        self.key = try dataStream.readBytes(count: 16)
+        self.data = try dataStream.read(endianess: .littleEndian)
     }
 }

@@ -25,7 +25,7 @@ sys.path.insert(0, HERE)
 import pstlayout  # noqa: E402
 
 RESOURCES = os.path.join(HERE, "..", "..", "Tests", "PstReaderTests", "Resources")
-VERSIONS = ("97", "98", "2000", "2002", "2003", "2007")
+VERSIONS = ("97", "98", "2000", "2002", "2003", "2007", "2010")
 
 
 def load(path):
@@ -37,9 +37,9 @@ def leaf_entry(pst, kind, key):
     """The page and offset of the entry for `key` (a NID or BID) in a leaf page of the NBT or BBT."""
     for ib, page_kind, level in pst.pages:
         if page_kind == kind and level == 0:
-            c_ent, _, cb_ent = pst.data[ib + 496:ib + 499]
+            c_ent, _, cb_ent = pst.data[ib + pst.format.page_meta:ib + pst.format.page_meta + 3]
             for i in range(c_ent):
-                found = struct.unpack_from("<I", pst.data, ib + i * cb_ent)[0]
+                found = struct.unpack_from("<Q" if pst.format.unicode else "<I", pst.data, ib + i * cb_ent)[0]
                 # A BID's lowest bit is reserved ([MS-PST] 2.2.2.2), so it's left out when comparing.
                 if (found & ~1 if kind == "bbt" else found) == key:
                     return f"{kind}page{ib:X}", i * cb_ent
@@ -293,6 +293,44 @@ def reserved_heap_user_root():
     return pst.apply([(f"block{pst.nodes[0xC01][0]:X}", 4, u32(0xE00))])
 
 
+def heap_free_count():
+    """Deleted Items' (NID 0x8042) property context has a heap page map whose cFree is 1, though none of its
+    allocations is freed ([MS-PST] 2.3.1.5)."""
+    pst = load("outlook97/outlook97_attachments.pst")
+    bid = pst.nodes[0x8042][0]
+    ib_hnpm = struct.unpack_from("<H", pst.block(bid), 0)[0]
+    assert struct.unpack_from("<H", pst.block(bid), ib_hnpm + 2)[0] == 0
+    return pst.apply([(f"block{bid:X}", ib_hnpm + 2, u16(1))])
+
+
+def ipm_subtree_entry_id_flags(path):
+    """A case: the message store's PidTagIpmSubtreeEntryId in `path`, with nonzero rgbFlags."""
+    def build():
+        pst = load(path)
+        where, offset = property_record(pst, 0x21, 0x35E0)
+        bid = pst.nodes[0x21][0]
+        start, end = heap_item(pst, bid, struct.unpack_from("<I", pst.block(bid), offset + 4)[0])
+        assert end - start == 24 and pst.block(bid)[start:start + 4] == bytes(4)
+        return pst.apply([(where, start, u32(0xFFFFFFFE))])
+    build.__doc__ = (f"The message store's PidTagIpmSubtreeEntryId in {path} has the rgbFlags 0xFFFFFFFE. [MS-PST] "
+                     "2.4.3.2 says they're zero, and MSPST32 doesn't open the folder an entry ID like that names.")
+    return build
+
+
+def subnode_block_is_a_heap():
+    """Top of Personal Folders' contents table (NID 0x802E) in Outlook 2003's Unicode encryption_none sample, with a
+    bidSub naming block 0x9C, a heap, in place of an SLBLOCK or SIBLOCK. Read as an SLBLOCK, the heap's first bytes
+    give a btype of 0x4E, a cLevel of 0 and a cEnt of 48,364, far more entries than its 90 bytes hold. Outlook 2010's
+    MSPST32 looks for subnode 0x881 there by binary search, with neither checked, and its first probe reads about
+    580 KB past the block."""
+    pst = load("outlook2003unicode/outlook2003unicode_encryption_none.pst")
+    raw = pst.data[pst.blocks[0x9C][0]:][:4]
+    assert raw == bytes.fromhex("4e00ecbc") and pst.nodes[0x802E][1] == 0
+    where, offset = leaf_entry(pst, "nbt", 0x802E)
+    # A Unicode NBTENTRY: nid (8 bytes), bidData (8), bidSub (8), nidParent (4).
+    return pst.apply([(where, offset + 16, struct.pack("<Q", 0x9C))])
+
+
 def column_out_of_order_undefined_type():
     """The root folder's hierarchy table (NID 0x12D) has its column 0x66360003 retagged 0x000000EC, which puts it out
     of order and gives it a type MS-OXCDATA doesn't define, in Outlook 2007's sample."""
@@ -544,6 +582,14 @@ def error_code_value(reading):
     return f"the message's 0x7C01 as {', '.join(found) or 'nothing'}"
 
 
+def ipm_subtree_name(reading):
+    """The display name of the folder the message store's PidTagIpmSubtreeEntryId names, after MSPST32 logs on."""
+    entry_id = reading["store"].get("35E00102", "")
+    folder = reading["objects"].get(f"{struct.unpack('<I', bytes.fromhex(entry_id[-8:]))[0]:X}" if entry_id else "")
+    props = (folder or {}).get("props", {})
+    return f"IPM subtree {props.get('3001001E') or props.get('3001001F')!r}"
+
+
 def deleted_items_properties(reading):
     props = reading["objects"]["8042"]["props"]
     return f"Deleted Items' GetProps failed: {props['hresult']}" if "hresult" in props else "Deleted Items read"
@@ -644,220 +690,292 @@ REFUSED_EXTENDED = "refused by ConfigureMsgService: 80040119"
 REFUSED_CORRUPT = "refused by ConfigureMsgService: 80040600"
 REFUSED_LOGON = "refused by ConfigureMsgService: 80040111"
 RETURNED_UNREADABLE = "MSPST32 returned a pointer that can't be read"
-# Outlook 2003's and 2007's DLLs are built with stack buffer checks (/GS): one that finds its stack buffer overrun ends
-# the process with TerminateProcess(GetCurrentProcess(), code). Outlook 2003's code is ERROR_STACK_BUFFER_OVERRUN, and
-# Outlook 2007's, built with Visual C++ 8, is STATUS_STACK_BUFFER_OVERRUN.
+# Outlook 2003's, 2007's and 2010's DLLs are built with stack buffer checks (/GS): one that finds its stack buffer
+# overrun ends the process with TerminateProcess(GetCurrentProcess(), code). Outlook 2003's code is
+# ERROR_STACK_BUFFER_OVERRUN, and Outlook 2007's and 2010's, built with Visual C++ 8 and 9, is
+# STATUS_STACK_BUFFER_OVERRUN.
 STACK_OVERRUN = "ended the process: a stack buffer overrun (0x502)"
 STACK_OVERRUN_STATUS = "ended the process: a stack buffer overrun (0xC0000409)"
 
-# (name, how the file is made, what else an opened file's outcome says, the outcome in 97, 98, 2000, 2002, 2003 and
-# 2007). Outlook 2003 adds a search folder, Content.Filter, to a file it opens, so it reads one folder more, and Outlook
-# 2007 adds another, All Messages.
+# (name, how the file is made, what else an opened file's outcome says, the outcome in 97, 98, 2000, 2002, 2003, 2007
+# and 2010). Outlook 2003 adds a search folder, Content.Filter, to a file it opens, so it reads one folder more, and
+# Outlook 2007 adds another, All Messages, which Outlook 2010 doesn't.
 CASES = [
     ("search_activity_list_missing", search_activity_list_missing, None,
      (REFUSED_EXTENDED, REFUSED_EXTENDED, "opens, 9 folders", "opens, 9 folders")
      + ("opens, 10 folders",)
-     + ("opens, 11 folders",)),
+     + ("opens, 11 folders",)
+     + ("opens, 10 folders",)),
     ("search_gatherer_descriptor_missing", search_gatherer_descriptor_missing, None,
-     ("opens, 11 folders",) * 5 + ("crashed at MSPST32.DLL+0x1E25C",)),
+     ("opens, 11 folders",) * 5 + ("crashed at MSPST32.DLL+0x1E25C",)
+     + (REFUSED_EXTENDED,)),
     ("search_folder_property_context_unreadable", search_folder_property_context_unreadable, None,
      ("opens, 11 folders",) * 3
-     + ("crashed at MSMAPI32.DLL+0x11FE2", "refused by ConfigureMsgService: 80040600", "crashed at MSPST32.DLL+0x14676")),
+     + ("crashed at MSMAPI32.DLL+0x11FE2", "refused by ConfigureMsgService: 80040600", "crashed at MSPST32.DLL+0x14676")
+     + ("crashed at MSPST32.DLL+0x10B10",)),
     ("reserved_heap_user_root", reserved_heap_user_root, None,
-     ("opens, 12 folders",) * 5 + ("refused by OpenMsgStore: 8004011D",)),
+     ("opens, 12 folders",) * 5 + ("refused by OpenMsgStore: 8004011D",)
+     + ("opens, 12 folders",)),
+    ("subnode_block_is_a_heap", subnode_block_is_a_heap, None,
+     ("refused by ConfigureMsgService: 80040119",) * 4 + ("opens, 11 folders", "opens, 12 folders",
+                                                           "crashed at MSPST32.DLL+0x17420")),
+    ("heap_free_count", heap_free_count, deleted_items_properties,
+     ("opens, 9 folders, Deleted Items read",) * 4 + ("opens, 10 folders, Deleted Items read",)
+     + ("opens, 11 folders, Deleted Items read",) + ("crashed at MSPST32.DLL+0x7F911",)),
+    ("ipm_subtree_flags_outlook97", ipm_subtree_entry_id_flags("outlook97/outlook97_attachments.pst"), ipm_subtree_name,
+     ("opens, 9 folders, IPM subtree 'Top of Personal Folders'",) * 4
+     + ("opens, 10 folders, IPM subtree 'Top of Personal Folders'",)
+     + ("opens, 11 folders, IPM subtree 'Top of Personal Folders'",)
+     + ("opens, 11 folders, IPM subtree 'Top of Outlook data file'",)),
+    ("ipm_subtree_flags_outlook2010", ipm_subtree_entry_id_flags("outlook2010/outlook2010_attachments.pst"),
+     ipm_subtree_name,
+     ("opens, 11 folders, IPM subtree 'Top of Personal Folders'",) * 5
+     + ("opens, 12 folders, IPM subtree 'Top of Personal Folders'",)
+     + ("opens, 10 folders, IPM subtree 'Top of Outlook data file'",)),
     ("column_out_of_order_undefined_type", column_out_of_order_undefined_type, root_hierarchy_errors,
      ("opens, 11 folders, the root folder's hierarchy table read",) * 5
+     + ("opens, 1 folders, hierarchy 122: HrQueryAllRows failed: 0x80040817",)
      + ("opens, 1 folders, hierarchy 122: HrQueryAllRows failed: 0x80040817",)),
     ("column_ibit_past_ceb", column_ibit_past_ceb, None,
-     ("opens, 10 folders",) * 4 + ("refused by OpenMsgStore: 80040119", "crashed at OLMAPI32.DLL+0x2A2997")),
+     ("opens, 10 folders",) * 4 + ("refused by OpenMsgStore: 80040119", "crashed at OLMAPI32.DLL+0x2A2997")
+     + ("opens, 11 folders",)),
     ("unicode_row_index_past_rows", unicode_row_index_past_rows, None,
-     ("refused by ConfigureMsgService: 80040119",) * 4 + ("crashed at MSPST32.DLL+0x45393", "opens, 11 folders")),
+     ("refused by ConfigureMsgService: 80040119",) * 4 + ("crashed at MSPST32.DLL+0x45393", "opens, 11 folders")
+     + ("opens, 10 folders",)),
     ("receive_folder_row_without_class", receive_folder_row_without_class, None,
-     ("refused by OpenMsgStore: 8004010F",) * 6),
+     ("refused by OpenMsgStore: 8004010F",) * 7),
     ("column_missed_by_binary_search", renamed_root_hierarchy_column(0x36020003, 0x00010003),
      root_hierarchy_cells(0x00010003, 0x3001001E),
-     ("opens, 11 folders, 00010003 8004010F, 3001001E " + ROOT_FOLDER_NAMES,) * 6),
+     ("opens, 11 folders, 00010003 8004010F, 3001001E " + ROOT_FOLDER_NAMES,) * 7),
     ("row_index_entry_to_another_row", root_row_index("the first record's dwRowIndex set to the second's"),
      root_hierarchy_cells(0x3001001E),
      ("opens, 10 folders, 3001001E ['Top of Personal Folders', 'Top of Personal Folders', 'Search Root', "
       "'IPM_VIEWS', 'IPM_COMMON_VIEWS']",) * 5
+     + ("opens, 11 folders, 3001001E " + ROOT_FOLDER_NAMES,)
      + ("opens, 11 folders, 3001001E " + ROOT_FOLDER_NAMES,)),
     ("row_index_empty", root_row_index("hidRoot 0"), root_hierarchy_cells(0x3001001E),
-     ("opens, 6 folders, 3001001E Top of Personal Folders",) * 5 + ("opens, 11 folders, 3001001E " + ROOT_FOLDER_NAMES,)),
+     ("opens, 6 folders, 3001001E Top of Personal Folders",) * 5 + ("opens, 11 folders, 3001001E " + ROOT_FOLDER_NAMES,)
+     + ("opens, 11 folders, 3001001E " + ROOT_FOLDER_NAMES,)),
     ("row_index_btype", root_row_index("bType 0"), root_hierarchy_cells(0x3001001E),
-     ("opens, 1 folders, 3001001E []",) * 5 + (REFUSED_CORRUPT,)),
+     ("opens, 1 folders, 3001001E []",) * 5 + (REFUSED_CORRUPT,)
+     + ("opens, 1 folders, 3001001E []",)),
     ("row_index_cbent", root_row_index("cbEnt 4"), root_hierarchy_cells(0x3001001E),
-     ("opens, 1 folders, 3001001E []",) * 5 + (REFUSED_CORRUPT,)),
+     ("opens, 1 folders, 3001001E []",) * 5 + (REFUSED_CORRUPT,)
+     + ("opens, 1 folders, 3001001E []",)),
     ("row_index_hidroot_missing", root_row_index("hidRoot naming no heap item"), root_hierarchy_cells(0x3001001E),
-     ("opens, 1 folders, 3001001E []",) * 5 + ("opens, 11 folders, 3001001E " + ROOT_FOLDER_NAMES,)),
+     ("opens, 1 folders, 3001001E []",) * 5 + ("opens, 11 folders, 3001001E " + ROOT_FOLDER_NAMES,)
+     + ("opens, 11 folders, 3001001E " + ROOT_FOLDER_NAMES,)),
     ("row_matrix_one_row_short", root_row_matrix_shortened(55), root_hierarchy_cells(0x3001001E),
      ("opens, 10 folders, 3001001E ['SPAM Search Folder 2', 'Top of Personal Folders', 'Search Root', 'IPM_VIEWS']",)
-     * 6),
+     * 7),
     ("row_matrix_part_row", root_row_matrix_shortened(1), root_hierarchy_cells(0x3001001E),
-     ("opens, 1 folders, 3001001E []",) * 5 + (REFUSED_CORRUPT,)),
+     ("opens, 1 folders, 3001001E []",) * 5 + (REFUSED_CORRUPT,)
+     + ("opens, 1 folders, 3001001E []",)),
     ("row_matrix_lcb_total_part_row", row_matrix_lcb_total_too_big(1000), inbox_messages,
      ("opens, 9 folders, 0 messages, contents 8082: table failed: 0x80040600",) * 4
      + ("opens, 10 folders, 0 messages, contents 8082: table failed: 0x80040600",
-        "opens, 11 folders, 0 messages, contents 8082: table failed: 0x80040600")),
+        "opens, 11 folders, 0 messages, contents 8082: table failed: 0x80040600")
+     + ("opens, 10 folders, 0 messages, contents 8082: table failed: 0x80040600",)),
     ("row_matrix_lcb_total_whole_rows", row_matrix_lcb_total_too_big(1020), inbox_messages,
-     ("opens, 9 folders, 600 messages",) * 4 + ("opens, 10 folders, 600 messages", "opens, 11 folders, 600 messages")),
+     ("opens, 9 folders, 600 messages",) * 4 + ("opens, 10 folders, 600 messages", "opens, 11 folders, 600 messages")
+     + ("opens, 10 folders, 600 messages",)),
     ("column_found_by_binary_search", renamed_root_hierarchy_column(0x36030003, 0x00020003),
      root_hierarchy_cells(0x00020003, 0x3001001E),
      ("opens, 11 folders, 00020003 0, 3001001E 8004010F",) * 5
+     + ("opens, 11 folders, 00020003 0, 3001001E " + ROOT_FOLDER_NAMES,)
      + ("opens, 11 folders, 00020003 0, 3001001E " + ROOT_FOLDER_NAMES,)),
     ("search_activity_list_unreadable", search_activity_list_unreadable, None,
      (REFUSED_CORRUPT, REFUSED_CORRUPT, "opens, 12 folders", "opens, 12 folders")
      + ("opens, 12 folders",)
-     + ("opens, 13 folders",)),
+     + ("opens, 13 folders",)
+     + ("opens, 12 folders",)),
     ("search_folder_tables", search_folder_tables, store_state,
      ("opens, 12 folders, store state 0x0", "opens, 12 folders, store state 0x0",
       "opens, 12 folders, store state 0x1000000", "opens, 12 folders, store state 0x1000000")
      + ("opens, 12 folders, store state 0x1000000",)
+     + (REFUSED_EXTENDED,)
      + (REFUSED_EXTENDED,)),
     ("cell_existence_block_42", cell_existence_block(42), None,
      ("opens, 9 folders", "opens, 9 folders", "opens, 5 folders", "opens, 5 folders")
      + ("opens, 6 folders",)
-     + ("refused by ConfigureMsgService: 80040604",)),
+     + ("refused by ConfigureMsgService: 80040604",)
+     + ("opens, 6 folders",)),
     ("cell_existence_block_52", cell_existence_block(52), None,
      ("opens, 5 folders", "opens, 5 folders", "opens, 5 folders", "opens, 5 folders")
      + ("opens, 6 folders",)
-     + ("refused by ConfigureMsgService: 80040604",)),
+     + ("refused by ConfigureMsgService: 80040604",)
+     + ("opens, 6 folders",)),
     ("cell_existence_block_256", cell_existence_block(256), None,
      ("opens, 9 folders", "opens, 9 folders", "opens, 5 folders", "opens, 5 folders")
      + ("opens, 6 folders",)
-     + ("opens, 7 folders",)),
+     + ("opens, 7 folders",)
+     + ("opens, 6 folders",)),
     ("cell_existence_block_65535", cell_existence_block(65535), None,
-     ("opens, 5 folders",) * 4 + ("opens, 6 folders", "crashed at MSVCR80.DLL+0x17181")),
+     ("opens, 5 folders",) * 4 + ("opens, 6 folders", "crashed at MSVCR80.DLL+0x17181")
+     + ("opens, 6 folders",)),
     ("undefined_type", undefined_type, deleted_items_comment,
      ("opens, 9 folders, Deleted Items' comment as 3004CFFF", "opens, 9 folders, Deleted Items' comment as 3004FFFF",
       "crashed at MSPST32.DLL+0x1F245", "opens, 9 folders, Deleted Items' GetProps failed: 80070057")
      + ("opens, 10 folders, Deleted Items' GetProps failed: 80070057",)
-     + ("opens, 11 folders, Deleted Items' GetProps failed: 80070057",)),
+     + ("opens, 11 folders, Deleted Items' GetProps failed: 80070057",)
+     + ("opens, 10 folders, Deleted Items' GetProps failed: 80070057",)),
     ("unicode_in_ansi", unicode_in_ansi, deleted_items_comment,
      ("opens, 9 folders, Deleted Items' comment as 3004001F",) * 3
      + ("opens, 9 folders, Deleted Items' comment as 3004000A",)
      + ("opens, 10 folders, Deleted Items' comment as 3004000A",)
-     + ("opens, 11 folders, Deleted Items' comment as 3004000A",)),
+     + ("opens, 11 folders, Deleted Items' comment as 3004000A",)
+     + ("opens, 10 folders, Deleted Items' comment as 3004000A",)),
     ("html_unreadable", html_unreadable, first_message_html,
      ("opens, 9 folders, the message's GetProps failed: 80040119",) * 3
      + ("opens, 9 folders, the message's PidTagHtml as 1013000A with {'error': '80040119'}",)
      + ("opens, 10 folders, the message's PidTagHtml as 1013000A with {'error': '80040119'}",)
-     + ("opens, 11 folders, the message's PidTagHtml as 1013000A with {'error': '80040119'}",)),
+     + ("opens, 11 folders, the message's PidTagHtml as 1013000A with {'error': '80040119'}",)
+     + ("opens, 10 folders, the message's PidTagHtml as 1013000A with {'error': '80040119'}",)),
     ("rtf_unreadable", rtf_unreadable, first_message_rtf,
      ("opens, 9 folders, the message's GetProps failed: 80040119",) * 4
      + ("opens, 10 folders, the message's 0E1F000B with True, 1009000A with {'error': '80040119'}",
-        "opens, 11 folders, the message's 0E1F000A with {'error': '80040119'}, 1009000A with {'error': '80040119'}")),
+        "opens, 11 folders, the message's 0E1F000A with {'error': '80040119'}, 1009000A with {'error': '80040119'}")
+     + ("opens, 10 folders, the message's 0E1F000A with {'error': '80040119'}, 1009000A with {'error': '80040119'}",)),
     ("stored_rtf_in_sync_false", stored_rtf_in_sync_false, enron_rtf_in_sync,
      ("opens, 10 folders, the message's 0E1F000B with False, the RTF as stored",) * 4
      + ("opens, 11 folders, the message's 0E1F000B with True, the RTF as stored",
-        "opens, 12 folders, the message's 0E1F000B with False, the RTF rebuilt")),
+        "opens, 12 folders, the message's 0E1F000B with False, the RTF rebuilt")
+     + ("opens, 11 folders, the message's 0E1F000B with False, the RTF rebuilt",)),
     ("stored_rtf_in_sync_rtf_unreadable", stored_rtf_in_sync_rtf_unreadable, enron_rtf_in_sync,
      ("opens, 10 folders, the message's GetProps failed: 80040119",) * 4
      + ("opens, 11 folders, the message's 0E1F000B with True, RTF {'error': '80040119'}",
-        "opens, 12 folders, the message's 0E1F000A with {'error': '80040119'}, RTF {'error': '80040119'}")),
+        "opens, 12 folders, the message's 0E1F000A with {'error': '80040119'}, RTF {'error': '80040119'}")
+     + ("opens, 11 folders, the message's 0E1F000A with {'error': '80040119'}, RTF {'error': '80040119'}",)),
     ("body_unreadable", body_unreadable, first_message_body,
      ("opens, 9 folders, the message's GetProps failed: 80040119",) * 4
      + ("opens, 10 folders, the message's PidTagBody as 1000000A with {'error': '80040119'}",)
-     + ("opens, 11 folders, the message's PidTagBody as 1000000A with {'error': '80040119'}",)),
+     + ("opens, 11 folders, the message's PidTagBody as 1000000A with {'error': '80040119'}",)
+     + ("opens, 10 folders, the message's PidTagBody as 1000000A with {'error': '80040119'}",)),
     ("comment_hnid_1", comment_hnid_1, deleted_items_comment_value,
      ("opens, 9 folders, Deleted Items' comment 3004001E ''",) * 4
-     + ("opens, 10 folders, Deleted Items' comment 3004001E ''", "opens, 11 folders, Deleted Items' comment 3004001E ''")),
+     + ("opens, 10 folders, Deleted Items' comment 3004001E ''", "opens, 11 folders, Deleted Items' comment 3004001E ''")
+     + ("opens, 10 folders, Deleted Items' comment 3004001E ''",)),
     ("property_id_zero", property_id_zero, deleted_items_id_zero,
      ("opens, 9 folders, Deleted Items' property 0 as 0000000A with {'error': '8004010F'}",) * 3
      + ("opens, 9 folders, Deleted Items' GetProps failed: 80070057",)
      + ("opens, 10 folders, Deleted Items' GetProps failed: 80070057",)
-     + ("opens, 11 folders, Deleted Items' GetProps failed: 80070057",)),
+     + ("opens, 11 folders, Deleted Items' GetProps failed: 80070057",)
+     + ("opens, 10 folders, Deleted Items' GetProps failed: 80070057",)),
     ("row_index_entry_size", row_index_entry_size, deleted_items_contents,
      ("opens, 9 folders, Deleted Items' contents 8042: table failed: 0x80040600",) * 4
      + ("opens, 10 folders, Deleted Items' contents 8042: table failed: 0x80040600",)
-     + ("opens, 11 folders, Deleted Items' contents 8042: table failed: 0x80040600",)),
+     + ("opens, 11 folders, Deleted Items' contents 8042: table failed: 0x80040600",)
+     + ("opens, 10 folders, Deleted Items' contents 8042: table failed: 0x80040600",)),
     ("guid_wrong_size", guid_wrong_size, None,
      (RETURNED_UNREADABLE, RETURNED_UNREADABLE, RETURNED_UNREADABLE, "crashed at MSVCRT.DLL+0x16AB")
      + ("crashed at MSMAPI32.DLL+0x11A18",)
-     + ("crashed at MSVCR80.DLL+0x14E20",)),
+     + ("crashed at MSVCR80.DLL+0x14E20",)
+     + ("crashed at MSVCR90.DLL+0x3AF60",)),
     ("lcb_total", lcb_total, data_tree_body,
      ("opens, 9 folders, a body of 100,100 characters, the file's first",) * 4
      + ("opens, 10 folders, a body of 100,100 characters, the file's first",)
-     + ("opens, 11 folders, a body of 100,100 characters, the file's first",)),
+     + ("opens, 11 folders, a body of 100,100 characters, the file's first",)
+     + ("opens, 10 folders, a body of 100,100 characters, the file's first",)),
     ("error_code", error_code, error_code_value,
      ("opens, 9 folders, the message's 0x7C01 as 7C01000A with 00000000",) * 3
      + ("opens, 9 folders, the message's GetProps failed: 80070057",)
      + ("opens, 10 folders, the message's GetProps failed: 80070057",)
-     + ("opens, 11 folders, the message's GetProps failed: 80070057",)),
+     + ("opens, 11 folders, the message's GetProps failed: 80070057",)
+     + ("opens, 10 folders, the message's GetProps failed: 80070057",)),
     ("folder_properties_unreadable", folder_properties_unreadable, deleted_items_properties,
      ("opens, 9 folders, Deleted Items' GetProps failed: 80040600",) * 3 + ("crashed at MSMAPI32.DLL+0x11FE2",)
      + ("crashed at MSMAPI32.DLL+0x2B2EB",)
-     + (REFUSED_CORRUPT,)),
+     + (REFUSED_CORRUPT,)
+     + ("crashed at OLMAPI32.DLL+0xE46F1",)),
     ("top_folder_properties_unreadable", top_folder_properties_unreadable, top_folder_properties,
      ("opens, 11 folders, Top of Personal Folders' GetProps failed: 80040600",) * 3
-     + ("crashed at MSMAPI32.DLL+0x11FE2", "crashed at MSMAPI32.DLL+0x2B2EB", "crashed at OLMAPI32.DLL+0x54C1E")),
+     + ("crashed at MSMAPI32.DLL+0x11FE2", "crashed at MSMAPI32.DLL+0x2B2EB", "crashed at OLMAPI32.DLL+0x54C1E")
+     + ("crashed at OLMAPI32.DLL+0xE46F1",)),
     ("table_bid_reserved_bit", table_bid_reserved_bit, sent_items_associated_contents,
      ("opens, 11 folders, Sent Items' associated contents read",) * 5
+     + ("opens, 11 folders, Sent Items' contents 80C2: HrQueryAllRows failed: 0x80040881",)
      + ("opens, 11 folders, Sent Items' contents 80C2: HrQueryAllRows failed: 0x80040881",)),
     ("zero_row_size", zero_row_size, None,
      ("crashed at MSPST32.DLL+0x40980", "crashed at MSPST32.DLL+0x3FB1F", "crashed at MSPST32.DLL+0x1FBCF",
       "crashed at MSPST32.DLL+0x1D9F8")
      + ("crashed at MSPST32.DLL+0xFE5E",)
-     + ("crashed at MSPST32.DLL+0x17EE9",)),
+     + ("crashed at MSPST32.DLL+0x17EE9",)
+     + ("crashed at MSPST32.DLL+0x15AB7",)),
     ("string_column_cb_data", string_column_cb_data, None,
      ("crashed at MSPST32.DLL+0x19824", "crashed at MSPST32.DLL+0x19961", "crashed at MSPST32.DLL+0xE321",
       "crashed at MSPST32.DLL+0x9536")
-     + (STACK_OVERRUN, STACK_OVERRUN_STATUS)),
-    ("no_password", no_password, None, (REFUSED_LOGON,) * 6),
+     + (STACK_OVERRUN, STACK_OVERRUN_STATUS, STACK_OVERRUN_STATUS)),
+    ("no_password", no_password, None, (REFUSED_LOGON,) * 7),
     ("receive_folder_column", receive_folder_column, None, ("refused by OpenMsgStore: 80040119",) * 5
+     + ("refused by OpenMsgStore: 8004010F",)
      + ("refused by OpenMsgStore: 8004010F",)),
     ("nameid_no_bucket_count", name_to_id_map(0x0001, new_id=0x0005), None,
      ("opens, 9 folders",) * 4 + ("refused by ConfigureMsgService: 8004010F",)
+     + ("refused by ConfigureMsgService: 8004010F",)
      + ("refused by ConfigureMsgService: 8004010F",)),
     ("nameid_bucket_count_type", name_to_id_map(0x0001, new_type=0x0002), None,
      ("opens, 9 folders",) * 4 + ("refused by ConfigureMsgService: 8004010F",)
+     + ("refused by ConfigureMsgService: 8004010F",)
      + ("refused by ConfigureMsgService: 8004010F",)),
     ("nameid_bucket_count_0", name_to_id_map(0x0001, new_value=0), None,
      ("opens, 9 folders",) * 4 + ("refused by ConfigureMsgService: 80040600",)
+     + (REFUSED_CORRUPT,)
      + (REFUSED_CORRUPT,)),
     ("nameid_bucket_count_1000", name_to_id_map(0x0001, new_value=0x1000), None,
      ("opens, 9 folders",) * 4 + ("opens, 10 folders",)
-     + ("opens, 11 folders",)),
+     + ("opens, 11 folders",)
+     + ("opens, 10 folders",)),
     ("nameid_bucket_count_1001", name_to_id_map(0x0001, new_value=0x1001), None,
      ("opens, 9 folders",) * 4 + ("refused by ConfigureMsgService: 80040600",)
+     + (REFUSED_CORRUPT,)
      + (REFUSED_CORRUPT,)),
     ("nameid_no_string_stream", name_to_id_map(0x0004, new_id=0x0005), None,
      ("opens, 9 folders",) * 4 + ("refused by OpenMsgStore: 8004011C",)
+     + ("refused by OpenMsgStore: 8004011C",)
      + ("refused by OpenMsgStore: 8004011C",)),
     ("nameid_entry_stream_type", name_to_id_map(0x0003, new_type=0x0003), None,
      ("opens, 9 folders",) * 4 + ("refused by OpenMsgStore: 8004011C",)
+     + ("refused by OpenMsgStore: 8004011C",)
      + ("refused by OpenMsgStore: 8004011C",)),
     ("nameid_guid_stream_unreadable", name_to_id_map(0x0002, new_value=0x7FE0), None,
      ("opens, 9 folders",) * 4 + ("refused by ConfigureMsgService: 80040119",)
+     + (REFUSED_EXTENDED,)
      + (REFUSED_EXTENDED,)),
     ("nameid_bucket_unreadable", name_to_id_map(0x1076, new_value=0x7FE0), None,
      ("opens, 9 folders",) * 4 + ("opens, 10 folders",)
-     + ("opens, 11 folders",)),
+     + ("opens, 11 folders",)
+     + ("opens, 10 folders",)),
     ("required_of_another_type", retyped(0x300B, 0x001E), message_properties(0x300B),
      ("opens, 9 folders, the message's 300B000A with 8004010F",) * 4
      + ("opens, 10 folders, the message's 300B000A with 8004010F",)
-     + ("opens, 11 folders, the message's 300B000A with 8004010F",)),
+     + ("opens, 11 folders, the message's 300B000A with 8004010F",)
+     + ("opens, 10 folders, the message's 300B000A with 8004010F",)),
     ("message_flags_of_another_type", retyped(0x0E07, 0x000B), message_properties(0x0E07),
      ("opens, 9 folders, the message's GetProps failed: 80040600",) * 4
      + ("opens, 10 folders, the message's GetProps failed: 80040600",)
-     + ("opens, 11 folders, the message's GetProps failed: 80040600",)),
+     + ("opens, 11 folders, the message's GetProps failed: 80040600",)
+     + ("opens, 10 folders, the message's GetProps failed: 80040600",)),
     ("body_of_another_type", retyped(0x1000, 0x0102), message_properties(0x1000, 0x1009, 0x1013),
      ("opens, 9 folders, the message's 10000102",) * 4
      + ("opens, 10 folders, the message's 1000000A with 8004010F",)
-     + ("opens, 11 folders, the message's 1000000A with 8004010F",)),
+     + ("opens, 11 folders, the message's 1000000A with 8004010F",)
+     + ("opens, 10 folders, the message's 1000000A with 8004010F",)),
     ("html_as_string", retyped(0x1000, 0x001E, 0x1013), message_properties(0x1000, 0x1009, 0x1013),
      ("opens, 9 folders, the message's 1013001E",) * 4
      + ("opens, 10 folders, the message's 1000001E, 10090102, 10130102",)
-     + ("opens, 11 folders, the message's 1000001E, 10090102, 10130102",)),
+     + ("opens, 11 folders, the message's 1000001E, 10090102, 10130102",)
+     + ("opens, 10 folders, the message's 1000001E, 10090102, 10130102",)),
     ("html_as_binary", retyped(0x1000, 0x0102, 0x1013), message_properties(0x1000, 0x1009, 0x1013),
      ("opens, 9 folders, the message's 10130102",) * 3 + ("opens, 9 folders, the message's 1013001E",)
      + ("opens, 10 folders, the message's 1000001E, 10090102, 10130102",)
-     + ("opens, 11 folders, the message's 1000001E, 10090102, 10130102",)),
+     + ("opens, 11 folders, the message's 1000001E, 10090102, 10130102",)
+     + ("opens, 10 folders, the message's 1000001E, 10090102, 10130102",)),
     ("root_folder_properties", root_folder_properties, None,
      ("crashed at MAPI32.DLL+0x3A095", "crashed at MAPI32.DLL+0x38AF4", "crashed at MSMAPI32.DLL+0x49D4F",
       "crashed at MSMAPI32.DLL+0x4C276")
      + ("crashed at MSMAPI32.DLL+0x85E09",)
-     + ("crashed at OLMAPI32.DLL+0x240B61",)),
+     + ("crashed at OLMAPI32.DLL+0x240B61",)
+     + ("crashed at OLMAPI32.DLL+0x25F87E",)),
 ]
 
 
@@ -893,7 +1011,8 @@ def run_version(version, folder):
         with open(os.path.join(folder, f"{name}.pst"), "rb") as source, open(path, "wb") as f:
             f.write(source.read())
         paths.append(path)
-    fuzz.run_mspst(emu, paths, 8, 120)
+    # Reading 600 messages takes Outlook 2010's MSPST32 over a minute, and longer with seven others running.
+    fuzz.run_mspst(emu, paths, 8, 300)
     for path in paths:
         os.remove(path)
         os.replace(path[:-4] + ".mspst.json", path[:-4] + ".json")
@@ -924,7 +1043,8 @@ def main():
         for version in args.outlook:
             with open(os.path.join(folder, f"{name}.{version}.json")) as f:
                 line = outcome(json.load(f), detail)
-            want = expected[VERSIONS.index(version)]
+            index = VERSIONS.index(version)
+            want = expected[index]
             wrong += line != want
             print(f"  Outlook {version}: {line}" + ("" if line == want else f"  (expected: {want})"))
     print("Every outcome is as expected." if not wrong else f"{wrong} outcomes aren't as expected.")
