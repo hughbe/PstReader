@@ -214,6 +214,14 @@ public struct FileCheck: Sendable {
         /// A SUD that adds or changes a search folder names one that isn't in the NBT, and no later SUD of its queue
         /// deletes it ([MS-PST] 2.4.8.2.5). The problem's `row` is the SUD's place in its queue.
         case missingSearchObject(NID)
+        /// A search folder isn't in the Search Activity List ([MS-PST] 2.4.8.4.2), in a file that has the All
+        /// Messages search folder (NID 0x723) Outlook 2007 adds. Outlook 2007 and later list every search folder
+        /// except All Messages there; Outlook 2003 doesn't list the Content.Filter folder it adds.
+        case notInSearchActivityList
+        /// The Search Activity List names something that isn't a search folder in the NBT ([MS-PST] 2.4.8.4.2), in a
+        /// file that has the All Messages search folder. Outlook's files from before Outlook 2007 name folders that
+        /// aren't there. The problem's `row` is the NID's place in the list.
+        case searchActivityListNamesNoFolder(NID)
         /// Two row index entries give the same row of the row matrix ([MS-PST] 2.3.4.3). The problem's `row` is the
         /// second entry's place in the row index.
         case rowReused(dwRowIndex: UInt32)
@@ -362,6 +370,8 @@ public struct FileCheck: Sendable {
                 return "2.4.8.1.1"
             case .missingSearchObject:
                 return "2.4.8.2.5"
+            case .notInSearchActivityList, .searchActivityListNamesNoFolder:
+                return "2.4.8.4.2"
             case let .notZero(field, _):
                 switch field {
                 case "nidParent":
@@ -1373,8 +1383,10 @@ private final class Checker {
     /// [MS-PST] 2.4.8: the queues of SUDs, and the lists of folders' NIDs. The search criteria objects are PCs,
     /// which were read with every node; the properties they hold are out of MS-PST's scope (2.4.8.6.4). So is
     /// content indexing (2.4.8.5), and Outlook's Search Gatherer Queue holds items that aren't 20 bytes, so it
-    /// isn't checked. Outlook's Search Domain Objects and Search Activity Lists name folders that aren't in the
-    /// NBT, so only their sizes are.
+    /// isn't checked. Outlook's Search Domain Objects name folders that aren't in the NBT, and so do the Search
+    /// Activity Lists of files from before Outlook 2007, so only their sizes are checked. In a file Outlook 2007 or
+    /// later has opened, which has the All Messages search folder (NID 0x723), the Search Activity List names
+    /// every other search folder, and nothing else.
     func checkSearchNodes() {
         for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue }) {
             let location = FileCheck.Location.node(node.nid)
@@ -1397,6 +1409,9 @@ private final class Checker {
                 continue
             }
             if isList {
+                if node.nid.rawValue == 0x201, nodes[0x723]?.nid.type == .searchFolder {
+                    checkSearchActivityList((0 ..< bytes.count / 4).map { uint32($0 * 4) }, at: location)
+                }
                 continue
             }
             let head = node.parentNid?.rawValue ?? 0
@@ -1422,6 +1437,18 @@ private final class Checker {
                 }
                 add(.missingSearchObject(NID(rawValue: sud.nid)), at: location, row: index)
             }
+        }
+    }
+
+    /// [MS-PST] 2.4.8.4.2: the Search Activity List names each search folder. All Messages isn't listed.
+    func checkSearchActivityList(_ listed: [UInt32], at location: FileCheck.Location) {
+        for (index, nid) in listed.enumerated() where nodes[nid]?.nid.type != .searchFolder {
+            add(.searchActivityListNamesNoFolder(NID(rawValue: nid)), at: location, row: index)
+        }
+        let names = Set(listed)
+        for node in nodes.values.sorted(by: { $0.nid.rawValue < $1.nid.rawValue })
+        where node.nid.type == .searchFolder && node.nid.rawValue != 0x723 && !names.contains(node.nid.rawValue) {
+            add(.notInSearchActivityList, at: .node(node.nid))
         }
     }
 
