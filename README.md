@@ -8,7 +8,7 @@ The reader also handles the 4 KiB-page Unicode OST layout (`wVer == 36`). It rep
 
 Add the following line to your project's SwiftPM dependencies. PstReader needs Swift 6.0 or later (Xcode 16 or later), and works from code in the Swift 5 or Swift 6 language mode:
 ```swift
-.package(url: "https://github.com/hughbe/PstReader", from: "2.1.1"),
+.package(url: "https://github.com/hughbe/PstReader", from: "2.1.2"),
 ```
 
 ```swift
