@@ -89,7 +89,7 @@ final class PstInspectTests: XCTestCase {
         XCTAssertEqual("pstinspect: there's no file at /no/such/file.pst\n", missing.error)
         XCTAssertEqual("", missing.output)
 
-        // One sample, albert_meyers_000.pst, is a web page saved with a .pst name.
+        // A web page saved with a .pst name, as albert_meyers_000.pst was until the real file replaced it.
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("pstinspect-\(UUID().uuidString).pst")
         try Data("<!DOCTYPE HTML PUBLIC \"-//IETF//DTD HTML 2.0//EN\">\n".utf8).write(to: url)
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
