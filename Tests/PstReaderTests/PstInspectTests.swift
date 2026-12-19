@@ -48,6 +48,25 @@ final class PstInspectTests: XCTestCase {
         return url.path
     }
 
+    /// A copy of the sample `name` with `new` written into block `bid`'s data at `offset`, and the block's CRC
+    /// recomputed. The file must be an unencrypted ANSI one.
+    private func patched(_ name: String, block bid: UInt64, at offset: Int, _ new: [UInt8]) throws -> String {
+        var bytes = [UInt8](try getData(name: name))
+        let pst = try PstFile(data: Data(bytes))
+        XCTAssertEqual(pst.nodeDatabase.type, .ansi)
+        let block = try XCTUnwrap(try pst.nodeDatabase.block(BID(rawValue: bid, type: .ansi)))
+        let start = Int(block.offset)
+        bytes.replaceSubrange(start + offset ..< start + offset + new.count, with: new)
+        // An ANSI BLOCKTRAILER is cb (2), wSig (2), bid (4), dwCRC (4), at the end of the block's 64-byte units.
+        let trailer = start + (block.size + 12 + 63) / 64 * 64 - 12
+        let crc = CRC32.compute(bytes[start ..< start + block.size])
+        bytes.replaceSubrange(trailer + 8 ..< trailer + 12, with: withUnsafeBytes(of: crc.littleEndian, Array.init))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pstinspect-\(UUID().uuidString).pst")
+        try Data(bytes).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url.path
+    }
+
     private var details: String {
         return (try? path("outlook97_deleted_details")) ?? ""
     }
@@ -418,6 +437,27 @@ final class PstInspectTests: XCTestCase {
         let subject = try XCTUnwrap((embedded["properties"] as? [[String: Any]])?.first { $0["id"] as? String == "0x37" })
         XCTAssertNotNil(subject["value"] as? String)
         XCTAssertEqual(try expected.properties.getProperty(id: 0x0037) as? String, subject["value"] as? String)
+    }
+
+    /// Top of Personal Folders' hierarchy table (block 0x1AC in outlook97_attachments) has 22-byte rows from 114
+    /// bytes in, each starting with its dwRowID. With the Inbox row's (the second) set to 0x8022, the folder
+    /// lists itself, so its tree has no end. The folder reports and the dump stop at a folder already on the path.
+    func testFolderThatListsItself() throws {
+        let file = try patched("outlook97_attachments", block: 0x1AC, at: 136, [0x22, 0x80, 0x00, 0x00])
+        let pst = try PstFile(contentsOf: URL(fileURLWithPath: file))
+        let folder = try XCTUnwrap(try pst.getRootFolder().children.first { $0.nid.rawValue == 0x8022 })
+        XCTAssertTrue(folder.children.contains { $0.nid.rawValue == 0x8022 })
+
+        func top(_ root: [String: Any]) throws -> [String: Any] {
+            return try XCTUnwrap((root["subfolders"] as? [[String: Any]])?.first { $0["nid"] as? String == "0x8022" })
+        }
+        for json in [try run("folders", file, "--json").json(), try XCTUnwrap(try run("dump", file, "--json").json()["root"] as? [String: Any])] {
+            let listed = try top(json)
+            let again = try top(listed)
+            XCTAssertEqual(true, again["ancestor"] as? Bool)
+            XCTAssertEqual(2, again.count)
+            XCTAssertNil(listed["ancestor"])
+        }
     }
 
     func testReportOutput() throws {

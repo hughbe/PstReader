@@ -489,7 +489,14 @@ struct Inspector {
 
     private mutating func folders() throws -> Report {
         let root = try open().getRootFolder()
+        // A hierarchy table can list one of the folder's own ancestors, which would make the tree endless. Such a
+        // folder is reported by its NID alone.
+        var path: Set<NID> = []
         func report(_ folder: PstFile.Folder) -> Report {
+            guard path.insert(folder.nid).inserted else {
+                return .object([("nid", Self.hex(folder.nid)), ("ancestor", .bool(true))])
+            }
+            defer { path.remove(folder.nid) }
             var fields: [(String, Report)] = [
                 ("nid", Self.hex(folder.nid)),
                 ("name", property(folder.properties, .tagDisplayName)),
@@ -719,7 +726,14 @@ struct Inspector {
 
     private mutating func dump() throws -> Report {
         let file = try open()
+        // A hierarchy table can list one of the folder's own ancestors, which would make the tree endless. Such a
+        // folder is reported by its NID alone.
+        var path: Set<NID> = []
         func report(_ folder: PstFile.Folder) -> Report {
+            guard path.insert(folder.nid).inserted else {
+                return .object([("nid", Self.hex(folder.nid)), ("ancestor", .bool(true))])
+            }
+            defer { path.remove(folder.nid) }
             var fields: [(String, Report)] = [("nid", Self.hex(folder.nid)), ("properties", allProperties(folder.properties))]
             if let error = folder.propertiesError {
                 fields.append(("propertiesError", Self.describe(error)))

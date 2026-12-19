@@ -24,7 +24,8 @@ public enum PstFuzzer {
                 readProperties(store.properties)
             }
             if let root = try? pst.getRootFolder() {
-                read(root)
+                var visited: Set<NID> = []
+                read(root, visited: &visited)
             }
             if options.contains(.recover), let items = try? pst.recoverDeletedItems() {
                 for message in items.messages {
@@ -54,7 +55,12 @@ public enum PstFuzzer {
         }
     }
 
-    static func read(_ folder: PstFile.Folder) {
+    /// Reads `folder` and the folders below it that aren't in `visited`. A hierarchy table can list one of the
+    /// folder's ancestors, or a folder another table lists, so each folder is read once.
+    static func read(_ folder: PstFile.Folder, visited: inout Set<NID>) {
+        guard visited.insert(folder.nid).inserted else {
+            return
+        }
         readProperties(folder.properties)
         _ = folder.propertiesError
         _ = folder.subfoldersError
@@ -70,7 +76,7 @@ public enum PstFuzzer {
             }
         }
         for child in folder.children + folder.searchFolders {
-            read(child)
+            read(child, visited: &visited)
         }
     }
 

@@ -515,7 +515,7 @@ swift run -c release pstinspect folders Archive.pst
 | Command | What it prints |
 |---|---|
 | `info <file>` | The file's type, encryption, header, and how many nodes and blocks it has |
-| `folders <file>` | The folder tree, with each folder's NID and message counts |
+| `folders <file>` | The folder tree, with each folder's NID and message counts. A hierarchy table can list one of its folder's ancestors; `folders` and `dump` show that subfolder by its NID alone, marked as an ancestor, and don't read below it |
 | `messages <file> <folder>` | A folder's messages: NID, class, subject, sender, date and size. `--associated` for its associated contents |
 | `message <file> <message>` | A message's properties, [best body](#message-bodies), recipients and attachments |
 | `save-attachment <file> <message> <attachment> --output <path>` | Writes an attachment's data to a file, a piece at a time |

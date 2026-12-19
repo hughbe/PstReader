@@ -387,6 +387,8 @@ public final class PstFile: Sendable {
         private let subfolders = Cached<Subfolders>()
 
         /// The normal folders below this one, in order of display name. They're read the first time they're needed.
+        /// They're the folders the hierarchy table lists, as Outlook's MSPST32 gives them, so in a damaged file one
+        /// can be this folder or one above it. Code that walks the tree should skip a folder it has already read.
         public var children: [Folder] {
             return readSubfolders().children
         }
