@@ -2,12 +2,21 @@
   "originHash" : "0258d0673f58794fd79bcd4eeeece53505088242eb770ed177a4d362951921c5",
   "pins" : [
     {
+      "identity" : "codepages",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/CodePages",
+      "state" : {
+        "revision" : "6bc86994123ad0b91affd327463ab83c9674a9d8",
+        "version" : "1.0.2"
+      }
+    },
+    {
       "identity" : "compressedrtf",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/CompressedRtf",
       "state" : {
-        "revision" : "bd2796b1042bb001f2811b9b42c5a1ed1de43e44",
-        "version" : "1.3.1"
+        "revision" : "698e4ad1f6c6654a4efdda5e019b9f16126d1c59",
+        "version" : "1.3.4"
       }
     },
     {
@@ -15,8 +24,17 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/DataStream",
       "state" : {
-        "revision" : "74a6e1590c246d250af5857e79fd1186f49116ba",
-        "version" : "2.1.2"
+        "revision" : "df1f321d1ebdae0af466111787f4d5d664120322",
+        "version" : "2.1.5"
+      }
+    },
+    {
+      "identity" : "mimereader",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/hughbe/MimeReader",
+      "state" : {
+        "revision" : "c47866c3fe8ce00190e1344d85fc2d95ef1dff82",
+        "version" : "1.2.6"
       }
     },
     {
@@ -24,8 +42,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/SwiftBitField",
       "state" : {
-        "revision" : "58adee709619b00175ad660cf0755fd2cd0d7af1",
-        "version" : "1.0.1"
+        "revision" : "720902c12584401b9b66504f03529ea9dcd9d019",
+        "version" : "1.0.2"
       }
     },
     {
@@ -33,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/SwiftMAPI",
       "state" : {
-        "revision" : "f4ba86f97f8687d06cbc83cbf42bf7aa55926b50",
-        "version" : "2.4.1"
+        "revision" : "0c8b6672e93c37056780a35d34ce74b61e4d2588",
+        "version" : "2.6.4"
       }
     },
     {
@@ -42,8 +60,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/hughbe/WindowsDataTypes",
       "state" : {
-        "revision" : "11c764a2f98a39161bac0ab09499481a0aa74631",
-        "version" : "1.2.0"
+        "revision" : "aa227c0ccf1c64bd3e0347f9bc3844abdbf0f1a0",
+        "version" : "1.2.3"
       }
     }
   ],

@@ -825,6 +825,10 @@ public struct TableContext: LTPContext, Sendable {
             return column(id: id) != nil
         }
 
+        var codePage: UInt32? {
+            return entry.codePage
+        }
+
         func value(id: UInt16) throws -> Any? {
             guard let column = column(id: id) else {
                 return nil
@@ -833,6 +837,35 @@ public struct TableContext: LTPContext, Sendable {
             // Each read moves its own copy of the stream, so values can be read on several threads at once.
             var stream = self.stream
             return try table.readValue(column: column, blockDataStream: &stream, rowOffset: entry.rowOffset, codePage: entry.codePage)
+        }
+
+        /// [MS-PST] 2.3.4.4.2: a cell holds a fixed-length value of 8 bytes or fewer itself, and any other value is in
+        /// the heap allocation or subnode the cell's HNID names. A PtypObject value is the data of the subnode that
+        /// allocation names.
+        func storedValue(id: UInt16) throws -> StoredValue? {
+            guard let column = column(id: id) else {
+                return nil
+            }
+
+            let type = column.tag.rawType
+            var stream = self.stream
+            try stream.seek(to: entry.rowOffset + Int(column.ibData))
+            if let size = column.tag.type.sizeInCell {
+                let bytes = try stream.readBytes(count: min(size, Int(column.cbData)))
+                return .bytes(type: type, Data(bytes) + Data(count: size - bytes.count))
+            }
+            if column.tag.type == .objectOrEmbeddedTable {
+                return .bytes(type: type, try value(id: id) as? Data ?? Data())
+            }
+
+            let hnid = try HNID(dataStream: &stream, type: table.ndb.type)
+            let values = column.valuesNid.flatMap { table.valueHeaps[$0.rawValue] }
+            let heap = values?.heap ?? table.heapOnNode
+            let subnodes = values == nil ? table.subNodeTree : values?.subNodeTree
+            let data = try heap.getBytes(subNodeTree: subnodes, hnid: hnid) { stream, count in
+                Data(try stream.readBytes(count: count))
+            } ?? Data()
+            return try StoredValue(type: type, data: data)
         }
 
         /// [MS-PST] 2.3.4.4.2: a cell holds a value of 8 bytes or fewer itself; any other is in the heap allocation

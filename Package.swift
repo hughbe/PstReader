@@ -14,9 +14,9 @@ let package = Package(
             targets: ["pstinspect"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/hughbe/DataStream", from: "2.1.2"),
-        // The versions whose types are Sendable.
-        .package(url: "https://github.com/hughbe/WindowsDataTypes", from: "1.2.0"),
+        .package(url: "https://github.com/hughbe/DataStream", from: "2.1.5"),
+        // The versions with FILETIME(rawValue:), whose types are Sendable.
+        .package(url: "https://github.com/hughbe/WindowsDataTypes", from: "1.2.3"),
         .package(url: "https://github.com/hughbe/SwiftMAPI", from: "2.6.4"),
     ],
     targets: [

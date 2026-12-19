@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import MAPI
 
 /// Where an object's stored properties come from: a property context, a table row, or a dictionary of factories.
 /// A value is decoded only when it's read.
@@ -19,6 +20,10 @@ internal protocol PropertySource: AnyObject, Sendable {
     func location(id: UInt16) throws -> ValueLocation?
     /// The type a stored property's record gives it, or nil if it isn't stored or the source has no types.
     func storedType(id: UInt16) -> UInt16?
+    /// A stored property's type and bytes, or nil if it isn't stored or the source doesn't read from the file.
+    func storedValue(id: UInt16) throws -> StoredValue?
+    /// The code page the source decodes PtypString8 values with, or nil for the default.
+    var codePage: UInt32? { get }
 }
 
 extension PropertySource {
@@ -27,6 +32,14 @@ extension PropertySource {
     }
 
     func storedType(id: UInt16) -> UInt16? {
+        return nil
+    }
+
+    func storedValue(id: UInt16) throws -> StoredValue? {
+        return nil
+    }
+
+    var codePage: UInt32? {
         return nil
     }
 }
@@ -149,6 +162,21 @@ public final class PropertiesReader: @unchecked Sendable {
     /// or if its source, such as a table row, doesn't record one for each property.
     internal func storedType(id: UInt16) -> UInt16? {
         return source.storedType(id: id)
+    }
+
+    /// The property's type and bytes as the file stores them, before they're decoded: nil if the object doesn't
+    /// store the property, or its properties weren't read from the file.
+    ///
+    /// This is the stored value even where `getProperty` returns one PstReader calculates ([MS-PST] 2.5.3).
+    /// `isCalculated(id:)` says which. Throws if the value can't be read.
+    public func storedValue(id: UInt16) throws -> StoredValue? {
+        return try source.storedValue(id: id)
+    }
+
+    /// The code page the object's PtypString8 values are decoded with: the one in the object's own PidTagMessageCodepage,
+    /// or else Windows-1252 (1252). A `StoredValue` of a PtypString8 value is in this code page.
+    public var string8CodePage: UInt32 {
+        return source.codePage ?? String8.defaultCodePage
     }
 
     /// Returns a reader with these properties plus `overrides`, which replace any property with the
