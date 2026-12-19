@@ -96,7 +96,7 @@ final class NDBStructureTests: XCTestCase {
         // 15 of them written by Outlook 97, 14 each by Outlook 98 and 2000 and 15 each by Outlook 2002, 2003, 2007 and
         // 2010 (OutlookTests), and each version's zero_row_size, whose block CRCs are all right. 15 of the Unicode files
         // were written by each of Outlook 2003, 2007 and 2010, each with its Unicode zero_row_size.
-        XCTAssertEqual(118, files[.ansi])
+        XCTAssertEqual(119, files[.ansi])
         XCTAssertEqual(95, files[.unicode])
     }
 
